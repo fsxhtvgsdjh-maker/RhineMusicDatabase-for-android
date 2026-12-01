@@ -1,20 +1,35 @@
-# RHINE MUSIC DATABASE
+# RHINE MUSIC DATABASE · Android Fork
 
-**基于莱茵生命终端的音乐面板**
+**基于莱茵生命终端的音乐面板（Android 适配版）**
+
+> [!NOTE]
+> **移植与分支说明**：本仓库基于上游项目 **[MikeQu223/Rhine-Music-Database](https://github.com/MikeQu223/Rhine-Music-Database)**（`v1.3.25`）进行 Android 竖屏适配、性能优化与播放焦点增强（当前版本 **`v1.3.26`**）。完整保留原项目 [MIT License](LICENSE)、原作者及参考项目版权声明；桌面端与 iOS 原版发布请访问上游原仓库。
+>
+> 本 Git 源码仓库**不包含**第三方音源插件目录（`MusicBridge/local-plugins/`）；GitHub Releases 仅提供本项目面向 Android（`arm64-v8a`）编译与自测的打包产物。
 
 本项目是对《明日方舟》特别映像「莱茵生命：访问」终端界面的非官方复刻。
 
-界面使用 **Qt 6 / QML / C++** 构建，支持 macOS、Windows、 Linux 和 iOS / iPadOS。
+界面使用 **Qt 6 / QML / C++** 构建，上游支持 macOS、Windows、Linux 与 iOS / iPadOS，本分支重点面向 **Android 9+（`arm64-v8a`，`minSdk 28`）** 使用场景进行适配与持续维护。
 
-Rhine Music Database 提供插件化多来源检索、账号登录、播放、同步歌词、本地音乐与关联 MV。
+Rhine Music Database 提供插件化多来源检索、账号登录、播放、同步歌词、本地音乐与关联 MV（桌面端）。
 
-默认支持**塞壬唱片**（官网音源）和**本地音乐**，第三方音乐来源可在插件市场安装、启用或卸载。
+默认内置支持**塞壬唱片**（官网音源）和**本地音乐**，第三方音乐来源可通过插件方式加载使用。
 
 **音质和播放取决于账号权限；本项目不提供音乐下载。**
 
-[界面预览](#界面预览) · [快速开始](#快速开始) · [功能列表](#功能列表)· [图形后端与渲染能力](#图形后端与渲染能力) · [从源码构建](#从源码构建)
+[Android 分支改动](#android-分支改动说明) · [界面预览](#界面预览) · [快速开始](#快速开始) · [功能列表](#功能列表) · [图形后端与渲染能力](#图形后端与渲染能力) · [从源码构建](#从源码构建) · [参考项目与上游来源](#参考项目与上游来源)
 
 ![面板总览](Assets/previews/panel.png)
+
+## Android 分支改动说明
+
+相对上游 `v1.3.25` 基线，本分支主要包含以下 Android 端专项修改（截至 `v1.3.26`）：
+
+- **竖屏布局与开局引导精简**：默认采用 `sensorPortrait` 竖屏方向，开局动画精简为圆圈扫描段原速（`3.28s`）播放并在末尾平滑淡出衔接资料库场景。
+- **滑动帧率与渲染开销优化**：Android 端改用单全屏触摸热区代理替换逐帧重建的 `Repeater`；纯 HUD 滑动时不触发 3D 场景重绘；全屏不透明页面（设置/发现/搜索等）自动遮挡剔除 3D 渲染；修复 `HudDirtyRect` / `Glyphs` 仿射裁剪栈，新增 12 MiB 字形位图缓存与视口外元件跳过。
+- **TAA 崩溃与后台假死修复**：开启 Android `RHINE_SINGLE_PASS_MOTION=1` 与深度/运动矢量格式回退保护，修复 OpenGL ES 下启用 `TAA` 抗锯齿的启动崩溃；修复锁屏/下拉通知栏短暂失活触发表面释放造成的恢复卡死问题。
+- **系统媒体控制与打断自动恢复**：补充纯白透明底单色状态栏/息屏媒体图标（`ic_stat_rhine`），支持通知栏与锁屏控制；同时兼容短暂音频焦点中断（`AUDIOFOCUS_LOSS_TRANSIENT`）及 Bilibili 等应用抢占永久焦点（`AUDIOFOCUS_LOSS`）在暂停/退出视频后经过防抖检查自动恢复播放，界面或通知栏手动暂停不误触发续播。
+- **播放模式完善**：补齐列表循环、单曲循环、随机播放、顺序播放四种模式界面与 `playback-mode` 持久化，修复随机模式下“播放全部”从固定首曲起播的问题。
 
 ## 界面预览
 
@@ -57,17 +72,21 @@ Rhine Music Database 提供插件化多来源检索、账号登录、播放、�
 
 ### 获取应用
 
-请从 [GitHub Releases](https://github.com/MikeQu223/Rhine-Music-Database/releases) 下载对应平台的安装包。源码构建产物位于：
+Android 安装包请前往本仓库 [GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases) 下载 `RhineMusicDatabase-vX.Y.Z-android-arm64-v8a.apk`；桌面端及 iOS 原版发布包请前往上游仓库 [MikeQu223/Rhine-Music-Database Releases](https://github.com/MikeQu223/Rhine-Music-Database/releases) 获取。源码构建产物位于：
 
 | 平台         | 程序                                                         |
 | ------------ | ------------------------------------------------------------ |
+| Android arm64 | `output/RhineMusicDatabase-<构建标识>-android-arm64-v8a.apk` |
 | macOS        | `output/RHINE MUSIC DATABASE.app`                            |
 | Windows      | `output/RhineMusicDatabase-<构建标识>-Windows-x64-Setup.exe` |
 | Linux        | `output/RhineMusicDatabase-<构建标识>-Linux-x86_64.AppImage` |
 | iOS / iPadOS | `output/RhineMusicDatabase-<构建标识>-ios-unsigned.ipa`      |
 
+> [!TIP]
+> Android 端直接下载 `.apk` 侧载安装（要求 Android 9 / API 28 及以上，arm64-v8a 架构）。若从其它签名来源版本切换覆盖安装遇到签名冲突，请先卸载旧版后再安装。
+
 > [!WARNING]
-> 仅在确认安装包来自本项目 Releases 后执行以下命令。
+> 仅在确认桌面/移动端安装包来自对应可信 Releases 后执行以下命令。
 >
 > macOS 若提示应用已损坏，可移除隔离属性：
 >
@@ -147,12 +166,13 @@ Linux 和 Windows 默认使用 FFmpeg 音频后端。Windows 设置 `QT_MEDIA_BA
 
 ## 图形后端与渲染能力
 
-| Platform     | Vulkan | Direct3D 12 | OpenGL | Metal |
-| ------------ | ------ | ----------- | ------ | ----- |
-| Windows      | ✅ （默认） | ✅          | ✅     | -     |
-| macOS        | -      | -           | -      | ✅    |
-| iOS / iPadOS | -      | -           | -      | ✅    |
-| Linux        | ✅ （默认） | -           | ✅     | -     |
+| Platform     | Vulkan      | Direct3D 12 | OpenGL / GLES | Metal |
+| ------------ | ----------- | ----------- | ------------- | ----- |
+| Android      | 可选        | -           | ✅ （默认 OpenGL ES） | -     |
+| Windows      | ✅ （默认） | ✅          | ✅            | -     |
+| macOS        | -           | -           | -             | ✅    |
+| iOS / iPadOS | -           | -           | -             | ✅    |
+| Linux        | ✅ （默认） | -           | ✅            | -     |
 
 | API         | FXAA   | SSAA   | MSAA   | TAA     | Upscaling        | Frame Generation |
 | ----------- | ------ | ------ | ------ | ------- | ---------------- | ---------------- |
@@ -228,8 +248,9 @@ npm run preview   # QML 实时预览（需对应 Qt 工具）
 
 登录为可选功能。应用不读取浏览器或官方客户端的登录信息。
 
-## 参考项目
+## 参考项目与上游来源
 
+- **[MikeQu223 / Rhine-Music-Database](https://github.com/MikeQu223/Rhine-Music-Database)**：本分支所基于的上游主项目（基线版本 `v1.3.25`），核心跨平台架构、音视频桥接与桌面/移动端框架均来自上游仓库。
 - **[LBEILC / RhineLabUI](https://github.com/LBEILC/RhineLabUI)**：特别感谢原界面、模型与场景作者，版权声明随项目保留。
 - **[LyricsX](https://github.com/MxIris-LyricsX-Project/LyricsX)**：歌词获取、解析与显示分层参考。
 - **[LyricsKit](https://github.com/MxIris-LyricsX-Project/LyricsKit)**：LRC、YRC、KRC 格式解析移植，`MusicBridge/lyrics-format.cjs` 单独采用 MPL-2.0，固定版本与许可随包保留。
