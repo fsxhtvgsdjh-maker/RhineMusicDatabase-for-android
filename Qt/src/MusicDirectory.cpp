@@ -22,13 +22,14 @@ QJsonArray MusicDirectory::orderedSongs() const {
 /** 变更排序或补页时保留选中歌曲及物理槽位，避免索引变化选中另一首歌。 */
 void MusicDirectory::updateSongs(QJsonArray values, QString field) {
     const auto selected = orderedSongs().at(index).toObject()["id"].toString();
-    const auto cell = (index + anchor) % 40;
+    const int lane = std::clamp(anchor / 8, 0, 4);
+    const int row = (index + (anchor % 8)) % 8;
     songs = values;
     sortField = field;
     const auto position = MusicData::indexOfId(orderedSongs(), selected);
     index = position >= 0 ? position : std::clamp(index, 0, std::max(0, int(songs.size()) - 1));
-    page = index / 40 * 40;
-    anchor = (cell - index % 40 + 40) % 40;
+    page = index / 8 * 8;
+    anchor = lane * 8 + ((row - index % 8 + 8) % 8);
 }
 
 void MusicLibrary::setDirectorySort(QString field) {
@@ -281,32 +282,43 @@ void MusicLibrary::observeDirectory(int physical) {
         return;
     }
     const auto row = int(physicalSlots[lane].indexOf(physical));
-    if (folder->songs.isEmpty()) {
-        selectedPhysical = physical;
-        selectedLane = lane;
-        folder->anchor = lane * 8 + row;
+    const int directoryLane = std::clamp(folder->anchor / 8, 0, 4);
+    if (lane != directoryLane) {
+        // 歌单/目录锁定在单列 CD 盒中，不跨越到相邻列。
+        const int keepRow = (folder->index + (folder->anchor % 8)) % 8;
+        const int keepPhysical = physicalSlots[directoryLane].value(keepRow, -1);
+        if (keepPhysical >= 0) {
+            selectedPhysical = keepPhysical;
+            selectedLane = directoryLane;
+            emit selectionRequested(keepPhysical, {});
+        }
         return;
     }
-    // 拖动跨越槽位边界时继续逻辑索引，并复用分页入口。
-    const auto previousCell = (folder->index + folder->anchor) % 40;
-    const auto movement = lane == previousCell / 8 ? (row - previousCell % 8 + 12) % 8 - 4
-                                                   : (lane * 8 + row - previousCell + 60) % 40 - 20;
+    if (folder->songs.isEmpty()) {
+        selectedPhysical = physical;
+        selectedLane = directoryLane;
+        folder->anchor = directoryLane * 8 + row;
+        return;
+    }
+    // 拖动跨越同列循环边界时继续逻辑索引，并复用分页入口。
+    const int prevRow = (folder->index + (folder->anchor % 8)) % 8;
+    const auto movement = (row - prevRow + 12) % 8 - 4;
     if (movement != 0) {
         const auto target = folder->index + movement;
         const auto count = int(folder->songs.size());
         const auto index = target >= count && (folder->artistSongsMore || folder->cursor < folder->ids.size())
                                ? target
                                : (target % count + count) % count;
-        // 行拖动重新对齐锚点
-        folder->anchor = (lane * 8 + row - index % 40 + 40) % 40;
+        // 同列行拖动重新对齐锚点
+        folder->anchor = directoryLane * 8 + ((row - index % 8 + 8) % 8);
         selectedPhysical = physical;
-        selectedLane = lane;
+        selectedLane = directoryLane;
         if (target >= count && (folder->artistSongsMore || folder->cursor < folder->ids.size())) {
             loadDirectoryPage(target);
         } else {
             // 选中槽位后不再通知
             folder->index = index;
-            folder->page = index / 40 * 40;
+            folder->page = index / 8 * 8;
             choose(folder->orderedSongs().at(index).toObject());
         }
     }
@@ -316,14 +328,27 @@ void MusicLibrary::selectDirectory(int index, QString mode, QString axis, int di
     if (!directory || index < 0 || index >= directory->songs.size()) {
         return;
     }
+    const int prevIndex = directory->index;
     directoryInfo = false;
     directory->index = index;
-    directory->page = index / 40 * 40;
-    const auto cell = (index + directory->anchor) % 40;
-    selectedLane = cell / 8;
-    const auto physical = physicalSlots[selectedLane].value(cell % 8, -1);
+    directory->page = index / 8 * 8;
+    const int lane = std::clamp(directory->anchor / 8, 0, 4);
+    selectedLane = lane;
+    const int row = (index + (directory->anchor % 8)) % 8;
+    const auto physical = physicalSlots[lane].value(row, -1);
+    QString effectiveAxis = axis;
+    int effectiveDirection = direction;
+    if (effectiveAxis.isEmpty() && mode == "archive" && index != prevIndex) {
+        const int delta = index - prevIndex;
+        if (std::abs(delta) <= 8) {
+            effectiveAxis = QStringLiteral("row");
+            effectiveDirection = delta;
+        }
+    }
     const auto navigation =
-        axis.isEmpty() ? QJsonObject{} : QJsonObject{{"axis", axis}, {"direction", direction}};
+        effectiveAxis.isEmpty()
+            ? QJsonObject{}
+            : QJsonObject{{"axis", effectiveAxis}, {"direction", effectiveDirection}};
     emit selectionRequested(physical, navigation);
     selectedPhysical = physical;
     choose(directory->orderedSongs().at(index).toObject(), false, mode == "detail");
@@ -568,15 +593,26 @@ void MusicLibrary::followPlayback(QJsonObject value, bool showDetails) {
     if (index < 0 || index >= folder->songs.size()) {
         return;
     }
+    const int prevIndex = folder->index;
     auto songs = folder->songs;
     const auto rawIndex = MusicData::indexOfId(songs, value["id"].toString());
     songs.replace(rawIndex, value);
     folder->updateSongs(songs, folder->sortField);
     index = MusicData::indexOfId(folder->orderedSongs(), value["id"].toString());
-    const auto cell = (index + folder->anchor) % 40;
-    const auto target = physicalSlots[cell / 8].value(cell % 8, -1);
+    const int lane = std::clamp(folder->anchor / 8, 0, 4);
+    const auto target = physicalSlots[lane].value((index + (folder->anchor % 8)) % 8, -1);
     const QString mode = showDetails ? QStringLiteral("detail") : frame["mode"].toString("archive");
-    selectDirectory(index, mode, target == physical ? "row" : "", target == physical ? 8 : 1);
+    const int delta = index - prevIndex;
+    QString axis;
+    int direction = 1;
+    if (target == physical && index != prevIndex) {
+        axis = QStringLiteral("row");
+        direction = delta;
+    } else if (delta != 0 && std::abs(delta) <= 8) {
+        axis = QStringLiteral("row");
+        direction = delta;
+    }
+    selectDirectory(index, mode, axis, direction);
     if (showDetails && !frame.isEmpty()) {
         frame["mode"] = "detail";
     }

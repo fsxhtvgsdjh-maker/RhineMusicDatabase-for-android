@@ -108,7 +108,9 @@ public class RhineMediaService extends Service {
     private static long durationMs;
     /** 封面由 C++ 下载到应用私有目录后传路径过来；路径变化才重新解码位图。 */
     private static String coverPath = "";
+    private static String coverBitmapPath = "";
     private static android.graphics.Bitmap coverBitmap;
+    private static long coverBitmapGeneration = 0L;
     /** 通知内容只在变化时重建；进度走 PlaybackState，锁屏/手环会自己读，不必每秒 notify。 */
     private static String notifiedKey = "";
 
@@ -176,44 +178,45 @@ public class RhineMediaService extends Service {
                 generation = coverDecodeGeneration.incrementAndGet();
             }
         }
-        if (coverChanged && !nextCover.isEmpty()) {
+        if (coverChanged) {
             final long taskGeneration = generation;
             final String decodePath = nextCover;
-            coverDecodeExecutor.execute(() -> {
-                final android.graphics.Bitmap decoded = android.graphics.BitmapFactory.decodeFile(decodePath);
-                mainHandler.post(() -> {
-                    if (coverDecodeGeneration.get() != taskGeneration) {
-                        if (decoded != null) {
-                            decoded.recycle();
-                        }
-                        return;
+            mainHandler.post(() -> {
+                if (coverDecodeGeneration.get() != taskGeneration) {
+                    return;
+                }
+                if (decodePath.isEmpty() || !decodePath.equals(coverBitmapPath)) {
+                    if (coverBitmap != null || !coverBitmapPath.isEmpty()) {
+                        coverBitmap = null;
+                        coverBitmapPath = "";
+                        ++coverBitmapGeneration;
                     }
-                    if (coverBitmap != null && coverBitmap != decoded) {
-                        coverBitmap.recycle();
-                    }
-                    coverBitmap = decoded;
                     RhineMediaService service = instance;
                     if (service != null) {
                         service.publish();
                     }
-                });
-            });
-            mainHandler.post(() -> {
-                RhineMediaService service = instance;
-                if (service != null) {
-                    service.publish();
                 }
             });
+            if (!decodePath.isEmpty()) {
+                coverDecodeExecutor.execute(() -> {
+                    final android.graphics.Bitmap decoded = android.graphics.BitmapFactory.decodeFile(decodePath);
+                    mainHandler.post(() -> {
+                        if (coverDecodeGeneration.get() != taskGeneration) {
+                            return;
+                        }
+                        coverBitmap = decoded;
+                        coverBitmapPath = decodePath;
+                        ++coverBitmapGeneration;
+                        RhineMediaService service = instance;
+                        if (service != null) {
+                            service.publish();
+                        }
+                    });
+                });
+            }
             return;
         }
-        final boolean clearCover = coverChanged;
         mainHandler.post(() -> {
-            if (clearCover) {
-                if (coverBitmap != null) {
-                    coverBitmap.recycle();
-                    coverBitmap = null;
-                }
-            }
             RhineMediaService service = instance;
             if (service != null) {
                 service.publish();
@@ -748,8 +751,10 @@ public class RhineMediaService extends Service {
                 .putString(android.media.MediaMetadata.METADATA_KEY_ALBUM, currentAlbum)
                 .putLong(android.media.MediaMetadata.METADATA_KEY_DURATION, dur);
         if (coverBitmap != null && !coverBitmap.isRecycled()) {
-            // MediaStyle 通知与锁屏的大图都从会话元数据里取，这里给位图即可。
+            // 同步写入 ALBUM_ART / ART / DISPLAY_ICON，兼容各版本 Android 通知栏与锁屏卡片背景提取。
             metadata.putBitmap(android.media.MediaMetadata.METADATA_KEY_ALBUM_ART, coverBitmap);
+            metadata.putBitmap(android.media.MediaMetadata.METADATA_KEY_ART, coverBitmap);
+            metadata.putBitmap(android.media.MediaMetadata.METADATA_KEY_DISPLAY_ICON, coverBitmap);
         }
         session.setMetadata(metadata.build());
 
@@ -762,9 +767,9 @@ public class RhineMediaService extends Service {
                         pos, isPlaying ? 1f : 0f)
                 .build());
 
-        // 通知内容（标题/歌手/封面/播放态）变化才重建；进度刷新由 PlaybackState 承载。
+        // 通知内容（标题/歌手/实际解码封面代数/播放态）变化才重建，避免解码前用同一路径提前锁死 notifiedKey。
         String key = (isPlaying ? "1" : "0") + "|" + currentTitle + "|" + currentArtist + "|" + currentAlbum + "|"
-                + currentCoverPath;
+                + coverBitmapGeneration;
         if (!key.equals(notifiedKey)) {
             notifiedKey = key;
             ((NotificationManager) getSystemService(NOTIFICATION_SERVICE))
@@ -801,7 +806,9 @@ public class RhineMediaService extends Service {
                         ? actionNotification(ACTION_PAUSE, "暂停", android.R.drawable.ic_media_pause)
                         : actionNotification(ACTION_PLAY, "播放", android.R.drawable.ic_media_play))
                 .addAction(actionNotification(ACTION_NEXT, "下一曲", android.R.drawable.ic_media_next))
-                .setStyle(new Notification.MediaStyle().setMediaSession(session.getSessionToken()));
+                .setStyle(new Notification.MediaStyle()
+                        .setShowActionsInCompactView(0, 1, 2)
+                        .setMediaSession(session.getSessionToken()));
         if (contentPending != null) {
             builder.setContentIntent(contentPending);
         }

@@ -48,11 +48,8 @@ MusicLibrary::MusicLibrary(Host *host, const QJsonObject &content, QObject *pare
             provider = "siren";
         }
     }
-    const auto descriptorColumns = registry.columns(provider);
-    if (!descriptorColumns.isEmpty()) {
-        columns = descriptorColumns;
-        selectedLane = qBound(0, selectedLane, int(columns.size()) - 1);
-    }
+    applyArchivePreferences(false);
+    selectedLane = defaultArchiveLane();
     groupLane = -1;
     groupName.clear();
     groupIndices.clear();
@@ -222,10 +219,7 @@ void MusicLibrary::reloadPluginState() {
     }
     host->setProvider(provider);
     api.provider = provider;
-    const auto descriptorColumns = registry.columns(provider);
-    if (!descriptorColumns.isEmpty()) {
-        columns = descriptorColumns;
-    }
+    applyArchivePreferences(false);
     loginMethod.clear();
     const auto methods = registry.loginMethods(provider);
     if (!methods.isEmpty()) {
@@ -302,13 +296,61 @@ bool MusicLibrary::editable() const {
     return false;
 }
 
+bool MusicLibrary::hasDiscoverTab(const QString &tab) const {
+    if (tab.isEmpty()) {
+        return false;
+    }
+    for (const auto &entry : ProviderRegistry::instance().discoverTabs(provider)) {
+        if (entry.toObject()["id"].toString() == tab) {
+            return true;
+        }
+    }
+    const auto laneSources =
+        ProviderRegistry::instance().descriptor(provider)["library"].toObject()["laneSources"].toObject();
+    for (auto it = laneSources.constBegin(); it != laneSources.constEnd(); ++it) {
+        if (it.value().toObject()["tab"].toString() == tab) {
+            return true;
+        }
+    }
+    return false;
+}
+
 QString MusicLibrary::laneDiscoverTab(int lane) const {
-    return ProviderRegistry::instance()
-        .descriptor(provider)["library"]
-        .toObject()["laneSources"]
-        .toObject()[QString::number(lane)]
-        .toObject()["tab"]
-        .toString();
+    const auto base = ProviderRegistry::instance()
+                          .descriptor(provider)["library"]
+                          .toObject()["laneSources"]
+                          .toObject()[QString::number(lane)]
+                          .toObject()["tab"]
+                          .toString();
+    if (isLocal() || isSiren()) {
+        return base;
+    }
+    const bool discoverEnabled =
+        ProviderRegistry::instance().capability(provider, "discover", false) || !base.isEmpty();
+    if (lane == 2) {
+        const auto mode = host->preference("archive-lane-2");
+        if (mode == "playlists" || mode == "off") {
+            return {};
+        }
+        if (discoverEnabled && (hasDiscoverTab("daily") || base == "daily")) {
+            return QStringLiteral("daily");
+        }
+        return base;
+    }
+    if (lane == 3) {
+        const auto mode = host->preference("archive-lane-3");
+        if (mode == "playlists" || mode == "off") {
+            return {};
+        }
+        if (hasDiscoverTab("radar") || base == "radar") {
+            return QStringLiteral("radar");
+        }
+        if (discoverEnabled && hasDiscoverTab("playlists")) {
+            return QStringLiteral("playlists");
+        }
+        return base;
+    }
+    return base;
 }
 
 bool MusicLibrary::laneRequiresLogin(int lane) const {
@@ -317,7 +359,14 @@ bool MusicLibrary::laneRequiresLogin(int lane) const {
                           .toObject()["laneSources"]
                           .toObject()[QString::number(lane)]
                           .toObject();
-    return spec.isEmpty() ? true : spec["requireLogin"].toBool(true);
+    const auto activeTab = laneDiscoverTab(lane);
+    if (activeTab.isEmpty()) {
+        return true;
+    }
+    if (!spec.isEmpty() && spec["tab"].toString() == activeTab) {
+        return spec["requireLogin"].toBool(true);
+    }
+    return activeTab == "daily";
 }
 
 bool MusicLibrary::hasUserPlaylistsLane() const {
@@ -444,13 +493,122 @@ QString MusicLibrary::identityName() const {
 }
 
 QVector<int> MusicLibrary::sourceOrder() const {
-    const auto values = ProviderRegistry::instance().sourceOrder(provider);
-    return values.isEmpty() ? QVector<int>{1, 2, 3, 4, 0} : values;
+    const auto raw = ProviderRegistry::instance().sourceOrder(provider);
+    const auto base = raw.isEmpty() ? QVector<int>{1, 2, 3, 4, 0} : raw;
+    QVector<int> visible;
+    for (const int lane : base) {
+        if (laneVisible(lane)) {
+            visible.append(lane);
+        }
+    }
+    if (!visible.isEmpty()) {
+        return visible;
+    }
+    const auto descriptorVisible = ProviderRegistry::instance().visibleLanes(provider);
+    for (const int lane : base) {
+        if (descriptorVisible.isEmpty() || descriptorVisible.contains(lane)) {
+            return {lane};
+        }
+    }
+    return {1};
+}
+
+int MusicLibrary::defaultArchiveLane() const {
+    const auto order = sourceOrder();
+    for (const int lane : order) {
+        if (lane > 0) {
+            return lane;
+        }
+    }
+    return order.isEmpty() ? 1 : order.first();
 }
 
 bool MusicLibrary::laneVisible(int lane) const {
     const auto values = ProviderRegistry::instance().visibleLanes(provider);
-    return values.isEmpty() || values.contains(lane);
+    if (!values.isEmpty() && !values.contains(lane)) {
+        return false;
+    }
+    if (lane == 0) {
+        return host->preference("archive-show-0") != "off";
+    }
+    if (lane == 1) {
+        return host->preference("archive-show-1") != "off";
+    }
+    if (lane == 2) {
+        return host->preference("archive-lane-2") != "off";
+    }
+    if (lane == 3) {
+        return host->preference("archive-lane-3") != "off";
+    }
+    if (lane == 4) {
+        return host->preference("archive-show-4") != "off";
+    }
+    return true;
+}
+
+void MusicLibrary::applyArchivePreferences(bool reloadActive) {
+    const auto prevColumns = columns;
+    QStringList nextColumns;
+    if (isLocal()) {
+        nextColumns = ProviderRegistry::instance().columns("local");
+        if (nextColumns.size() != 5) {
+            nextColumns = {"本地检索", "全部歌曲", "文件夹", "本地专辑", "本地歌手"};
+        }
+    } else if (isSiren()) {
+        nextColumns = {"搜索结果", "喜欢的歌曲", "我的歌单", "全部歌曲", "全部专辑"};
+    } else {
+        nextColumns = ProviderRegistry::instance().columns(provider);
+        if (nextColumns.size() != 5) {
+            nextColumns = {"搜索结果", "喜欢的歌曲", "我的歌单", "收藏歌单", "收藏专辑"};
+        }
+        const auto tab2 = laneDiscoverTab(2);
+        nextColumns[2] = tab2 == "daily" ? QStringLiteral("每日推荐") : QStringLiteral("我的歌单");
+        const auto tab3 = laneDiscoverTab(3);
+        nextColumns[3] = tab3 == "radar"
+                             ? QStringLiteral("雷达歌单")
+                             : (tab3 == "playlists" ? QStringLiteral("推荐歌单")
+                                                    : QStringLiteral("收藏歌单"));
+    }
+    columns = nextColumns;
+    for (const int lane : {2, 3}) {
+        if (lane < prevColumns.size() && lane < columns.size() && prevColumns[lane] != columns[lane]) {
+            lists[lane] = {};
+            totals[lane] = 0;
+            offsets[lane] = 0;
+            rowMemory[lane] = 0;
+            hasMore[lane] = true;
+            m_sourceErrors[lane].clear();
+            if (laneDiscoverTab(lane).isEmpty() && !isLocal() && !isSiren()) {
+                playlistCursor = 0;
+            }
+        }
+    }
+    if (directory) {
+        int topLane = directory->parentLane;
+        for (auto parentDir = directory->parent; parentDir; parentDir = parentDir->parent) {
+            topLane = parentDir->parentLane;
+        }
+        if (!laneVisible(topLane)) {
+            leaveDirectory(false);
+        }
+    }
+    const auto order = sourceOrder();
+    const bool laneChanged = !order.contains(selectedLane);
+    if (laneChanged) {
+        selectedLane = defaultArchiveLane();
+        selectedPhysical = -1;
+    }
+    if (reloadActive) {
+        if (laneChanged || (!directory && lists[selectedLane].isEmpty())) {
+            const auto physical = physicalSlots[selectedLane].value(rowMemory[selectedLane], -1);
+            emit selectionRequested(physical, {});
+            observe(physical);
+        }
+        if (!directory && selectedLane > 0 && !isLocal() && lists[selectedLane].isEmpty()) {
+            loadMoreSource(selectedLane);
+        }
+        changed();
+    }
 }
 
 QString MusicLibrary::libraryName() const {
@@ -478,6 +636,26 @@ QJsonArray MusicLibrary::sourceItems(int lane) const {
 
 QJsonArray MusicLibrary::libraryItems() const {
     return directory ? directory->orderedSongs() : sourceItems(selectedLane);
+}
+
+QMap<int, QJsonObject> MusicLibrary::visibleColumnTracks(int minDelta, int maxDelta) const {
+    QMap<int, QJsonObject> result;
+    const auto items = libraryItems();
+    const int count = int(items.size());
+    const int currentIndex = libraryIndex();
+    if (count <= 0 || currentIndex < 0 || currentIndex >= count) {
+        return result;
+    }
+    for (int delta = minDelta; delta <= maxDelta; ++delta) {
+        if (delta == 0) {
+            continue;
+        }
+        const auto item = items.at(wrap(currentIndex + delta, count)).toObject();
+        if (!item.isEmpty() && !item["key"].toString().isEmpty()) {
+            result.insert(delta, item);
+        }
+    }
+    return result;
 }
 
 int MusicLibrary::libraryTotal() const {
@@ -975,7 +1153,7 @@ void MusicLibrary::next(int direction) {
 void MusicLibrary::completePersonal(int lane, QString error) {
     personalLoading = false;
     m_sourceErrors[lane] = error;
-    if (lane == 2 || lane == 3) {
+    if ((lane == 2 || lane == 3) && laneDiscoverTab(2).isEmpty() && laneDiscoverTab(3).isEmpty()) {
         m_sourceErrors[2] = error;
         m_sourceErrors[3] = error;
     }
@@ -1152,11 +1330,15 @@ void MusicLibrary::loadMoreSource(int lane) {
                         collected.append(value);
                     }
                 }
-                lists[2] = MusicData::unique(lists[2], owned);
-                lists[3] = MusicData::unique(lists[3], collected);
-                for (const auto index : {2, 3}) {
-                    totals[index] = int(lists[index].size());
-                    hasMore[index] = page["more"].toBool();
+                if (laneDiscoverTab(2).isEmpty()) {
+                    lists[2] = MusicData::unique(lists[2], owned);
+                    totals[2] = int(lists[2].size());
+                    hasMore[2] = page["more"].toBool();
+                }
+                if (laneDiscoverTab(3).isEmpty()) {
+                    lists[3] = MusicData::unique(lists[3], collected);
+                    totals[3] = int(lists[3].size());
+                    hasMore[3] = page["more"].toBool();
                 }
             }
             completePersonal(lane);

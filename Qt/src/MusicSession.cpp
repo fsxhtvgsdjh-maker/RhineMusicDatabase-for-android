@@ -159,7 +159,7 @@ bool MusicLibrary::restoreSessionState(const QJsonObject &saved) {
         folder->cursor = std::clamp(value["cursor"].toInt(), 0, int(folder->ids.size()));
         folder->index = std::clamp(value["index"].toInt(), 0, std::max(0, int(folder->songs.size()) - 1));
         folder->anchor = std::clamp(value["anchor"].toInt(), 0, 39);
-        folder->page = folder->index / 40 * 40;
+        folder->page = folder->index / 8 * 8;
         folder->parentPhysical = std::clamp(value["parentPhysical"].toInt(), 0, 39);
         folder->parentLane = std::clamp(value["parentLane"].toInt(), 0, 4);
         folder->parentItem = value["parentItem"].toObject();
@@ -170,9 +170,9 @@ bool MusicLibrary::restoreSessionState(const QJsonObject &saved) {
         folder->albumsMore = value["albumsMore"].toBool();
         directory = folder;
     }
-    selectedLane = lane;
-    selectedPhysical = lists[lane].isEmpty() ? -1 : physical;
-    if (lists[lane].isEmpty()) {
+    selectedLane = laneVisible(lane) ? lane : defaultArchiveLane();
+    selectedPhysical = lists[selectedLane].isEmpty() ? -1 : physical;
+    if (lists[selectedLane].isEmpty()) {
         current = {};
     }
     keyword = saved["keyword"].toString();

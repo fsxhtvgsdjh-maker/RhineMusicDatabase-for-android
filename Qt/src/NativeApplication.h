@@ -26,5 +26,6 @@ class NativeApplication : public QObject {
     bool m_hudPointerSequence = false;
     bool m_moved = false;
     QPointF m_down;
+    void syncColumnNeighbors();
     static HudSceneActions sceneActions(NativeScene *scene);
 };

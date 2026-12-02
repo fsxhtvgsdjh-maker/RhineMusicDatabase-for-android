@@ -527,6 +527,11 @@ void NativeHud::drawMobile(double time, const QString &scope) {
             {"lane", lane}, {"label", m_music->columns.value(lane)}, {"selected", lane == sourceLane}});
     }
     mobile["archiveSources"] = archiveSources;
+    QJsonArray visibleLanes;
+    for (int lane = 0; lane < 5; ++lane) {
+        visibleLanes.append(m_music->laneVisible(lane));
+    }
+    mobile["visibleLanes"] = visibleLanes;
     const auto archiveItems =
         modal.isEmpty() && frame["mode"] == "archive" && !lyricsMode ? m_music->libraryItems() : QJsonArray{};
     mobile["archiveRows"] = archiveItems;
@@ -596,19 +601,6 @@ void NativeHud::drawMobile(double time, const QString &scope) {
         pageKey += ":" + m_music->searchKind;
     }
     m_mobileTransition.apply(commands, hits, pageKey, time, 1080, reduced, frame["detail"].toDouble());
-#if defined(Q_OS_ANDROID)
-    {
-        static QString prevPageKey;
-        if (pageKey != prevPageKey) {
-            prevPageKey = pageKey;
-            qInfo("SWDIAG hud: pageKey=%s reduced=%d playerTitle=%s musicKey=%s active=%d",
-                  qPrintable(pageKey), int(reduced),
-                  qPrintable(m_music->player.current["title"].toString()),
-                  qPrintable(m_music->current["key"].toString()),
-                  int(m_mobileTransition.active(time)));
-        }
-    }
-#endif
 
     // 列表滚动把固定槽位上的歌曲交给原有选择流程；下一帧再绘制新的选中状态。
     if (const int selection = m_responsive.takeArchiveSelection(); selection >= 0) {
@@ -786,7 +778,7 @@ void NativeHud::archive(double width) {
     button("←", col, 903, 46, 46, "column-prev", 28);
     if (!music.directory) {
         text("COLLECTION " + MusicData::pad(music.sourceOrder().indexOf(music.selectedLane) + 1) + " / " +
-                 MusicData::pad(std::max(1, int(music.columns.size()))),
+                 MusicData::pad(std::max(1, int(music.sourceOrder().size()))),
              col + 70, 904, 10);
         roll("music-column", music.libraryName(), col + 70, 925, 15, width - col - 360);
     } else {

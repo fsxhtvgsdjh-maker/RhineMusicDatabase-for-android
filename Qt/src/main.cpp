@@ -12,7 +12,9 @@
 #include "storage/RenderCacheStorage.h"
 #include "CrashDiagnostics.h"
 #include "Engine.h"
+#include "Glyphs.h"
 #include "MvController.h"
+#include <QDir>
 #include <QQmlComponent>
 #include "fg/FgCapability.h"
 #if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
@@ -691,24 +693,11 @@ static void selectGraphicsBackend() {
         // 旧配置里可能还留着已移除的 d3d11；同样不能直接返回，否则会落回 D3D11。
         qWarning() << "Saved graphics backend" << saved << "is unavailable; using the default backend.";
     }
-    // Windows 与 Linux 共用 Vulkan 优先、OpenGL 回退；不能交给 Qt 的平台默认选择。
-    if (vulkanUsable()) {
-        QQuickWindow::setGraphicsApi(QSGRendererInterface::Vulkan);
-        RhineGraphics::setActiveBackend(QStringLiteral("vulkan"));
-        qInfo() << "No backend configured; Vulkan detected and selected as default.";
-    } else {
-#if defined(Q_OS_WIN) && RHINE_ENABLE_D3D12_BACKEND
-        // 不能交给平台默认：Qt 在 Windows 的默认后端是 D3D11，本项目已彻底移除该后端，
-        // 必须显式指定 D3D12，否则会把 D3D11 请回来。
-        QQuickWindow::setGraphicsApi(QSGRendererInterface::Direct3D12);
-        RhineGraphics::setActiveBackend(QStringLiteral("d3d12"));
-        qInfo() << "No backend configured; Vulkan unavailable, using Direct3D 12 on Windows.";
-#else
-        QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
-        RhineGraphics::setActiveBackend(QStringLiteral("opengl"));
-        qInfo() << "Vulkan unavailable; using OpenGL.";
-#endif
-    }
+    // 默认启用 OpenGL，避免冷启动时探测 Vulkan 设备产生额外初始化开销；
+    // 如需切换 Vulkan 或 Windows Direct3D 12，可在设置中显式指定。
+    QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
+    RhineGraphics::setActiveBackend(QStringLiteral("opengl"));
+    qInfo() << "No backend configured; using OpenGL as default.";
 #endif
 }
 /**
@@ -1118,10 +1107,9 @@ int main(int argc, char **argv) {
     // 创建窗口时先保持隐藏，配置管线缓存后再显示，避免首次渲染写到系统缓存。
     engine.setInitialProperties({{"visible", false}, {"windowsFrameless", true}});
 #endif
-    const auto fontId = QFontDatabase::addApplicationFont(root + "/RhineMiSans-regular.otf");
-    const auto families = QFontDatabase::applicationFontFamilies(fontId);
+    const auto primaryFamily = Glyphs::primaryFontFamily(root);
     engine.rootContext()->setContextProperty("rhineFontFamily",
-                                             families.isEmpty() ? QString("sans-serif") : families.first());
+                                             primaryFamily.isEmpty() ? QString("sans-serif") : primaryFamily);
     engine.rootContext()->setContextProperty("rhine", backend.get());
     engine.rootContext()->setContextProperty("profiler", profiler.get());
 #if !RHINE_MOBILE
@@ -1315,9 +1303,10 @@ int main(int argc, char **argv) {
     auto window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
     CrashDiagnostics::attach(window);
     QQuickGraphicsConfiguration graphics;
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_ANDROID)
     graphics.setAutomaticPipelineCache(false);
     const auto pipelineCache = AppStorage::cacheDirectory() + "/shaders/pipeline.cache";
+    QFileInfo(pipelineCache).dir().mkpath(QStringLiteral("."));
     if (QFileInfo::exists(pipelineCache)) {
         graphics.setPipelineCacheLoadFile(pipelineCache);
     }

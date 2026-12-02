@@ -37,6 +37,7 @@ class NativeScene {
     void energyIdle(bool value);
     void musicIdentity(QString key);
     void musicClear();
+    void setColumnNeighbors(const QHash<int, QString> &keys);
     void pointer(QString type, double x, double y, double delta = 0);
     std::optional<SceneMotion::Cell> pick(double x, double y);
     void openViewer();
@@ -112,6 +113,8 @@ class NativeScene {
     std::array<int, 5> m_memories{};
     Actor m_actor;
     QVector<Actor> m_returning;
+    QVector<Actor> m_rackActors;
+    QHash<int, QString> m_neighborKeys;
     QVector<Cell> m_cells;
     QVector<Cell> m_drawnCells;
     QVector<Matrix> m_drawnMatrices;

@@ -33,6 +33,7 @@
 #include <cmath>
 #include <memory>
 #include <mutex>
+#include <atomic>
 
 static QString hash(QByteArray value) {
     return QCryptographicHash::hash(value, QCryptographicHash::Sha256).toHex();
@@ -726,7 +727,7 @@ Host::Host(QString path, bool test, QObject *parent, bool service, PlaybackConne
             };
             m_cacheManager->registerNamespace("lyrics", quota("lyrics", 64, 128));
             m_cacheManager->registerNamespace("metadata", quota("metadata", 256, 256));
-            if (!offline) {
+            if (!offline && QFileInfo::exists(AppStorage::cacheDirectory() + "/metadata")) {
                 clearLegacyMetadata([](QJsonArray items) {
                     const auto result = items.at(0).toObject();
                     if (result["status"] == "failed") {
@@ -2552,6 +2553,18 @@ void Host::mediaMetadata(QString title, QString artist, QString album, const QSt
     lastMediaUpdate = 0;
 }
 
+void Host::pushMediaInfoNow() const {
+    if (offline || remote || !audio || mediaTitle.isEmpty()) {
+        return;
+    }
+    const auto state = audio->state();
+    if (state.value("duration").toLongLong() <= 0) {
+        return;
+    }
+    lastMediaUpdate = QDateTime::currentMSecsSinceEpoch();
+    platformMediaInfo(mediaTitle, mediaArtist, mediaAlbum, state, mediaCoverPath);
+}
+
 /** 把当前曲目的封面取到本地（系统媒体控件的 artwork 需要真实文件/位图，不能是远端地址）。
  *  复用 loadCover 的下载与去重，把回调拿到的键反查回 QImage 缓存再落盘。 */
 void Host::refreshMediaCover() {
@@ -2570,14 +2583,30 @@ void Host::refreshMediaCover() {
             if (!image || image->isNull()) {
                 return;
             }
-            const auto path = AppStorage::cacheDirectory() + "/media-cover.png";
+            // 每首曲目/每次刷新使用递增文件名，避免 Java 侧因路径字符串相同跳过新封面解码。
+            static std::atomic<quint64> mediaCoverSequence{1};
+            const auto sequence = mediaCoverSequence.fetch_add(1, std::memory_order_relaxed);
+            const auto cacheDir = AppStorage::cacheDirectory();
+            const auto path = cacheDir + QStringLiteral("/media-cover-%1.png").arg(sequence);
             const QImage snapshot = *image;
             const QPointer<Host> self(this);
             // 在工作线程编码并原子落盘封面 PNG，避免切歌时阻塞 GUI 线程几十到上百毫秒。
-            (void)QtConcurrent::run([self, snapshot, path, targetUrl] {
+            (void)QtConcurrent::run([self, snapshot, cacheDir, path, sequence, targetUrl] {
                 QSaveFile file(path);
                 if (!file.open(QIODevice::WriteOnly) || !snapshot.save(&file, "PNG") || !file.commit()) {
                     return;
+                }
+                // 清理较早的临时封面，仅保留最近两代以防后台解码器仍在读取上一张。
+                QDir dir(cacheDir);
+                QFile::remove(cacheDir + QStringLiteral("/media-cover.png"));
+                const auto oldFiles = dir.entryInfoList({QStringLiteral("media-cover-*.png")}, QDir::Files);
+                for (const auto &entry : oldFiles) {
+                    const auto stem = entry.completeBaseName();
+                    bool ok = false;
+                    const quint64 fileSeq = stem.mid(12).toULongLong(&ok);
+                    if (!ok || fileSeq + 1 < sequence) {
+                        QFile::remove(entry.absoluteFilePath());
+                    }
                 }
                 QMetaObject::invokeMethod(
                     self.data(),
@@ -2586,8 +2615,8 @@ void Host::refreshMediaCover() {
                             return;
                         }
                         self->mediaCoverPath = path;
-                        // 下一秒的常规上报会把封面带给平台媒体控件。
                         self->lastMediaUpdate = 0;
+                        self->pushMediaInfoNow();
                     },
                     Qt::QueuedConnection);
             });
@@ -2733,6 +2762,7 @@ namespace {
 const QStringList &preferenceKeys() {
     static const QStringList keys{
         "search-history", "play-history", "local-cover-cache", "theme", "motion", "startup-animation",
+        "archive-show-0", "archive-show-1", "archive-lane-2", "archive-lane-3", "archive-show-4",
         "detail-autoplay", "skip-detail-on-switch", "single-play-mode", "disc-rotation", "scene-enhancement",
         "archive-mask-strength", "debug-mode", "audio-exclusive", "graphics-backend", "mv-auto", "mv-opacity",
         "mv-screen", "mv-offsets", "mv-versions", "mv-mode", "global-shortcuts", "global-shortcuts-enabled",

@@ -184,13 +184,14 @@ void MusicLibrary::restoreAccount(Completion done) {
             if (result.ok()) {
                 m_pickerPlaylists = {};
                 for (const int lane : {2, 3}) {
-                    if (!laneDiscoverTab(lane).isEmpty()) {
-                        lists[lane] = {};
-                        totals[lane] = 0;
-                        offsets[lane] = 0;
-                        rowMemory[lane] = 0;
-                        hasMore[lane] = true;
+                    if (laneDiscoverTab(lane).isEmpty()) {
+                        continue;
                     }
+                    lists[lane] = {};
+                    totals[lane] = 0;
+                    offsets[lane] = 0;
+                    rowMemory[lane] = 0;
+                    hasMore[lane] = true;
                 }
             }
             const auto pending = m_pendingLane;
@@ -198,7 +199,8 @@ void MusicLibrary::restoreAccount(Completion done) {
             if (result.ok()) {
                 if (pending > 0) {
                     loadMoreSource(pending);
-                } else if (selectedLane > 0 && !laneDiscoverTab(selectedLane).isEmpty()) {
+                } else if (selectedLane > 0 &&
+                           (!laneDiscoverTab(selectedLane).isEmpty() || lists[selectedLane].isEmpty())) {
                     loadMoreSource(selectedLane);
                 }
             }
@@ -319,7 +321,6 @@ void MusicLibrary::switchProvider(QString source, QString variant, Completion do
     keyword.clear();
     suggestions.clear();
     selectedPhysical = -1;
-    selectedLane = 0;
     privateSelection = false;
     loginMethod.clear();
     const auto methods = ProviderRegistry::instance().loginMethods(provider);
@@ -328,14 +329,11 @@ void MusicLibrary::switchProvider(QString source, QString variant, Completion do
     }
     if (isLocal()) {
         refreshLocal();
-    } else if (isSiren()) {
-        columns = {"搜索结果", "喜欢的歌曲", "我的歌单", "全部歌曲", "全部专辑"};
     } else {
-        const auto descriptorColumns = ProviderRegistry::instance().columns(provider);
-        if (!descriptorColumns.isEmpty()) {
-            columns = descriptorColumns;
-        }
+        applyArchivePreferences(false);
     }
+    selectedLane = defaultArchiveLane();
+    privateSelection = selectedLane > 0 && !isLocal() && !isSiren();
     if (isSiren()) {
         if (!collections) {
             collections = std::make_unique<LocalCollections>(source, QString(), this);

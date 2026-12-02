@@ -12,6 +12,7 @@ enum class SectionId {
     Provider,
     Audio,
     Playback,
+    Archive,
     Preferences,
     Rendering,
     Experimental,

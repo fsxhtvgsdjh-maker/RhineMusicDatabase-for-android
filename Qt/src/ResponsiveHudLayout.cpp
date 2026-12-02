@@ -85,6 +85,10 @@ void ResponsiveHudLayout::arrange(QJsonArray &commands, QJsonArray &hits, const 
         m_lyricScroll = 0;
     }
     const bool songPage = m_song.has_value() && modal.isEmpty() && !lyric && !comments;
+    if (!songPage) {
+        m_ringDotActive = false;
+        m_ringDotLastTime = -1;
+    }
     const bool immersive = modal == "player" || lyric;
     const bool hud = home || m_song || m_collection || m_discover || lyric || comments || modal == "saved";
     c.fields["discoverAvailable"] = source["discoverAvailable"].toBool(true);

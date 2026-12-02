@@ -59,6 +59,9 @@ class ResponsiveHudLayout {
     bool scroll(double distance);
     bool nearEnd() const;
     bool animating(double time) const;
+    bool ringDotAnimating() const {
+        return m_compact && m_ringDotActive;
+    }
     double tabIndicator(const QString &group, double target);
     // 主界面滚动结束后把固定在第二行的选中项交给音乐层应用。
     int takeArchiveSelection() {
@@ -128,6 +131,10 @@ class ResponsiveHudLayout {
     // 复用的歌词滚动：与桌面歌词面板相同的曲线，不逐帧重排。
     double m_time = 0;
     bool m_reduced = false;
+    bool m_ringDotActive = false;
+    double m_ringDotAngle = -1.07484;
+    double m_ringDotLastTime = -1;
+    QString m_ringDotTrack;
     double m_lyricScroll = 0;
     std::optional<double> m_lyricTarget;
     std::optional<UiMotion::ReelCurve> m_lyricCurve;

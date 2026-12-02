@@ -77,6 +77,9 @@ class NativeHud : public QObject {
     void commitSettingEdit();
     void cancelSettingEdit();
     bool animating(double time) const;
+    bool ringDotAnimating() const {
+        return m_responsive.ringDotAnimating();
+    }
     bool supportsTrackList() const;
     // 资料库中的 ENTER 是否直接播放当前曲目（由“切歌不打开详情”控制）。
     bool enterPlaysSelection() const;

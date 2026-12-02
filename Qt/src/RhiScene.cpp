@@ -877,12 +877,17 @@ class Renderer {
         decorationTextureLow = texture(decorationLow.size(), QRhiTexture::RGBA8, QRhiTexture::MipMapped);
         uploadMipped(decorationTextureLow, decorationLow);
         // 装饰文字独立成片，按原 1000×740 画布坐标放大 16 倍绘制。
+#if defined(Q_OS_ANDROID)
+        constexpr int letteringScale = 8;
+#else
+        constexpr int letteringScale = 16;
+#endif
         const auto lettering = [&](QRect source, auto &&draw) {
-            QImage image(source.size() * 16, QImage::Format_RGBA8888_Premultiplied);
+            QImage image(source.size() * letteringScale, QImage::Format_RGBA8888_Premultiplied);
             image.fill(Qt::transparent);
             QPainter text(&image);
             text.setRenderHint(QPainter::Antialiasing);
-            text.scale(16, 16);
+            text.scale(letteringScale, letteringScale);
             text.translate(-source.x(), -source.y());
             draw(text);
             text.end();
@@ -1512,8 +1517,9 @@ class Renderer {
                 d["opacity"] = 0.35;
             }
             if (shell) {
-                // 固定透光外观来自烘焙图集；只有选中外壳用普通透明混合显示动态封面。
-                const bool selectedShell = name == "Frosted_Polymer" && heroSelected;
+                // 固定透光外观来自烘焙图集；选中外壳与归档主列邻近卡片保持透明玻璃外壳以展示内藏封面盘面。
+                const bool selectedShell =
+                    name == "Frosted_Polymer" && (heroSelected || d["archiveDetail"].toBool());
                 d["transmission"] = 0;
                 // 背景三只壳体都是闭合实体，背面永远不可见：单面剔除省掉约一半三角形。
                 // 选中卡片保留双面，透明 Frosted 壳与装配体部件仍需看到内侧。
@@ -1529,12 +1535,6 @@ class Renderer {
                 }
                 d["opacity"] = opacity;
             }
-#if defined(Q_OS_ANDROID)
-            if (cardFading && name == "Frosted_Polymer") {
-                qInfo("SWDIAG rhi: id=%d cardOp=%.3f cardFading=%d fade=%d",
-                      d["id"].toInt(), cardOpacity, int(cardFading), int(d["detailFade"].toBool()));
-            }
-#endif
             if (cardFading) {
                 const bool wasTransparent = d["transparent"].toBool();
                 d["transparent"] = true;
@@ -1879,8 +1879,11 @@ class Renderer {
         uploadPendingCovers();
         reportCoverProbe();
     }
+    bool m_topUpRemaining = false;
     /** 还有预处理在路上、或成品没传完：需要再要一帧，否则结果会一直躺在队列里。 */
-    bool coverWorkPending() const { return !uploadQueue.isEmpty() || coverBudget.inflight() > 0; }
+    bool coverWorkPending() const {
+        return !uploadQueue.isEmpty() || coverBudget.inflight() > 0 || m_topUpRemaining;
+    }
     /** RHINE_TEXTURE_PROBE=1 时每 120 帧一行；字段名固定，方便直接 grep/喂脚本。 */
     void reportCoverProbe() {
         if (!coverProbe || (++probeFrames % 120) != 0) {
@@ -3530,6 +3533,7 @@ class Renderer {
         // 本帧会先绑上一张即将被撤销的封面，下一帧再换回去——肉眼就是闪一下。
         // 恢复图形设备时只还原"已准入且确实缺纹理"的旧唱片：路过的条目永远不补资源。
         admittedKeysThisFrame = gatedKeysThisFrame = 0;
+        bool topUpRemaining = false;
 #if defined(Q_OS_ANDROID)
         // 停稳判定：当前焦点已准入，说明手指停住超过 500 ms。只有这时才给视野内的
         // 其它唱片补纹理；滚动中一个都不补，否则又回到"边滑边建封面"。
@@ -3574,16 +3578,26 @@ class Renderer {
                 }
             }
 #if defined(Q_OS_ANDROID)
-            else if (labelTopUp > 0 && !labels.contains(it.key())) {
-                // admitted=false + labelOnly=true：只落标签，封面继续等准入。
-                --labelTopUp;
-                updateMusic(it->item, it->cover, false, true);
-            } else if (coverTopUp > 0 && !it->cover.isNull() && !covers.contains(it.key())) {
-                --coverTopUp;
-                updateMusic(it->item, it->cover, true);
+            else if (settled) {
+                if (!labels.contains(it.key())) {
+                    if (labelTopUp > 0) {
+                        --labelTopUp;
+                        updateMusic(it->item, it->cover, false, true);
+                    } else {
+                        topUpRemaining = true;
+                    }
+                } else if (!it->cover.isNull() && !covers.contains(it.key())) {
+                    if (coverTopUp > 0) {
+                        --coverTopUp;
+                        updateMusic(it->item, it->cover, true);
+                    } else {
+                        topUpRemaining = true;
+                    }
+                }
             }
 #endif
         }
+        m_topUpRemaining = topUpRemaining;
         updateMusic(item, cover, musicTextures.value(currentMusicKey).admitted);
         pruneCoverDemands();
         drainCoverPrep();

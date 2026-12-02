@@ -121,6 +121,9 @@ void NativeHud::libraryToolbar(double x, double y, double width) {
     const auto selected = musicCollection - 1;
     double cursor = left;
     for (int index = 0; index < filters.size(); ++index) {
+        if (!m_music->laneVisible(index + 1)) {
+            continue;
+        }
         const auto label = filters.at(index);
         const auto labelWidth = m_glyphs->width(label, 13, "regular");
         const bool active = index == selected;

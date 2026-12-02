@@ -866,10 +866,6 @@ bool AudioPlayer::load(QString input, bool offline, bool alternative, QString pr
         m_deferredLoad = DeferredLoad{input, offline, alternative, provider, position, paused};
         return true;
     }
-#ifdef Q_OS_ANDROID
-    QElapsedTimer switchTimer;
-    switchTimer.start();
-#endif
 #ifdef Q_OS_WIN
     useApplePlayback = allowWindowsTransitions && automaticTransitionsEnabled();
     windowsProvider = provider;
@@ -918,7 +914,6 @@ bool AudioPlayer::load(QString input, bool offline, bool alternative, QString pr
         player->blockSignals(false);
         decoderThrottled = decoderEnded = false;
     }
-    const qint64 prepMs = switchTimer.elapsed();
 #else
     createPlayer();
 #endif
@@ -962,15 +957,7 @@ bool AudioPlayer::load(QString input, bool offline, bool alternative, QString pr
         pcm.reset(output.device(), outputPolicy, qint64(position));
         pcm.pause(paused);
     }
-#ifdef Q_OS_ANDROID
-    const qint64 outMs = switchTimer.elapsed();
-#endif
     startMediaSource(url);
-#ifdef Q_OS_ANDROID
-    qInfo("AudioPlayer::load timing: prep=%lldms out=%lldms src=%lldms",
-          static_cast<long long>(prepMs), static_cast<long long>(outMs - prepMs),
-          static_cast<long long>(switchTimer.elapsed() - outMs));
-#endif
     if (playbackRequested) {
         playbackWatchdog.start();
     }

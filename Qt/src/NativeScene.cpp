@@ -115,11 +115,6 @@ void NativeScene::select(int index, QJsonObject navigation) {
     }
     const bool changed = cell != m_actor.cell;
     const bool detailSwitch = m_looping && changed && m_targetDetail != 0 && (m_detailLocked || m_detail > 0.25);
-#if defined(Q_OS_ANDROID)
-    qInfo("SWDIAG select: changed=%d detailSwitch=%d looping=%d targetDetail=%.2f detail=%.2f locked=%d reduced=%d old=(%d,%d) new=(%d,%d)",
-          int(changed), int(detailSwitch), int(m_looping), m_targetDetail, m_detail, int(m_detailLocked),
-          int(m_reduced), m_actor.cell.lane, m_actor.cell.row, cell.lane, cell.row);
-#endif
     if (m_looping && changed && (detailSwitch || m_actor.lift.value > 0.0001)) {
         if (detailSwitch) {
             m_detailLocked = true;
@@ -270,9 +265,18 @@ void NativeScene::musicIdentity(QString key) {
     m_changed = true;
     m_actor.musicKey = key;
 }
+void NativeScene::setColumnNeighbors(const QHash<int, QString> &keys) {
+    if (m_neighborKeys == keys) {
+        return;
+    }
+    m_neighborKeys = keys;
+    m_changed = true;
+}
 void NativeScene::musicClear() {
     m_changed = true;
     m_actor.musicKey.clear();
+    m_neighborKeys.clear();
+    m_rackActors.clear();
     for (auto &actor : m_returning) {
         actor.musicKey.clear();
     }

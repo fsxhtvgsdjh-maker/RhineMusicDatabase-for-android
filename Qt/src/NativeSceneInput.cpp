@@ -93,6 +93,9 @@ std::optional<NativeScene::Cell> NativeScene::pick(double x, double y) {
     for (const auto &actor : m_returning) {
         card(Matrix::compose(actor.position, actor.rotation), actor.cell, true);
     }
+    for (const auto &actor : m_rackActors) {
+        card(Matrix::compose(actor.position, actor.rotation), actor.cell, true);
+    }
     return result;
 }
 

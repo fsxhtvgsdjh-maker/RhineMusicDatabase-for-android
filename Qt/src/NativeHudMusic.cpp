@@ -125,7 +125,8 @@ void NativeHud::musicAction(const QStringList &parts, const QString &value) {
     } else if (name == "slot") {
         const auto directory = music.directory;
         if (directory && !directory->songs.isEmpty()) {
-            const auto index = directory->page + wrap(music.selectedLane * 8 + last - directory->anchor, 40);
+            const int baseRow = directory->anchor % 8;
+            const auto index = directory->page + wrap(last - baseRow, 8);
             if (index >= directory->songs.size() &&
                 (directory->artistSongsMore || directory->cursor < directory->ids.size())) {
                 music.loadDirectoryPage(index);

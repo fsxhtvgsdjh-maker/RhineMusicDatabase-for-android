@@ -17,6 +17,10 @@ double lerp(double from, double to, double amount) {
 quint32 cellInstanceId(SceneMotion::Cell cell) {
     return quint32(quint16(cell.lane)) << 16 | quint16(cell.row);
 }
+
+int wrapSlotRow(int value, int count) {
+    return count > 0 ? (value % count + count) % count : 0;
+}
 }
 
 double NativeScene::field(double row, double lane) const {
@@ -210,6 +214,8 @@ void NativeScene::update(double time, std::optional<Cinema> cinema) {
     const auto entry = cinema ? SceneMotion::smooth((shot - 21.9) / 0.86) : m_reveal;
     const auto entranceTime = std::clamp((shot - 21.92) / 0.75, 0.0, 1.0);
     const auto entryZ = cinema ? -23 * std::pow(1 - entranceTime, 2) : -28 * (1 - entry);
+    const bool fixed = cinema.has_value() || !m_looping;
+    const bool archiveColumnDetail = !fixed && !m_neighborKeys.isEmpty() && (m_targetDetail == 0 || m_detail < 0.9);
     for (int index = m_returning.size() - 1; index >= 0; --index) {
         auto &actor = m_returning[index];
         actor.age += seconds;
@@ -241,12 +247,14 @@ void NativeScene::update(double time, std::optional<Cinema> cinema) {
         }
         actor.position = {position.x - trackX, baseY + actor.lift.value + hoverLift(actor.cell),
                           position.z + entryZ + m_rail.value};
-        actor.quality = SceneMotion::smooth(actor.lift.value / 0.4);
+        const bool keepDetail = archiveColumnDetail && !actor.musicKey.isEmpty();
+        actor.quality = keepDetail ? 1.0 : SceneMotion::smooth(actor.lift.value / 0.4);
         actor.clarity = m_reduced ? 0 : actor.clarity * std::exp(-seconds * 9);
         actor.theme = m_theme.sample(actor.cell, time);
+        const auto settleFactor = keepDetail ? SceneMotion::smooth(1.0 - actor.lift.value / 0.4) : (1.0 - actor.quality);
         actor.rotation.x =
             (field(actor.cell.row + 0.5, actor.cell.lane) - field(actor.cell.row - 0.5, actor.cell.lane)) *
-            0.024 * (1 - m_detail) * (1 - actor.quality);
+            0.024 * (1 - m_detail) * settleFactor;
         if (actor.lift.value < 0.0001 && std::abs(actor.rotation.y) < 0.0001) {
             m_returning.removeAt(index);
         }
@@ -262,7 +270,6 @@ void NativeScene::update(double time, std::optional<Cinema> cinema) {
                             0.024 * (1 - m_detail) * (1 - m_actor.quality),
                         cinema ? 0 : m_rotation, 0};
     updateCamera(seconds, cinema);
-    const bool fixed = cinema.has_value() || !m_looping;
     if (fixed) {
         m_cells.clear();
         for (int index = 0; index < 160; ++index) {
@@ -278,6 +285,7 @@ void NativeScene::update(double time, std::optional<Cinema> cinema) {
     QVector<quint32> instanceIds;
     m_drawnCells.clear();
     m_drawnMatrices.clear();
+    m_rackActors.clear();
     auto candidateProjection =
         Matrix::perspective(m_fov, m_width / m_height, 5, std::min(300.0, std::max(6.0, m_fogFar + 8)));
     candidateProjection.values[0] /= 1.18;
@@ -299,6 +307,26 @@ void NativeScene::update(double time, std::optional<Cinema> cinema) {
         const auto matrix = Matrix::compose(position, {slope * 0.024 * (1 - m_detail), 0, 0});
         if (!intersectsCard(coverage, position)) {
             continue;
+        }
+        const int rowDelta = cell.row - m_actor.cell.row;
+        if (archiveColumnDetail && cell.lane == m_actor.cell.lane && rowDelta >= -4 && rowDelta <= 4 &&
+            rowDelta != 0) {
+            const auto neighborKey = m_neighborKeys.value(rowDelta);
+            if (!neighborKey.isEmpty()) {
+                Actor rackActor;
+                rackActor.id = 200000 + wrapSlotRow(cell.row - 12, 9);
+                rackActor.cell = cell;
+                rackActor.position = position;
+                rackActor.rotation = {slope * 0.024 * (1 - m_detail), 0, 0};
+                rackActor.quality = 1.0;
+                rackActor.clarity = 0.0;
+                rackActor.theme = m_theme.sample(cell, time);
+                rackActor.musicKey = neighborKey;
+                rackActor.detailFade = false;
+                rackActor.opacity = 1.0;
+                m_rackActors.append(rackActor);
+                continue;
+            }
         }
         m_drawnCells.append(cell);
         m_drawnMatrices.append(matrix);

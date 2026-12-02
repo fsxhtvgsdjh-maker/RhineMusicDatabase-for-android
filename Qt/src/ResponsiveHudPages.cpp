@@ -3,6 +3,7 @@
 #include "ProviderRegistry.h"
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <QHash>
 #include <QJsonDocument>
 #include <QUrl>
@@ -291,7 +292,24 @@ double ResponsiveHudLayout::song(ResponsiveHudCanvas &c, const QJsonObject &s) {
                                      ring.height() - 1.2});
     }
     c.commands.append(QJsonArray{"ellipse", c.ink, 167.5, centerY - 29, 58, 58});
-    c.commands.append(QJsonArray{"ellipse", c.amber, 210.5, centerY - 33, 5, 5});
+    constexpr double kRingDotRestAngle = -1.07484;
+    constexpr double kRingDotRadius = 35.0;
+    const QString trackIdentity = model.id + QStringLiteral("|") + model.title + QStringLiteral("|") + model.artist;
+    if (trackIdentity != m_ringDotTrack) {
+        m_ringDotTrack = trackIdentity;
+        m_ringDotAngle = kRingDotRestAngle;
+    }
+    const bool dotRotating = playing && !m_player.loading && !m_player.failed;
+    if (dotRotating && m_ringDotLastTime >= 0) {
+        const double dt = std::clamp(m_time - m_ringDotLastTime, 0.0, 0.1);
+        m_ringDotAngle =
+            std::fmod(m_ringDotAngle + dt * (2.0 * std::numbers::pi / 8.0), 2.0 * std::numbers::pi);
+    }
+    m_ringDotLastTime = m_time;
+    m_ringDotActive = dotRotating;
+    const double dotX = 196.5 + kRingDotRadius * std::cos(m_ringDotAngle) - 2.5;
+    const double dotY = centerY + kRingDotRadius * std::sin(m_ringDotAngle) - 2.5;
+    c.commands.append(QJsonArray{"ellipse", c.amber, dotX, dotY, 5, 5});
     c.icon("transport-prev", 126, centerY - 8, 17);
     QString transportIcon = playing ? "transport-pause" : "play";
     if (current && m_player.loading) {
@@ -956,15 +974,20 @@ double ResponsiveHudLayout::library(ResponsiveHudCanvas &c, const QJsonObject &s
         y += 126;
         c.section(y, "收藏与档案", "PERSONAL INDEX");
         y += 36;
+        const auto visibleLanes = s["visibleLanes"].toArray();
         for (int lane = 1; lane < columns.size(); ++lane) {
+            if (lane < visibleLanes.size() && !visibleLanes[lane].toBool(true)) {
+                continue;
+            }
             const auto label = columns[lane].toString();
             const QString subtitle = lane == 1                 ? QStringLiteral("PERSONAL TRACKS")
                                      : label == "每日推荐"     ? QStringLiteral("DAILY RECOMMENDED")
                                      : label == "雷达歌单"     ? QStringLiteral("RADAR PLAYLISTS")
+                                     : label == "推荐歌单"     ? QStringLiteral("RECOMMENDED PLAYLISTS")
                                                                : QStringLiteral("COLLECTION ARCHIVE");
             const QString icon = lane == 1             ? QStringLiteral("heart")
                                  : label == "每日推荐" ? QStringLiteral("queue-note")
-                                 : label == "雷达歌单" ? QStringLiteral("compass")
+                                 : (label == "雷达歌单" || label == "推荐歌单") ? QStringLiteral("compass")
                                                        : QStringLiteral("folder");
             c.indexRow(y, label, subtitle, "music:collection:" + QString::number(lane), icon);
             y += 68;
@@ -1038,9 +1061,15 @@ double ResponsiveHudLayout::library(ResponsiveHudCanvas &c, const QJsonObject &s
     const bool gallery =
         !search && !entries.isEmpty() && entries[0].toObject()["value"].toObject()["kind"] != "song";
     if (gallery) {
+        const auto visibleLanes = s["visibleLanes"].toArray();
+        int chipIdx = 0;
         for (int index = 2; index < columns.size(); ++index) {
-            c.chip({20 + (index - 2) * 120., y, 113, 36}, columns[index].toString(),
+            if (index < visibleLanes.size() && !visibleLanes[index].toBool(true)) {
+                continue;
+            }
+            c.chip({20 + chipIdx * 120., y, 113, 36}, columns[index].toString(),
                    "music:collection:" + QString::number(index), s["musicCollection"].toInt() == index);
+            ++chipIdx;
         }
         y += 53;
         for (int index = 0; index < entries.size(); ++index) {
@@ -1070,24 +1099,41 @@ double ResponsiveHudLayout::library(ResponsiveHudCanvas &c, const QJsonObject &s
     c.icon("right", 345, y + 15, 17);
     c.hit({329, y, 44, 47}, "mobile:search-submit", "检索");
     y += 54;
-    const QStringList labels = search ? QStringList{"歌曲", "歌手", "专辑", "歌单"}
-                                      : QStringList{columns[1].toString(), columns[2].toString(),
-                                                    columns[3].toString(), columns[4].toString()};
-    const QVector<int> order = search ? QVector<int>{0, 3, 1, 2} : QVector<int>{1, 2, 3, 4};
+    QStringList labels;
+    QVector<int> order;
+    if (search) {
+        labels = {"歌曲", "歌手", "专辑", "歌单"};
+        order = {0, 3, 1, 2};
+    } else {
+        const auto visibleLanes = s["visibleLanes"].toArray();
+        for (int lane = 1; lane < columns.size() && lane < 5; ++lane) {
+            if (lane < visibleLanes.size() && !visibleLanes[lane].toBool(true)) {
+                continue;
+            }
+            labels.append(columns[lane].toString());
+            order.append(lane);
+        }
+        if (order.isEmpty()) {
+            labels.append(columns[1].toString());
+            order.append(1);
+        }
+    }
+    const double typeWidth = 353. / std::max(1, int(order.size()));
     int selectedType = 0;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < order.size(); ++i) {
         if (search && s["searchKind"] == QStringList{"song", "artist", "album", "playlist"}[i]) {
             selectedType = i;
         } else if (!search && s["musicCollection"].toInt() == order[i]) {
             selectedType = i;
         }
-        indexTab(c, {20 + i * 90., y, 83, 44}, labels[i],
+        indexTab(c, {20 + i * typeWidth, y, typeWidth - 7, 44}, labels[i],
                  search ? "music:kind:" + QString::number(order[i])
                         : "music:collection:" + QString::number(order[i]),
                  search ? s["searchKind"] == QStringList{"song", "artist", "album", "playlist"}[i]
                         : s["musicCollection"].toInt() == order[i]);
     }
-    c.fill({tabIndicator(search ? "search" : "collections", 20 + selectedType * 90.), y + 39, 76, 2},
+    c.fill({tabIndicator(search ? "search" : "collections", 20 + selectedType * typeWidth), y + 39,
+            typeWidth - 14, 2},
            c.amber);
     y += 53;
     terminalSection(c, y, "01", search ? "检索结果" : "音乐档案", "INDEX / " + QString::number(resultCount));
@@ -1117,7 +1163,8 @@ double ResponsiveHudLayout::library(ResponsiveHudCanvas &c, const QJsonObject &s
         y = c.paragraph(emptyQuery ? "输入歌曲、歌手、专辑或歌单名称" : s["status"].toString(), 60, y + 60,
                         11, 308, c.muted) +
             24;
-        if (!search && !s["loggedIn"].toBool() && colTitle != "雷达歌单") {
+        if (!search && !s["loggedIn"].toBool() && s["sourceRequiresLogin"].toBool(true) &&
+            colTitle != "雷达歌单" && colTitle != "推荐歌单") {
             c.button({20, y, 353, 44}, "登录音乐平台 →", "music:login");
             y += 60;
         }

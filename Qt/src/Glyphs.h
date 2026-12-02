@@ -18,6 +18,7 @@ class Glyphs : public QObject {
   public:
     explicit Glyphs(const QString &root);
     ~Glyphs() override;
+    static QString primaryFontFamily(const QString &root);
     struct Glyph {
         double advance = 1;
         QPainterPath path;

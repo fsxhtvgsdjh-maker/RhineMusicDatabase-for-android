@@ -12,10 +12,11 @@
 #include <QLinearGradient>
 #include <QElapsedTimer>
 #include <QStringList>
+#include <QMutexLocker>
 #include <algorithm>
 #include <QRadialGradient>
-#include <QRegularExpression>
 #include <cmath>
+#include <memory>
 #if defined(Q_OS_ANDROID)
 #include "render/HudPaintStats.h"
 #endif
@@ -62,38 +63,324 @@ QRawFont Glyphs::loadFont(const QString &filename) {
     return QRawFont(filename, 1000, QFont::PreferNoHinting);
 }
 
+static QPainterPath parseSvgPath(const QString &svg) {
+    QPainterPath path;
+    path.setFillRule(Qt::WindingFill);
+    const QChar *data = svg.constData();
+    const int len = svg.size();
+    int pos = 0;
+    QChar command = u'M';
+    QPointF point{}, start{};
+
+    auto skipDelims = [&]() {
+        while (pos < len) {
+            const ushort c = data[pos].unicode();
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                c == '+' || c == '-' || c == '.') {
+                break;
+            }
+            ++pos;
+        }
+    };
+    auto isValidNumberStart = [&](int index) {
+        if (index >= len) {
+            return false;
+        }
+        ushort c = data[index].unicode();
+        if (c == '+' || c == '-') {
+            ++index;
+            if (index >= len) {
+                return false;
+            }
+            c = data[index].unicode();
+        }
+        if (c >= '0' && c <= '9') {
+            return true;
+        }
+        return c == '.' && index + 1 < len && data[index + 1].unicode() >= '0' &&
+               data[index + 1].unicode() <= '9';
+    };
+    auto number = [&]() -> double {
+        while (true) {
+            skipDelims();
+            if (pos >= len) {
+                return 0.0;
+            }
+            const ushort c = data[pos].unicode();
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+                return 0.0;
+            }
+            if (!isValidNumberStart(pos)) {
+                ++pos;
+                continue;
+            }
+            const int begin = pos;
+            if (c == '+' || c == '-') {
+                ++pos;
+            }
+            while (pos < len && data[pos].unicode() >= '0' && data[pos].unicode() <= '9') {
+                ++pos;
+            }
+            if (pos < len && data[pos].unicode() == '.') {
+                ++pos;
+                while (pos < len && data[pos].unicode() >= '0' && data[pos].unicode() <= '9') {
+                    ++pos;
+                }
+            }
+            if (pos < len && (data[pos].unicode() == 'e' || data[pos].unicode() == 'E')) {
+                int expPos = pos + 1;
+                if (expPos < len && (data[expPos].unicode() == '+' || data[expPos].unicode() == '-')) {
+                    ++expPos;
+                }
+                int expDigits = 0;
+                while (expPos < len && data[expPos].unicode() >= '0' && data[expPos].unicode() <= '9') {
+                    ++expPos;
+                    ++expDigits;
+                }
+                if (expDigits > 0) {
+                    pos = expPos;
+                }
+            }
+            return QStringView(data + begin, pos - begin).toDouble();
+        }
+    };
+
+    while (true) {
+        skipDelims();
+        if (pos >= len) {
+            break;
+        }
+        const ushort ch = data[pos].unicode();
+        if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
+            command = QChar(ch);
+            ++pos;
+            if (command.toUpper() == u'Z') {
+                path.closeSubpath();
+                point = start;
+                continue;
+            }
+        } else if (!isValidNumberStart(pos)) {
+            ++pos;
+            continue;
+        }
+        const bool relative = command.isLower();
+        const auto origin = relative ? point : QPointF{};
+        auto pair = [&]() {
+            const double x = number() + origin.x();
+            const double y = number() + origin.y();
+            return QPointF(x, y);
+        };
+        switch (command.toUpper().unicode()) {
+        case 'M':
+            point = pair();
+            path.moveTo(point);
+            start = point;
+            command = relative ? u'l' : u'L';
+            break;
+        case 'L':
+            point = pair();
+            path.lineTo(point);
+            break;
+        case 'H':
+            point.setX(number() + (relative ? point.x() : 0));
+            path.lineTo(point);
+            break;
+        case 'V':
+            point.setY(number() + (relative ? point.y() : 0));
+            path.lineTo(point);
+            break;
+        case 'C': {
+            const auto a = pair();
+            const auto b = pair();
+            const auto p = pair();
+            path.cubicTo(a, b, p);
+            point = p;
+            break;
+        }
+        case 'Q': {
+            const auto a = pair();
+            const auto p = pair();
+            path.quadTo(a, p);
+            point = p;
+            break;
+        }
+        default:
+            pos = len;
+            break;
+        }
+    }
+    return path;
+}
+
+namespace {
+
+struct RawGlyphEntry {
+    double advance = 0;
+    QString path;
+};
+
+class FontRegistry {
+  public:
+    static FontRegistry &instance() {
+        static FontRegistry registry;
+        return registry;
+    }
+
+    QString registerFont(const QString &file) {
+        QMutexLocker lock(&m_mutex);
+        const auto existing = m_families.constFind(file);
+        if (existing != m_families.cend()) {
+            return *existing;
+        }
+        const int id = QFontDatabase::addApplicationFont(file);
+        QString family;
+        if (id >= 0) {
+            family = QFontDatabase::applicationFontFamilies(id).value(0);
+        }
+        m_families.insert(file, family);
+        return family;
+    }
+
+  private:
+    QMutex m_mutex;
+    QHash<QString, QString> m_families;
+};
+
+struct GlyphCatalog {
+    QMutex mutex;
+    QHash<QString, QHash<ushort, RawGlyphEntry>> rawByCode;
+    QHash<QString, RawGlyphEntry> rawByKey;
+    QHash<QString, QHash<ushort, Glyphs::Glyph>> parsedByCode;
+    QHash<QString, Glyphs::Glyph> parsedByKey;
+    QHash<QString, QList<Glyphs::Glyph>> lettering;
+
+    bool resolveByCode(const QString &weight, ushort code, Glyphs::Glyph *out) {
+        QMutexLocker lock(&mutex);
+        auto &parsedMap = parsedByCode[weight];
+        const auto parsedIt = parsedMap.constFind(code);
+        if (parsedIt != parsedMap.cend()) {
+            *out = *parsedIt;
+            return true;
+        }
+        auto &rawMap = rawByCode[weight];
+        const auto rawIt = rawMap.find(code);
+        if (rawIt == rawMap.end()) {
+            return false;
+        }
+        const Glyphs::Glyph g{rawIt->advance, parseSvgPath(rawIt->path)};
+        rawMap.erase(rawIt);
+        parsedMap.insert(code, g);
+        *out = g;
+        return true;
+    }
+
+    bool resolveByKey(const QString &key, Glyphs::Glyph *out) {
+        QMutexLocker lock(&mutex);
+        const auto parsedIt = parsedByKey.constFind(key);
+        if (parsedIt != parsedByKey.cend()) {
+            *out = *parsedIt;
+            return true;
+        }
+        const auto rawIt = rawByKey.find(key);
+        if (rawIt == rawByKey.end()) {
+            return false;
+        }
+        const Glyphs::Glyph g{rawIt->advance, parseSvgPath(rawIt->path)};
+        rawByKey.erase(rawIt);
+        parsedByKey.insert(key, g);
+        *out = g;
+        return true;
+    }
+};
+
+class CatalogStore {
+  public:
+    static CatalogStore &instance() {
+        static CatalogStore store;
+        return store;
+    }
+
+    std::shared_ptr<GlyphCatalog> catalogForRoot(const QString &root) {
+        QMutexLocker lock(&m_mutex);
+        const auto existing = m_byRoot.constFind(root);
+        if (existing != m_byRoot.cend()) {
+            return *existing;
+        }
+        auto catalog = std::make_shared<GlyphCatalog>();
+        // 按需延迟将 SVG 轮廓字符串转为 QPainterPath，避免冷启动时双线程预解析全量字形。
+        const auto data = load(root + "/misans-glyphs.json");
+        for (auto font = data.begin(); font != data.end(); ++font) {
+            const auto weight = font.key();
+            const auto entries = font.value().toObject()["glyphs"].toObject();
+            auto &byCode = catalog->rawByCode[weight];
+            for (auto it = entries.begin(); it != entries.end(); ++it) {
+                const auto o = it.value().toObject();
+                const RawGlyphEntry entry{o["advance"].toDouble(), o["path"].toString()};
+                if (it.key().size() == 1) {
+                    byCode.insert(it.key().at(0).unicode(), entry);
+                } else {
+                    catalog->rawByKey.insert(weight + ":" + it.key(), entry);
+                }
+            }
+        }
+        const auto art = load(root + "/boot-lettering-art.json");
+        for (auto it = art.begin(); it != art.end(); ++it) {
+            QList<Glyphs::Glyph> list;
+            const auto letters = it.value().toObject()["letters"].toArray();
+            list.reserve(letters.size());
+            for (const auto &letter : letters) {
+                const auto o = letter.toObject();
+                list.append({o["width"].toDouble(), parseSvgPath(o["path"].toString())});
+            }
+            catalog->lettering.insert(it.key(), std::move(list));
+        }
+        m_byRoot.insert(root, catalog);
+        return catalog;
+    }
+
+    void bind(const Glyphs *owner, std::shared_ptr<GlyphCatalog> catalog) {
+        QMutexLocker lock(&m_mutex);
+        m_byInstance.insert(owner, std::move(catalog));
+    }
+
+    void unbind(const Glyphs *owner) {
+        QMutexLocker lock(&m_mutex);
+        m_byInstance.remove(owner);
+    }
+
+    std::shared_ptr<GlyphCatalog> get(const Glyphs *owner) {
+        QMutexLocker lock(&m_mutex);
+        return m_byInstance.value(owner);
+    }
+
+  private:
+    QMutex m_mutex;
+    QHash<QString, std::shared_ptr<GlyphCatalog>> m_byRoot;
+    QHash<const Glyphs *, std::shared_ptr<GlyphCatalog>> m_byInstance;
+};
+
+} // namespace
+
+QString Glyphs::primaryFontFamily(const QString &root) {
+    return FontRegistry::instance().registerFont(root + QStringLiteral("/RhineMiSans-regular.otf"));
+}
+
 Glyphs::Glyphs(const QString &root) {
     for (auto weight : {"light", "regular", "demibold", "bold"}) {
         const auto file = root + "/RhineMiSans-" + weight + ".otf";
-        fonts[weight] = QRawFont(file, 1000, QFont::PreferNoHinting);
-        const int id = QFontDatabase::addApplicationFont(file);
-        applicationFonts.append(id);
-        const auto families = QFontDatabase::applicationFontFamilies(id);
-        layoutFamilies[weight] = families.value(0);
+        fonts[weight] = loadFont(file);
+        layoutFamilies[weight] = FontRegistry::instance().registerFont(file);
     }
     fonts["symbols"] = loadFont(root + "/NotoSansSymbols2-Regular.ttf");
-    const auto data = load(root + "/misans-glyphs.json");
-    for (auto font = data.begin(); font != data.end(); ++font) {
-        auto entries = font.value().toObject()["glyphs"].toObject();
-        auto &byCode = glyphsByCode[font.key()];
-        for (auto it = entries.begin(); it != entries.end(); ++it) {
-            auto o = it.value().toObject();
-            const Glyph g{o["advance"].toDouble(), path(o["path"].toString())};
-            glyphs[font.key() + ":" + it.key()] = g;
-            if (it.key().size() == 1) {
-                byCode[it.key().at(0).unicode()] = g;
-            }
-        }
-    }
-    const auto art = load(root + "/boot-lettering-art.json");
-    for (auto it = art.begin(); it != art.end(); ++it) {
-        for (auto letter : it.value().toObject()["letters"].toArray()) {
-            auto o = letter.toObject();
-            lettering[it.key()].append({o["width"].toDouble(), path(o["path"].toString())});
-        }
-    }
+    auto catalog = CatalogStore::instance().catalogForRoot(root);
+    lettering = catalog->lettering;
+    CatalogStore::instance().bind(this, std::move(catalog));
 }
 Glyphs::~Glyphs() {
+    CatalogStore::instance().unbind(this);
+    if (applicationFonts.isEmpty()) {
+        return;
+    }
     const auto removeFonts = [ids = applicationFonts] {
         for (int id : ids) {
             if (id >= 0) {
@@ -197,76 +484,9 @@ QPainterPath Glyphs::path(const QString &svg) {
     if (paths.contains(svg)) {
         return *paths.object(svg);
     }
-    static const QRegularExpression re(
-        "[a-zA-Z]|[-+]?(?:[0-9]*\\.[0-9]+|[0-9]+\\.?[0-9]*)(?:[eE][-+]?[0-9]+)?");
-    QStringList tokens;
-    auto matches = re.globalMatch(svg);
-    while (matches.hasNext()) {
-        tokens << matches.next().captured();
-    }
-    QPainterPath path;
-    path.setFillRule(Qt::WindingFill);
-    int i = 0;
-    QChar command = 'M';
-    QPointF point{}, start{};
-    auto number = [&]() { return i < tokens.size() ? tokens[i++].toDouble() : 0.; };
-    while (i < tokens.size()) {
-        if (tokens[i][0].isLetter()) {
-            command = tokens[i++][0];
-            if (command.toUpper() == 'Z') {
-                path.closeSubpath();
-                point = start;
-                continue;
-            }
-        }
-        const bool relative = command.isLower();
-        const auto origin = relative ? point : QPointF{};
-        auto pair = [&]() {
-            double x = number() + origin.x();
-            double y = number() + origin.y();
-            return QPointF(x, y);
-        };
-        switch (command.toUpper().unicode()) {
-        case 'M':
-            point = pair();
-            path.moveTo(point);
-            start = point;
-            command = relative ? 'l' : 'L';
-            break;
-        case 'L':
-            point = pair();
-            path.lineTo(point);
-            break;
-        case 'H':
-            point.setX(number() + (relative ? point.x() : 0));
-            path.lineTo(point);
-            break;
-        case 'V':
-            point.setY(number() + (relative ? point.y() : 0));
-            path.lineTo(point);
-            break;
-        case 'C': {
-            auto a = pair();
-            auto b = pair();
-            auto p = pair();
-            path.cubicTo(a, b, p);
-            point = p;
-            break;
-        }
-        case 'Q': {
-            auto a = pair();
-            auto p = pair();
-            path.quadTo(a, p);
-            point = p;
-            break;
-        }
-        default:
-            i = tokens.size();
-            break;
-        }
-    }
-    paths.insert(svg, new QPainterPath(path));
-    return path;
+    const QPainterPath result = parseSvgPath(svg);
+    paths.insert(svg, new QPainterPath(result));
+    return result;
 }
 Glyphs::Glyph Glyphs::findGlyph(QChar ch, const QString &weight) {
     auto &byCode = glyphsByCode[weight];
@@ -280,6 +500,13 @@ Glyphs::Glyph Glyphs::findGlyph(QChar ch, const QString &weight) {
     if (existing != glyphs.cend()) {
         byCode.insert(ch.unicode(), *existing);
         return *existing;
+    }
+    Glyph catalogGlyph;
+    if (const auto catalog = CatalogStore::instance().get(this);
+        catalog && catalog->resolveByCode(weight, ch.unicode(), &catalogGlyph)) {
+        glyphs.insert(key, catalogGlyph);
+        byCode.insert(ch.unicode(), catalogGlyph);
+        return catalogGlyph;
     }
     auto font = fonts.value(weight, fonts["regular"]);
     auto ids = font.glyphIndexesForString(s);
@@ -306,6 +533,11 @@ Glyphs::Glyph Glyphs::glyph(QString ch, QString weight) {
     const auto key = weight + ":" + ch;
     if (glyphs.contains(key)) {
         return glyphs[key];
+    }
+    Glyph catalogGlyph;
+    if (const auto catalog = CatalogStore::instance().get(this);
+        catalog && catalog->resolveByKey(key, &catalogGlyph)) {
+        return glyphs[key] = catalogGlyph;
     }
     auto font = fonts.value(weight, fonts["regular"]);
     auto ids = font.glyphIndexesForString(ch);

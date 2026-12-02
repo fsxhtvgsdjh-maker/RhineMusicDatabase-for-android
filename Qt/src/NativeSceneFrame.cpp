@@ -155,26 +155,37 @@ void NativeScene::emitFrame(double time) {
         }
         if (actor.detailFade) {
             entry["detailFade"] = true;
+        } else if (!selected && !actor.musicKey.isEmpty() && !m_neighborKeys.isEmpty()) {
+            entry["archiveDetail"] = true;
         }
-#if defined(Q_OS_ANDROID)
-        if (m_detailSwitchClock >= 0 && selected) {
-            static qint64 lastDiag = -1;
-            const qint64 tick = qint64(m_detailSwitchClock * 10);
-            if (tick != lastDiag) {
-                lastDiag = tick;
-                qInfo("SWDIAG frame: sw=%.3f actorOp=%.3f ret=%d",
-                      m_detailSwitchClock, actor.opacity, int(m_returning.size()));
-            }
-        }
-#endif
         actors.append(entry);
         for (const auto &part : m_appearance.actorTemplate) {
             retained.insert(-(actor.id * 256 + part.toObject()["partIndex"].toInt() + 1));
         }
     };
-    add(m_actor, true);
+    QVector<QPair<const Actor *, bool>> queue;
+    queue.reserve(1 + m_returning.size() + m_rackActors.size());
+    queue.append({&m_actor, true});
     for (const auto &actor : m_returning) {
-        add(actor, false);
+        queue.append({&actor, false});
+    }
+    for (const auto &actor : m_rackActors) {
+        queue.append({&actor, false});
+    }
+    if (!m_rackActors.isEmpty()) {
+        const auto distSq = [this](const Actor &actor) {
+            const auto d = actor.position - m_eye;
+            return d.x * d.x + d.y * d.y + d.z * d.z;
+        };
+        std::stable_sort(queue.begin(), queue.end(), [&](const auto &left, const auto &right) {
+            if (left.first->detailFade != right.first->detailFade) {
+                return !left.first->detailFade;
+            }
+            return distSq(*left.first) > distSq(*right.first);
+        });
+    }
+    for (const auto &[actor, selected] : queue) {
+        add(*actor, selected);
     }
     frame["culledCards"] = culled;
     frame["shadowCards"] = shadowOnly;

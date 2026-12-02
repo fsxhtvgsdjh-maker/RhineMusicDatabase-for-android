@@ -653,7 +653,7 @@ void Engine::refreshPlayback() {
         return;
     }
     step(m_animationTime);
-    if (m_discRotating || app->hud.animating(m_animationTime)) {
+    if (m_discRotating || app->hud.animating(m_animationTime) || app->hud.ringDotAnimating()) {
         wake(false);
     }
 }
@@ -750,9 +750,10 @@ void Engine::tick() {
 #else
     const bool hudNeedsPresent = false;
 #endif
+    const bool hudDotAnimating = app->hud.ringDotAnimating();
     const bool hudTransition = clock.elapsed() < m_hudTransitionUntilMs || m_detailGrace || hudNeedsPresent;
     const bool workPending = inputPending || scene.changed() || !m_sceneSleeping || m_discRotating ||
-                             app->hud.animating(m_animationTime) || hudTransition ||
+                             app->hud.animating(m_animationTime) || hudDotAnimating || hudTransition ||
                              m_frame.value("pendingAnimations").toBool() || m_temporalFramesRemaining > 0 ||
                              m_frame.value("mode") == "boot";
     if (!inputPending && !hudTransition) {
@@ -823,8 +824,9 @@ void Engine::tick() {
 #endif
     // RHINE_TICK_MS 仍可作为排障时人为压帧的覆盖值（>0 时生效）。
     const int fixedMs = frameIntervalMs();
-    const bool rotationOnly = m_discRotating && m_sceneSleeping && !app->hud.animating(m_animationTime) &&
-                              now - m_lastInput >= 750 && !m_pressed;
+    const bool postStepDotAnimating = app->hud.ringDotAnimating();
+    const bool rotationOnly = (m_discRotating || postStepDotAnimating) && m_sceneSleeping &&
+                              !app->hud.animating(m_animationTime) && now - m_lastInput >= 750 && !m_pressed;
     // C04：节奏只由"上一份快照有没有被消费"决定。tick() 内部量到的 frameNs-stepNs
     // 测不到呈现阻塞（呈现工作在别的回调里），原来用它推断节流只会恒定落到 1ms。
     int intervalMs = m_pacing.awaitingConsumption() ? 1 : 0;
@@ -856,7 +858,7 @@ void Engine::tick() {
     const bool hudStillPending = false;
 #endif
     if (!forceAnimate && now - m_lastInput >= 750 && !m_pressed && m_sceneSleeping && !scene.changed() &&
-        !app->hud.animating(m_animationTime) && !m_discRotating && !hudTransition &&
+        !app->hud.animating(m_animationTime) && !m_discRotating && !postStepDotAnimating && !hudTransition &&
         // 用实时成员而非 tick 开头的局部快照：step() 里可能刚把 m_detailGrace 置真。
         !m_detailGrace && !hudStillPending && m_frame["mode"] != "boot" && m_temporalFramesRemaining == 0 &&
         !m_pacing.awaitingConsumption()) {
@@ -1299,8 +1301,9 @@ void Engine::step(double time) {
     // 封面解码完成时命令流是逐字相同的（image 命令只带 key），单靠命令流比对
     // 会以为"什么都没变"，HUD 上那张图就永远不刷新。这里单独记一笔。
     [[maybe_unused]] const bool coverArrived = coverRevision != m_coverRevision;
+    const bool neighborCoverArrived = std::exchange(m_neighborCoverDirty, false);
     bool visualChanged = discChanged || !stable || current != m_current || cover != m_cover ||
-                         coverRevision != m_coverRevision;
+                         coverRevision != m_coverRevision || neighborCoverArrived;
     if (!temporal) {
         m_temporalFramesRemaining = 0;
     }
@@ -1321,6 +1324,25 @@ void Engine::step(double time) {
     submitTextureAdmission(musicKey);
     m_musicTextures[musicKey] = {current, m_coverImage};
     QSet<QString> retainedKeys{musicKey};
+    const auto neighborItems = app->music.visibleColumnTracks(-4, 4);
+    for (auto it = neighborItems.cbegin(); it != neighborItems.cend(); ++it) {
+        const auto &item = it.value();
+        const auto key = item["key"].toString();
+        if (key.isEmpty() || key == musicKey) {
+            continue;
+        }
+        retainedKeys.insert(key);
+        auto existing = m_musicTextures.find(key);
+        if (existing == m_musicTextures.end()) {
+            m_musicTextures.insert(key, {item, host.image(item["cover"].toString())});
+        } else {
+            if (existing->item["cover"].toString() != item["cover"].toString()) {
+                existing->cover = host.image(item["cover"].toString());
+                m_coverRequests.remove(key);
+            }
+            existing->item = item;
+        }
+    }
     for (const auto &key : m_frame.value("returningMusicKeys").toArray()) {
         retainedKeys.insert(key.toString());
     }
@@ -1339,17 +1361,6 @@ void Engine::step(double time) {
             ++it;
         }
     }
-#if defined(Q_OS_ANDROID)
-    // 归档页会同时画 7 张唱片，但每个条目的封面图只在"它成为当前曲目"的那一帧取一次
-    // （上面的 `m_musicTextures[musicKey] = {current, m_coverImage}`），切歌瞬间
-    // host.image() 往往还没解码完，条目里就留下空 QImage，之后永不回填 —— 真机上表现
-    // 就是非当前唱片的盘面全是 placeholderCover（TEXDIAG: mt=7 adm=2 gated=5 discO=6
-    // covers=2，C++ 侧补建因为 `!it->cover.isNull()` 一个都过不去）。
-    //
-    // 不能只查 host.image()：缓存键是 loadCover 里加过 `param=NyN` 的改写 URL，拿
-    // item["cover"] 的原始地址去查永远 miss。所以要主动 loadCover，回调里再按返回的键取图。
-    // 512 像素够远看，一张约 1 MB，是当前曲目 1024 封面的四分之一。
-    // 放在 prune 之后：只给真正留下来的条目请求，别为马上就丢的 key 白下载。
     for (auto it = m_musicTextures.begin(); it != m_musicTextures.end(); ++it) {
         if (!it->cover.isNull() || it->item.isEmpty()) {
             continue;
@@ -1370,12 +1381,16 @@ void Engine::step(double time) {
                 // 否则会给一个已经没人要的 key 重新建条目。
                 auto entry = m_musicTextures.find(key);
                 if (entry != m_musicTextures.end() && entry->cover.isNull()) {
-                    entry->cover = host.image(loaded);
+                    const auto image = host.image(loaded);
+                    if (!image.isNull()) {
+                        entry->cover = image;
+                        m_neighborCoverDirty = true;
+                        wake(false);
+                    }
                 }
             },
             512);
     }
-#endif
     // 诊断：把「按曲目保留的 MusicTexture 数与其封面字节」交给渲染线程的内存探针打印。
     {
         auto &counters = RhineRender::engineMemoryCounters();

@@ -179,6 +179,7 @@ class Host : public QObject {
     /** 系统媒体控件的封面：URL 是 QML 上报的原始地址，Path 是下载到私有缓存的落盘结果。 */
     QString mediaCoverUrl, mediaCoverPath;
     void refreshMediaCover();
+    void pushMediaInfoNow() const;
     int metadataRevision = 0;
     std::unique_ptr<CacheManager> m_cacheManager;
     quint64 imageCacheGeneration = 0;

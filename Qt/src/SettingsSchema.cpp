@@ -95,6 +95,61 @@ bool officialVisible(const SettingsContext &context) {
     return PlatformFeatures::OfficialPlayback && context.music && !context.music->isLocal();
 }
 
+bool archiveDiscoverLaneSupport(const SettingsContext &context) {
+    return context.music && !context.music->isLocal() && !context.music->isSiren() &&
+           (ProviderRegistry::instance().capability(context.music->provider, "discover", false) ||
+            !ProviderRegistry::instance()
+                 .descriptor(context.music->provider)["library"]
+                 .toObject()["laneSources"]
+                 .toObject()
+                 .isEmpty());
+}
+
+QVector<SettingChoice> archiveLane2Choices(const SettingsContext &context) {
+    if (archiveDiscoverLaneSupport(context) && context.music->hasDiscoverTab("daily")) {
+        return {{"daily", QStringLiteral("显示 · 每日推荐")},
+                {"playlists", QStringLiteral("显示 · 我的歌单")},
+                {Off, QStringLiteral("隐藏此栏")}};
+    }
+    return {{"playlists", QStringLiteral("显示")}, {Off, QStringLiteral("隐藏此栏")}};
+}
+
+QString archiveLane2Default(const SettingsContext &context) {
+    return archiveDiscoverLaneSupport(context) && context.music->hasDiscoverTab("daily")
+               ? QStringLiteral("daily")
+               : QStringLiteral("playlists");
+}
+
+QVector<SettingChoice> archiveLane3Choices(const SettingsContext &context) {
+    if (archiveDiscoverLaneSupport(context)) {
+        const bool hasRadar = context.music->hasDiscoverTab("radar");
+        const bool hasPlaylists = context.music->hasDiscoverTab("playlists");
+        if (hasRadar || hasPlaylists) {
+            return {{"radar", hasRadar ? QStringLiteral("显示 · 雷达歌单")
+                                       : QStringLiteral("显示 · 推荐歌单")},
+                    {"playlists", QStringLiteral("显示 · 收藏歌单")},
+                    {Off, QStringLiteral("隐藏此栏")}};
+        }
+    }
+    return {{"playlists", QStringLiteral("显示")}, {Off, QStringLiteral("隐藏此栏")}};
+}
+
+QString archiveLane3Default(const SettingsContext &context) {
+    if (archiveDiscoverLaneSupport(context) &&
+        (context.music->hasDiscoverTab("radar") || context.music->hasDiscoverTab("playlists"))) {
+        return QStringLiteral("radar");
+    }
+    return QStringLiteral("playlists");
+}
+
+bool archiveLane4Visible(const SettingsContext &context) {
+    if (!context.music) {
+        return true;
+    }
+    const auto visible = ProviderRegistry::instance().visibleLanes(context.music->provider);
+    return visible.isEmpty() || visible.contains(4);
+}
+
 bool vsyncVisible(const SettingsContext &) {
 #if defined(Q_OS_DARWIN)
     return false;
@@ -172,7 +227,7 @@ RhineFg::FrameGenerationUi frameGenerationState(const SettingsContext &context) 
     const auto &capability = RhineFg::capability();
     const auto active = RhineGraphics::activeBackend();
     const bool backendCapable = active.isEmpty()
-                                    ? context.host && context.host->preference("graphics-backend") != "opengl"
+                                    ? context.host && context.host->preference("graphics-backend") == "vulkan"
                                     : active == QLatin1String("vulkan")
 #ifdef Q_OS_DARWIN
                                           || active == QLatin1String("metal")
@@ -208,12 +263,15 @@ QVector<SettingChoice> graphicsChoices(const SettingsContext &) {
     // macOS 只有 Metal 后端；不再暴露 Vulkan/OpenGL 等无效选项。
     return {{"metal", "Metal"}};
 #else
-    // Windows 为 Vulkan → Direct3D 12 → OpenGL，Linux 为 Vulkan → OpenGL。
-    QVector<SettingChoice> values{{"", QStringLiteral("默认 / 自动探测")}, {"vulkan", "Vulkan"}};
+    // 默认使用 OpenGL；同时保留显式 OpenGL、Vulkan 与 Direct3D 12（Windows）选项。
+    QVector<SettingChoice> values{
+        {"", QStringLiteral("默认（OpenGL）")},
+        {"opengl", "OpenGL"},
+        {"vulkan", "Vulkan"},
+    };
 #if defined(Q_OS_WIN) && RHINE_ENABLE_D3D12_BACKEND
     values.append(SettingChoice{"d3d12", "Direct3D 12"});
 #endif
-    values.append(SettingChoice{"opengl", "OpenGL"});
     return values;
 #endif
 }
@@ -272,7 +330,7 @@ QString graphicsBackendLabel(const SettingsContext &context) {
     const auto saved = context.host ? context.host->preference("graphics-backend") : QString();
     static const QHash<QString, QString> names{
         {"vulkan", "Vulkan"}, {"opengl", "OpenGL"}, {"d3d12", "Direct3D 12"}};
-    const auto pending = saved.isEmpty() ? QStringLiteral("默认 / 自动探测") : names.value(saved, saved);
+    const auto pending = saved.isEmpty() ? QStringLiteral("默认（OpenGL）") : names.value(saved, saved);
     const auto applied = RhineGraphics::activeBackend();
     if (applied.isEmpty()) {
         return pending;
@@ -406,6 +464,77 @@ const QVector<SettingDescriptor> &descriptors() {
              .defaultValue = "system",
              .choices = themeChoices(),
              .label = themeLabel});
+        add({.id = "archive-lane-1",
+             .section = SectionId::Archive,
+             .kind = SettingKind::Choice,
+             .binding = {.kind = BindingKind::Preference,
+                         .preferenceKey = "archive-show-1",
+                         .action = "archive-lane-1",
+                         .actionPrefix = "setting:archive-lane-1:"},
+             .storage = StorageType::OnOff,
+             .order = 10,
+             .titleEn = "LANE 01 / LIKED",
+             .titleZh = "喜欢的歌曲（第 1 栏）",
+             .description = "在资料库显示或隐藏喜欢的歌曲（本地音乐为全部歌曲）",
+             .defaultValue = On,
+             .choices = {{On, QStringLiteral("显示")}, {Off, QStringLiteral("隐藏此栏")}}});
+        add({.id = "archive-lane-2",
+             .section = SectionId::Archive,
+             .kind = SettingKind::Choice,
+             .binding = {.kind = BindingKind::Preference,
+                         .preferenceKey = "archive-lane-2",
+                         .action = "archive-lane-2",
+                         .actionPrefix = "setting:archive-lane-2:"},
+             .storage = StorageType::Enum,
+             .order = 20,
+             .titleEn = "LANE 02 / DAILY OR OWNED",
+             .titleZh = "每日推荐 / 我的歌单（第 2 栏）",
+             .description = "可切换显示每日推荐或我的歌单，或隐藏此栏；切换平台后依然保持",
+             .defaultTarget = archiveLane2Default,
+             .choicesFor = archiveLane2Choices});
+        add({.id = "archive-lane-3",
+             .section = SectionId::Archive,
+             .kind = SettingKind::Choice,
+             .binding = {.kind = BindingKind::Preference,
+                         .preferenceKey = "archive-lane-3",
+                         .action = "archive-lane-3",
+                         .actionPrefix = "setting:archive-lane-3:"},
+             .storage = StorageType::Enum,
+             .order = 30,
+             .titleEn = "LANE 03 / RADAR OR COLLECTED",
+             .titleZh = "雷达歌单 / 收藏歌单（第 3 栏）",
+             .description = "可切换显示雷达歌单/推荐歌单或收藏歌单，或隐藏此栏",
+             .defaultTarget = archiveLane3Default,
+             .choicesFor = archiveLane3Choices});
+        add({.id = "archive-lane-4",
+             .section = SectionId::Archive,
+             .kind = SettingKind::Choice,
+             .binding = {.kind = BindingKind::Preference,
+                         .preferenceKey = "archive-show-4",
+                         .action = "archive-lane-4",
+                         .actionPrefix = "setting:archive-lane-4:"},
+             .storage = StorageType::OnOff,
+             .order = 40,
+             .titleEn = "LANE 04 / ALBUMS",
+             .titleZh = "收藏专辑 / 全部专辑（第 4 栏）",
+             .description = "在资料库显示或隐藏专辑栏目",
+             .defaultValue = On,
+             .choices = {{On, QStringLiteral("显示")}, {Off, QStringLiteral("隐藏此栏")}},
+             .visible = archiveLane4Visible});
+        add({.id = "archive-lane-0",
+             .section = SectionId::Archive,
+             .kind = SettingKind::Choice,
+             .binding = {.kind = BindingKind::Preference,
+                         .preferenceKey = "archive-show-0",
+                         .action = "archive-lane-0",
+                         .actionPrefix = "setting:archive-lane-0:"},
+             .storage = StorageType::OnOff,
+             .order = 50,
+             .titleEn = "LANE 00 / SEARCH",
+             .titleZh = "搜索结果（搜索栏）",
+             .description = "在资料库显示或隐藏搜索结果页签",
+             .defaultValue = On,
+             .choices = {{On, QStringLiteral("显示")}, {Off, QStringLiteral("隐藏此栏")}}});
         add({.id = "motion",
              .section = SectionId::Rendering,
              .kind = SettingKind::Choice,
@@ -822,19 +951,20 @@ const QVector<SettingsSection> &sections() {
         {SectionId::Provider, 1, 10, "PROVIDER ACCESS", "音乐平台", "provider-card", 160, alwaysVisible},
         {SectionId::Audio, 2, 20, "AUDIO", "音频", {}, 0, alwaysVisible},
         {SectionId::Playback, 3, 30, "PLAYBACK", "播放", {}, 0, alwaysVisible},
-        {SectionId::Preferences, 4, 40, "TERMINAL PREFERENCES", "终端偏好", {}, 0, alwaysVisible},
-        {SectionId::Rendering, 5, 50, "RENDERING SETTINGS", "渲染设置", {}, 0, alwaysVisible},
-        {SectionId::Experimental, 6, 60, "EXPERIMENTAL FEATURES", "实验性功能", "experimental", 120,
+        {SectionId::Archive, 4, 35, "ARCHIVE DISPLAY", "资料库显示", {}, 0, alwaysVisible},
+        {SectionId::Preferences, 5, 40, "TERMINAL PREFERENCES", "终端偏好", {}, 0, alwaysVisible},
+        {SectionId::Rendering, 6, 50, "RENDERING SETTINGS", "渲染设置", {}, 0, alwaysVisible},
+        {SectionId::Experimental, 7, 60, "EXPERIMENTAL FEATURES", "实验性功能", "experimental", 120,
          alwaysVisible},
-        {SectionId::Storage, 7, 70, "STORAGE", "存储与缓存", "storage", 174, alwaysVisible},
+        {SectionId::Storage, 8, 70, "STORAGE", "存储与缓存", "storage", 174, alwaysVisible},
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
-        {SectionId::Performance, 8, 80, "PERFORMANCE", "性能与诊断", "performance", 220, alwaysVisible},
+        {SectionId::Performance, 9, 80, "PERFORMANCE", "性能与诊断", "performance", 220, alwaysVisible},
 #else
-        {SectionId::Performance, 8, 80, "PERFORMANCE", "性能与诊断", "performance", 120, alwaysVisible},
+        {SectionId::Performance, 9, 80, "PERFORMANCE", "性能与诊断", "performance", 120, alwaysVisible},
 #endif
-        {SectionId::Footer, 9, 90, "CONFIG", "配置管理", "defaults", 84, alwaysVisible},
-        {SectionId::Update, 10, 100, "SOFTWARE UPDATE", "软件更新", "update", 220, alwaysVisible},
-        {SectionId::Project, 11, 110, "PROJECT", "项目与开源参考", {}, 0, alwaysVisible}};
+        {SectionId::Footer, 10, 90, "CONFIG", "配置管理", "defaults", 84, alwaysVisible},
+        {SectionId::Update, 11, 100, "SOFTWARE UPDATE", "软件更新", "update", 220, alwaysVisible},
+        {SectionId::Project, 12, 110, "PROJECT", "项目与开源参考", {}, 0, alwaysVisible}};
     return values;
 }
 

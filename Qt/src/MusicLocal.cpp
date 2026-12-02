@@ -8,10 +8,7 @@ void MusicLibrary::refreshLocal() {
     if (!isLocal()) {
         return;
     }
-    const auto descriptorColumns = ProviderRegistry::instance().columns("local");
-    if (!descriptorColumns.isEmpty()) {
-        columns = descriptorColumns;
-    }
+    applyArchivePreferences(false);
     lists[1] = local->songs();
     lists[2] = local->collections("folder");
     lists[3] = local->collections("album");

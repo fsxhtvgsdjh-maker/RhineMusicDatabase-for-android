@@ -527,11 +527,22 @@ void NativeHud::applySettingValue(const QString &id, const QString &value) {
     }
     // 新加入的普通偏好只需 descriptor + Host key，通用路径即可持久化。
     if (descriptor->binding.kind == SettingsSchema::BindingKind::Preference) {
+        if (id.startsWith("archive-lane-") && target == "off" && m_music) {
+            const int targetLane = id.mid(QString("archive-lane-").size()).toInt();
+            const auto order = m_music->sourceOrder();
+            if (order.size() <= 1 && order.contains(targetLane)) {
+                m_music->status = QStringLiteral("资料库至少保留一个显示栏目");
+                m_host->invalidate();
+                return;
+            }
+        }
         m_host->setPreference(descriptor->binding.preferenceKey, target);
         // 切歌行为即时生效，不依赖下一帧重读偏好。
         if (id == "skip-detail-on-switch") {
             skipDetailOnSwitch = target == "on";
             m_music->skipDetailOnSwitch = skipDetailOnSwitch;
+        } else if (id.startsWith("archive-lane-") && m_music) {
+            m_music->applyArchivePreferences(true);
         }
         m_host->invalidate();
     }

@@ -50,15 +50,32 @@ NativeApplication::NativeApplication(Host *host, Glyphs *glyphs, NativeScene *sc
         }
         m_host->invalidate();
     });
-    connect(&music, &MusicLibrary::invalidated, host, &Host::invalidate);
+    connect(&music, &MusicLibrary::invalidated, this, [this] {
+        syncColumnNeighbors();
+        m_host->invalidate();
+    });
     connect(&music, &MusicLibrary::selectionRequested, this,
             [scene](int index, QJsonObject navigation) { scene->select(index, navigation); });
     connect(&music, &MusicLibrary::modeRequested, this, [scene](QString mode) { scene->setMode(mode); });
     connect(&music, &MusicLibrary::navigationRequested, this,
             [scene](QString axis, int direction) { scene->navigate(axis, direction); });
-    connect(&music, &MusicLibrary::musicIdentityRequested, this,
-            [scene](QString key) { scene->musicIdentity(key); });
+    connect(&music, &MusicLibrary::musicIdentityRequested, this, [this, scene](QString key) {
+        scene->musicIdentity(key);
+        syncColumnNeighbors();
+    });
     connect(&music, &MusicLibrary::musicClearRequested, this, [scene]() { scene->musicClear(); });
+}
+
+void NativeApplication::syncColumnNeighbors() {
+    QHash<int, QString> keys;
+    const auto neighbors = music.visibleColumnTracks(-4, 4);
+    for (auto it = neighbors.cbegin(); it != neighbors.cend(); ++it) {
+        const auto key = it.value()["key"].toString();
+        if (!key.isEmpty()) {
+            keys.insert(it.key(), key);
+        }
+    }
+    m_scene->setColumnNeighbors(keys);
 }
 void NativeApplication::initialize() {
     m_scene->theme(hud.dark);
@@ -93,8 +110,12 @@ void NativeApplication::initialize() {
     music.restoreAccount();
     music.restoreIdentityName();
     if (!m_host->offline && !QCoreApplication::arguments().contains("--self-test")) {
-        // 启动时只检测并标记更新，插件代码仍由用户在插件管理器中确认安装。
-        m_host->checkPluginUpdates();
+        // 启动后延迟检测更新，避免在首帧渲染与桥接初始化阶段争抢 CPU 与网络资源。
+        QTimer::singleShot(4000, this, [this]() {
+            if (m_host && !m_host->offline) {
+                m_host->checkPluginUpdates();
+            }
+        });
     }
 #if RHINE_MOBILE
     // 移动端没有"干净退出"：滑掉应用是 SIGKILL，aboutToQuit 永远不触发，桌面那套
@@ -143,6 +164,7 @@ QJsonObject NativeApplication::step(double time, double width, bool reuseScene) 
     nacObserveClock.start();
 #endif
     music.observe(frame["selected"].toInt());
+    syncColumnNeighbors();
     if (hud.tab != "overview" && music.wantsSongDetails && frame["mode"] == "detail") {
         music.sameAlbum();
     }
