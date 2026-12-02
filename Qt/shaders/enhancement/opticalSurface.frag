@@ -61,6 +61,7 @@ vec3 keyLight(vec3 base, float gloss) {
     return base * (0.55 + 0.45 * ndl) + vec3(spec);
 }
 void main() {
+    float cardFade = clamp(1.0 - m.emission.z, 0.0, 1.0);
     // 在丢弃片元前求出面内 UV 梯度；昼夜图块只相差半张图集的固定偏移，共用同一 mip 梯度。
     vec2 surfaceUvDx = dFdx(v_surfaceUv);
     vec2 surfaceUvDy = dFdy(v_surfaceUv);
@@ -82,14 +83,14 @@ void main() {
         if (!gl_FrontFacing && v_mode > 0.5) {
             // 素面封底：封面纸背不承载印刷内容，给一层哑光纸背底色。
             vec3 paperBack = mix(vec3(.82, .80, .76), vec3(.15, .16, .17), v_theme);
-            fragColor = vec4(linearColor(paperBack), v_quality);
+            fragColor = vec4(linearColor(paperBack), v_quality * cardFade);
             return;
         }
         vec4 ink = texture(label, vec2(v_uv.x, 1.0 - v_uv.y));
         vec3 rgb = linearColor(ink.rgb);
         float amount = 1.0 - smoothstep(.12, .65, dot(rgb, vec3(.2126, .7152, .0722)));
         rgb = mix(rgb, mix(vec3(.023, .032, .037), vec3(.78, .78, .71), amount), v_theme);
-        fragColor = vec4(rgb, ink.a * v_quality);
+        fragColor = vec4(rgb, ink.a * v_quality * cardFade);
         return;
     }
     if (!gl_FrontFacing && v_mode > 0.5) {
@@ -97,13 +98,13 @@ void main() {
         // 表现成一片发虚的色斑。背面一律给哑光底色，不采样图集。
         vec3 back = mix(m.color.rgb, m.darkColor.rgb, v_theme);
         back = mix(back, g.fogColor.xyz, smoothstep(g.fog.x, g.fog.y, v_viewZ));
-        fragColor = vec4(back, m.color.a);
+        fragColor = vec4(back, m.color.a * cardFade);
         return;
     }
     if (m.flags.x == 7.0) {
         // 卡片上独立的装饰文字：只做线性化后直接叠加。
         vec4 ink = texture(label, vec2(v_uv.x, 1.0 - v_uv.y));
-        fragColor = vec4(linearColor(ink.rgb), ink.a);
+        fragColor = vec4(linearColor(ink.rgb), ink.a * cardFade);
         return;
     }
     if (m.flags.x == 9.0 && v_mode > 0.5) {
@@ -116,7 +117,7 @@ void main() {
         float spec = pow(max(dot(n, normalize(l + v)), 0.0), 160.0) * 1.8;
         float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0) * 0.30;
         vec3 tint = mix(m.color.rgb, m.darkColor.rgb, v_theme);
-        fragColor = vec4(tint * (0.12 + 0.30 * ndl) + vec3(spec + rim), m.color.a);
+        fragColor = vec4(tint * (0.12 + 0.30 * ndl) + vec3(spec + rim), m.color.a * cardFade);
         return;
     }
     if (m.flags.x == 2.0) {
@@ -131,7 +132,7 @@ void main() {
         vec3 ivory = mix(m.color.rgb, m.darkColor.rgb, v_theme) + bakedIllumination();
         ivory = keyLight(ivory, 0.35);
         ivory = mix(ivory, g.fogColor.xyz, smoothstep(g.fog.x, g.fog.y, v_viewZ));
-        fragColor = vec4(ivory, m.color.a);
+        fragColor = vec4(ivory, m.color.a * cardFade);
         return;
     }
     bool shell = m.flags.x == 3.0 || m.flags.x == 4.0 || m.flags.x == 5.0;
@@ -181,7 +182,7 @@ void main() {
         vec3 milkyGlass = g.fogColor.xyz * 0.55 + tint * 0.45 + vec3(spec * 0.5);
         vec3 glass = mix(clearGlass, milkyGlass, frost * 0.35);
         float alpha = clamp(0.06 + rim * 1.30 + fresnel * 0.35 + frost * 0.06, 0.0, 0.92);
-        fragColor = vec4(glass, alpha);
+        fragColor = vec4(glass, alpha * cardFade);
         return;
     }
     if (shell) {
@@ -242,5 +243,5 @@ void main() {
         color = keyLight(color, shell ? 0.6 : 0.15);
     }
     color = mix(color, g.fogColor.xyz, smoothstep(g.fog.x, g.fog.y, v_viewZ));
-    fragColor = vec4(color, m.color.a);
+    fragColor = vec4(color, m.color.a * cardFade);
 }

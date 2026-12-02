@@ -2562,17 +2562,35 @@ void Host::refreshMediaCover() {
     }
     loadCover(
         mediaCoverUrl,
-        [this](QString key) {
+        [this, targetUrl = mediaCoverUrl](QString key) {
+            if (targetUrl != mediaCoverUrl) {
+                return;
+            }
             const QImage *image = key.isEmpty() ? nullptr : images.object(key);
             if (!image || image->isNull()) {
                 return;
             }
             const auto path = AppStorage::cacheDirectory() + "/media-cover.png";
-            if (image->save(path, "PNG")) {
-                mediaCoverPath = path;
-                // 下一秒的常规上报会把封面带给平台媒体控件。
-                lastMediaUpdate = 0;
-            }
+            const QImage snapshot = *image;
+            const QPointer<Host> self(this);
+            // 在工作线程编码并原子落盘封面 PNG，避免切歌时阻塞 GUI 线程几十到上百毫秒。
+            (void)QtConcurrent::run([self, snapshot, path, targetUrl] {
+                QSaveFile file(path);
+                if (!file.open(QIODevice::WriteOnly) || !snapshot.save(&file, "PNG") || !file.commit()) {
+                    return;
+                }
+                QMetaObject::invokeMethod(
+                    self.data(),
+                    [self, path, targetUrl] {
+                        if (!self || self->mediaCoverUrl != targetUrl) {
+                            return;
+                        }
+                        self->mediaCoverPath = path;
+                        // 下一秒的常规上报会把封面带给平台媒体控件。
+                        self->lastMediaUpdate = 0;
+                    },
+                    Qt::QueuedConnection);
+            });
         },
         512, true);
 }

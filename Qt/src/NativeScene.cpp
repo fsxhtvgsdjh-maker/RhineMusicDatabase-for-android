@@ -114,39 +114,77 @@ void NativeScene::select(int index, QJsonObject navigation) {
         }
     }
     const bool changed = cell != m_actor.cell;
-    if (m_looping && changed && m_actor.lift.value > 0.0001) {
-        auto old = m_actor;
-        old.id = m_nextActor++;
-        old.returnY = old.rotation.y != 0 ? std::optional<double>(old.position.y) : std::nullopt;
-        old.quality = SceneMotion::smooth(old.lift.value / 0.4);
-        old.clarity = m_reduced ? m_targetDetail : m_decryption.clarity;
-        old.theme = m_theme.sample(old.cell, m_clock);
-        old.age = 0;
-        // E04：同一格只留一份归位。快速来回时同一张卡会被复制多次，它们位置完全重合，
-        // 却各自建标签/封面、各自展开部件——这是"活跃资源"被放大的直接来源。
-        for (int index = m_returning.size() - 1; index >= 0; --index) {
-            if (m_returning[index].cell == old.cell) {
-                m_returning.removeAt(index);
+    const bool detailSwitch = m_looping && changed && m_targetDetail != 0 && (m_detailLocked || m_detail > 0.25);
+#if defined(Q_OS_ANDROID)
+    qInfo("SWDIAG select: changed=%d detailSwitch=%d looping=%d targetDetail=%.2f detail=%.2f locked=%d reduced=%d old=(%d,%d) new=(%d,%d)",
+          int(changed), int(detailSwitch), int(m_looping), m_targetDetail, m_detail, int(m_detailLocked),
+          int(m_reduced), m_actor.cell.lane, m_actor.cell.row, cell.lane, cell.row);
+#endif
+    if (m_looping && changed && (detailSwitch || m_actor.lift.value > 0.0001)) {
+        if (detailSwitch) {
+            m_detailLocked = true;
+            if (m_actor.opacity > 0.01) {
+                auto old = m_actor;
+                old.id = m_nextActor++;
+                old.returnY.reset();
+                old.quality = 1;
+                old.clarity = 1;
+                old.theme = m_theme.sample(old.cell, m_clock);
+                old.detailFade = true;
+                old.age = 0;
+                for (int i = m_returning.size() - 1; i >= 0; --i) {
+                    if (m_returning[i].detailFade || m_returning[i].cell == old.cell) {
+                        m_returning.removeAt(i);
+                    }
+                }
+                m_returning.append(old);
             }
+            m_actor.lift = {4.05, 0};
+            m_actor.opacity = 0.0;
+            m_detailSwitchClock = 0.0;
+        } else {
+            auto old = m_actor;
+            old.id = m_nextActor++;
+            old.returnY = old.rotation.y != 0 ? std::optional<double>(old.position.y) : std::nullopt;
+            old.quality = SceneMotion::smooth(old.lift.value / 0.4);
+            old.clarity = m_reduced ? m_targetDetail : m_decryption.clarity;
+            old.theme = m_theme.sample(old.cell, m_clock);
+            old.detailFade = false;
+            old.opacity = 1;
+            old.age = 0;
+            // E04：同一格只留一份归位。快速来回时同一张卡会被复制多次，它们位置完全重合，
+            // 却各自建标签/封面、各自展开部件——这是"活跃资源"被放大的直接来源。
+            for (int index = m_returning.size() - 1; index >= 0; --index) {
+                if (m_returning[index].cell == old.cell) {
+                    m_returning.removeAt(index);
+                }
+            }
+            m_returning.append(old);
+            m_actor.lift = {};
+            m_actor.opacity = 1;
         }
-        m_returning.append(old);
-        m_actor.lift = {};
     }
     m_selected = index;
     m_memories[canonical.lane] = index;
     m_actor.cell = cell;
     if (changed) {
-        m_decryption.select();
-        m_rotation = 0;
+        if (detailSwitch) {
+            m_decryption.select(1.0);
+        } else {
+            m_decryption.select();
+            m_rotation = 0;
+        }
         m_actor.returnY.reset();
     }
     const auto returning = std::find_if(m_returning.begin(), m_returning.end(),
-                                        [cell](const Actor &actor) { return actor.cell == cell; });
+                                        [cell](const Actor &actor) { return !actor.detailFade && actor.cell == cell; });
     if (returning != m_returning.end()) {
-        m_actor.lift = returning->lift;
-        m_rotation = returning->rotation.y;
-        m_actor.returnY = returning->returnY;
-        m_decryption.select(returning->clarity);
+        if (!detailSwitch) {
+            m_actor.lift = returning->lift;
+            m_rotation = returning->rotation.y;
+            m_actor.returnY = returning->returnY;
+            m_decryption.select(returning->clarity);
+        }
         m_returning.erase(returning);
     }
     pulse(cell);
@@ -188,6 +226,9 @@ void NativeScene::setMode(QString mode) {
     m_targetDetail = mode == "detail" ? 1 : 0;
     m_dragging = false;
     if (mode != "detail") {
+        m_detailLocked = false;
+        m_detailSwitchClock = -1;
+        m_actor.opacity = 1;
         m_targetRotation = 0;
         if (m_rotation != 0) {
             m_actor.returnY = m_actor.position.y;

@@ -430,8 +430,31 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time) {
                     }
 #endif
                 }
+                if (!lyricsMode) {
+                    const auto trackKey = m_music->current["key"].toString();
+                    if (m_detailTrackKey.isEmpty()) {
+                        m_detailTrackKey = trackKey;
+                    } else if (!trackKey.isEmpty() && trackKey != m_detailTrackKey) {
+                        m_detailTrackKey = trackKey;
+                        m_detailTrackFadeWallMs = QDateTime::currentMSecsSinceEpoch();
+                    }
+                    if (m_detailTrackFadeWallMs >= 0) {
+                        const double wall = std::clamp(
+                            (QDateTime::currentMSecsSinceEpoch() - m_detailTrackFadeWallMs) / 260.0, 0.0, 1.0);
+                        const double eased = wall * wall * (3 - 2 * wall);
+                        opacity *= eased;
+                        if (wall >= 1.0) {
+                            m_detailTrackFadeWallMs = -1;
+                        }
+                    }
+                } else {
+                    m_detailTrackKey.clear();
+                    m_detailTrackFadeWallMs = -1;
+                }
                 detail(width, opacity);
             } else {
+                m_detailTrackKey.clear();
+                m_detailTrackFadeWallMs = -1;
                 archive(width);
             }
         }
@@ -573,6 +596,19 @@ void NativeHud::drawMobile(double time, const QString &scope) {
         pageKey += ":" + m_music->searchKind;
     }
     m_mobileTransition.apply(commands, hits, pageKey, time, 1080, reduced, frame["detail"].toDouble());
+#if defined(Q_OS_ANDROID)
+    {
+        static QString prevPageKey;
+        if (pageKey != prevPageKey) {
+            prevPageKey = pageKey;
+            qInfo("SWDIAG hud: pageKey=%s reduced=%d playerTitle=%s musicKey=%s active=%d",
+                  qPrintable(pageKey), int(reduced),
+                  qPrintable(m_music->player.current["title"].toString()),
+                  qPrintable(m_music->current["key"].toString()),
+                  int(m_mobileTransition.active(time)));
+        }
+    }
+#endif
 
     // 列表滚动把固定槽位上的歌曲交给原有选择流程；下一帧再绘制新的选中状态。
     if (const int selection = m_responsive.takeArchiveSelection(); selection >= 0) {

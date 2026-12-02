@@ -312,7 +312,7 @@ void MusicPlayer::play(QJsonObject track, std::optional<QJsonArray> source, std:
     m_restoringSession = resume.has_value();
     m_recoveryAttempts = 0;
     previewRequested = preview && ProviderRegistry::instance().capability(m_api->provider, "preview", false);
-    m_host->mediaControl("stop");
+    m_host->mediaControl(state["playing"].toBool() ? QStringLiteral("fade-out") : QStringLiteral("stop"));
     current = track;
     actualQuality.clear();
     lyrics.clear();

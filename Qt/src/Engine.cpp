@@ -1193,21 +1193,25 @@ void Engine::step(double time) {
     // 一段窗口标成「HUD 连续刷新期」。detail 是 SceneMotion::smooth 的输出，逐帧在变；
     // 少了这段标记，pacing Skip、引擎休眠和上面的 reuse 会把整段动画吃掉。
     const auto pageMode = m_frame.value("mode").toString();
+    const auto pageTrack = pageMode == "detail" ? app->music.current.value("key").toString() : QString();
     const bool pageViewer = m_frame.value("viewer").toBool();
     const double pageDetail = m_frame.value("detail").toDouble();
+    const bool trackSwitch = pageMode == "detail" && !m_hudPageTrack.isEmpty() && !pageTrack.isEmpty() &&
+                             pageTrack != m_hudPageTrack;
     const bool pageSwitch = pageMode != m_hudPageMode || pageViewer != m_hudPageViewer;
     const bool detailMoving = std::abs(pageDetail - m_hudPageDetail) > 1e-4;
     // 只看「值有没有变」是不够的：引擎休眠时 detail 会冻结在 0，永远不产生变化，
     // 过渡窗口 600 ms 一过就又睡回去。改成「没收敛就一直续期」——
     // frame["detail"] 是详情 HUD 的 alpha，<0.99 时整页还是透明的，必须继续出帧。
     const bool detailPending = pageMode == "detail" && pageDetail < 0.99;
-    if (pageSwitch || detailMoving || detailPending) {
+    if (pageSwitch || trackSwitch || detailMoving || detailPending) {
         m_hudPageMode = pageMode;
         m_hudPageViewer = pageViewer;
         m_hudPageDetail = pageDetail;
         // 动画本身约半秒；留一点余量让最后一帧稳定值也能被整窗画出来。
-        m_hudTransitionUntilMs = clock.elapsed() + 600;
+        m_hudTransitionUntilMs = clock.elapsed() + (trackSwitch && !pageSwitch ? 420 : 600);
     }
+    m_hudPageTrack = pageTrack;
     auto signature = m_frame;
     for (const auto &key : {"time", "stats", "labels", "boot", "pointerCursor", "jitter", "temporalReset"}) {
         signature.remove(key);

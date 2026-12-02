@@ -1462,6 +1462,8 @@ class Renderer {
         if (tint) {
             type = 2;
         }
+        const float cardFade =
+            d.contains("cardOpacity") ? float(1.0 - std::clamp(d["cardOpacity"].toDouble(1.0), 0.0, 1.0)) : 0.f;
         return {v4(vector(d["color"]), n(d, "opacity")),
                 {n(d, "roughness"), n(d, "metalness"), n(d, "transmission"), n(d, "thickness")},
                 {n(d, "ior"), n(d, "attenuationDistance"), name == "Index_Inlay" ? 1.f : 0.f,
@@ -1472,7 +1474,7 @@ class Renderer {
                  type == 6 ? float(std::sin(n(d, "discAngle"))) : 0.f},
                 {type, n(d, "side"), n(d, "subdued"), d["floor"].toBool() ? 1.f : 0.f},
                 v4(dark(name), d["instanced"].toBool() ? 1.f : 0.f),
-                {d["musicSelected"].toBool() ? 1.f : 0.f, 0, 0, 0}};
+                {(d["musicSelected"].toBool() || d["detailFade"].toBool()) ? 1.f : 0.f, 0, cardFade, 0}};
     }
     QList<QJsonObject> musicDraws(QJsonObject f) {
         // Optical_Film 是包在唱片外的一层光学薄膜，详情页与查看封面页靠它出玻璃反射；
@@ -1488,6 +1490,13 @@ class Renderer {
             if (removed.contains(name)) {
                 continue;
             }
+            const double cardOpacity =
+                d.contains("cardOpacity") ? std::clamp(d["cardOpacity"].toDouble(1.0), 0.0, 1.0) : 1.0;
+            if (cardOpacity <= 0.001) {
+                continue;
+            }
+            const bool cardFading = cardOpacity < 0.999;
+            const bool heroSelected = d["musicSelected"].toBool() || d["detailFade"].toBool();
             const bool shell =
                 name == "Frosted_Polymer" || name == "Ivory_Edges" || name == "Optical_Diffuser";
             if (name == "Titanium_Fasteners") {
@@ -1504,7 +1513,7 @@ class Renderer {
             }
             if (shell) {
                 // 固定透光外观来自烘焙图集；只有选中外壳用普通透明混合显示动态封面。
-                const bool selectedShell = name == "Frosted_Polymer" && d["musicSelected"].toBool();
+                const bool selectedShell = name == "Frosted_Polymer" && heroSelected;
                 d["transmission"] = 0;
                 // 背景三只壳体都是闭合实体，背面永远不可见：单面剔除省掉约一半三角形。
                 // 选中卡片保留双面，透明 Frosted 壳与装配体部件仍需看到内侧。
@@ -1519,6 +1528,24 @@ class Renderer {
                     }
                 }
                 d["opacity"] = opacity;
+            }
+#if defined(Q_OS_ANDROID)
+            if (cardFading && name == "Frosted_Polymer") {
+                qInfo("SWDIAG rhi: id=%d cardOp=%.3f cardFading=%d fade=%d",
+                      d["id"].toInt(), cardOpacity, int(cardFading), int(d["detailFade"].toBool()));
+            }
+#endif
+            if (cardFading) {
+                const bool wasTransparent = d["transparent"].toBool();
+                d["transparent"] = true;
+                d["depthWrite"] = false;
+                if (!wasTransparent) {
+                    d["cardFadeInterior"] = true;
+                    d["order"] = 110;
+                } else {
+                    d["cardFadeInterior"] = false;
+                    d["order"] = d["order"].toInt() >= 50 ? 150 : 120;
+                }
             }
             // C02：debugIndex 只有 RHINE_DEBUG_TINT 的诊断着色会读。默认不写，未改动的 draw
             // 就能与输入共享同一份 QJsonObject，不必为了一个诊断字段每帧深拷贝。
@@ -1540,12 +1567,13 @@ class Renderer {
             part["opacity"] = 1;
             part["clearcoat"] = .12;
             part["clearcoatRoughness"] = .25;
-            part["transparent"] = false;
-            part["depthWrite"] = true;
-            part["order"] = 0;
+            part["cardFadeInterior"] = cardFading;
+            part["transparent"] = cardFading;
+            part["depthWrite"] = !cardFading;
+            part["order"] = cardFading ? 110 : 0;
             part["side"] = 2;
             part["castShadow"] = false;
-            part["discAngle"] = d["musicSelected"].toBool() ? f["discAngle"].toDouble() : 0;
+            part["discAngle"] = heroSelected ? f["discAngle"].toDouble() : 0;
             part["name"] = "Music_Disc_Print";
             part["mesh"] = -2;
             result << part;
@@ -1562,14 +1590,19 @@ class Renderer {
             part["transmission"] = .65;
             part["thickness"] = .02;
             part["roughness"] = .13;
+            part["cardFadeInterior"] = false;
+            part["transparent"] = true;
             part["depthWrite"] = false;
+            part["order"] = cardFading ? 120 : 0;
             result << part;
             part["name"] = "Music_Case_Marks";
             part["mesh"] = -5;
             part["transmission"] = 0;
+            part["cardFadeInterior"] = false;
             part["transparent"] = true;
+            part["depthWrite"] = false;
             part["label"] = true;
-            part["order"] = 50;
+            part["order"] = cardFading ? 150 : 50;
             result << part;
         }
         return result;
@@ -2210,17 +2243,18 @@ class Renderer {
     }
     QRhiGraphicsPipeline *pipeline(QString kind, QRhiShaderResourceBindings *srb,
                                    QRhiRenderPassDescriptor *rp, bool back = false, bool doubleSided = false,
-                                   bool depthWrite = true, bool blend = false) {
+                                   bool depthWrite = true, bool blend = false, bool colorWrite = true) {
         const bool geo = kind == "surface";
         // E05a：紧凑实例是另一条顶点接口，必须与普通管线分开缓存，否则会拿到旧布局的管线。
         const bool compact = geo && compactInstances;
-        auto key = kind + QString("/%1/%2/%3/%4/%5/%6")
+        auto key = kind + QString("/%1/%2/%3/%4/%5/%6/%7")
                               .arg(quintptr(rp))
                               .arg(back)
                               .arg(doubleSided)
                               .arg(depthWrite)
                               .arg(blend)
-                              .arg(compact);
+                              .arg(compact)
+                              .arg(colorWrite);
         if (pipelines.contains(key)) {
             return pipelines[key];
         }
@@ -2281,7 +2315,9 @@ class Renderer {
             p->setFrontFace(QRhiGraphicsPipeline::CCW);
         }
         QRhiGraphicsPipeline::TargetBlend b;
-        if (blend) {
+        if (!colorWrite) {
+            b.colorWrite = {};
+        } else if (blend) {
             b.enable = true;
             b.srcColor = QRhiGraphicsPipeline::SrcAlpha;
             b.dstColor = QRhiGraphicsPipeline::OneMinusSrcAlpha;
@@ -2299,7 +2335,11 @@ class Renderer {
         } else
 #endif
             if (surfaceMrt) {
-            p->setTargetBlends({b, QRhiGraphicsPipeline::TargetBlend{}});
+            QRhiGraphicsPipeline::TargetBlend motionBlend;
+            if (!colorWrite) {
+                motionBlend.colorWrite = {};
+            }
+            p->setTargetBlends({b, motionBlend});
         } else {
             p->setTargetBlends({b});
         }
@@ -3033,6 +3073,7 @@ class Renderer {
             const Draw *draw;
             QRhiGraphicsPipeline *pass;
             bool transparent;
+            int order;
 #ifdef Q_OS_DARWIN
             quint8 stateKey;
 #endif
@@ -3044,28 +3085,46 @@ class Renderer {
             if (data["shadowOnly"].toBool()) {
                 continue;
             }
-            const bool hashed = draw.material.flags.x() == 2;
+            const bool cardFading =
+                data.contains("cardOpacity") && data["cardOpacity"].toDouble(1.0) < 0.999;
+            const bool cardFadeInterior = cardFading && data["cardFadeInterior"].toBool();
+            const bool doubleSided = data["side"].toInt() == 2;
+            const int itemOrder = data["order"].toInt();
+            if (cardFadeInterior) {
+                auto *depthPass =
+                    pipeline("surface", draw.bindings, color.rp, false, doubleSided, true, false, false);
+                auto *colorPass =
+                    pipeline("surface", draw.bindings, color.rp, false, doubleSided, false, true, true);
+#ifdef Q_OS_DARWIN
+                const auto depthKey = quint8(int(doubleSided) | (1 << 1));
+                const auto colorKey = quint8(int(doubleSided) | (1 << 2) | (1 << 3));
+                items.append({&draw, depthPass, true, 100, depthKey});
+                items.append({&draw, colorPass, true, itemOrder, colorKey});
+#else
+                items.append({&draw, depthPass, true, 100});
+                items.append({&draw, colorPass, true, itemOrder});
+#endif
+                continue;
+            }
+            const bool hashed = !cardFading && draw.material.flags.x() == 2;
             const bool blend = hashed || data["transparent"].toBool();
             const bool depthWrite = hashed || !blend || data["depthWrite"].toBool();
-#ifdef Q_OS_DARWIN
-            const bool doubleSided = data["side"].toInt() == 2;
             auto *pass = pipeline("surface", draw.bindings, color.rp, false, doubleSided, depthWrite, blend);
-            const auto stateKey = quint8(int(doubleSided) | (int(depthWrite) << 1) | (int(blend) << 2));
-            items.append({&draw, pass, data["transparent"].toBool(), stateKey});
+#ifdef Q_OS_DARWIN
+            const auto stateKey =
+                quint8(int(doubleSided) | (int(depthWrite) << 1) | (int(blend) << 2) | (1 << 3));
+            items.append({&draw, pass, data["transparent"].toBool(), itemOrder, stateKey});
 #else
-            auto *pass = pipeline("surface", draw.bindings, color.rp, false,
-                                  data["side"].toInt() == 2, depthWrite, blend);
-            items.append({&draw, pass, data["transparent"].toBool()});
+            items.append({&draw, pass, data["transparent"].toBool(), itemOrder});
 #endif
         }
-        // 不透明段按 pipeline 稳定排序（同 pipeline 内保持原顺序）；透明段原样接在后面。
-        // 两段分段处理保证透明物体的混合顺序与改动前完全一致。
+        // 不透明段按 pipeline 稳定排序（同 pipeline 内保持原顺序）；透明段按 order 分层并保持原序。
         std::stable_sort(items.begin(), items.end(), [](const Item &a, const Item &b) {
             if (a.transparent != b.transparent) {
                 return !a.transparent;  // 不透明在前
             }
             if (a.transparent) {
-                return false;  // 透明段保持原序（stable_sort 下相等即不改顺序）
+                return a.order < b.order;
             }
 #ifdef Q_OS_DARWIN
             // 地址受分配顺序影响，会改变等深度表面的覆盖顺序；按真实管线状态确定顺序。

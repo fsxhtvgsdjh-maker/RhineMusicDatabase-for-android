@@ -16,14 +16,17 @@ class ResponsiveHudTransition {
         return m_drag >= 90;
     }
     bool active(double time) const {
-        return time < m_start + .46 || m_sceneRunning || (m_returning && m_drag > .5);
+        return time < m_start + (m_detailSwitch ? .30 : .46) || m_sceneRunning || (m_returning && m_drag > .5);
     }
     void apply(QJsonArray &commands, QJsonArray &hits, QString key, double time, double height, bool reduced,
                double sceneProgress = -1) {
         const auto fullPage = [](const QString &value) {
             return value == "lyrics" || value == "comments";
         };
-        if (reduced) {
+        const bool detailTrackSwitch =
+            (!m_key.isEmpty() && m_key.startsWith(":detail:") && key.startsWith(":detail:")) ||
+            (m_detailSwitch && key == m_key);
+        if (reduced && !detailTrackSwitch) {
             if (key != m_key || m_returning) {
                 m_drag = 0;
             }
@@ -31,6 +34,7 @@ class ResponsiveHudTransition {
             m_last = commands;
             m_start = -1;
             m_sceneRunning = false;
+            m_detailSwitch = false;
             m_old = {};
             if (m_drag > 0) {
                 QJsonArray moved{QJsonArray{"save"}, QJsonArray{"translate", 0, m_drag}};
@@ -49,19 +53,22 @@ class ResponsiveHudTransition {
             return;
         }
         if (key != m_key) {
+            const auto previousKey = m_key;
             m_enteringScene = m_key.startsWith(":archive") && key.startsWith(":detail:");
             m_followScene = sceneProgress >= 0 &&
                             (m_enteringScene || (m_key.startsWith(":detail:") && key.startsWith(":archive")));
             m_old = m_last;
             m_fromPage = fullPage(m_key);
             m_toPage = fullPage(key);
+            m_detailSwitch = !m_followScene && !m_fromPage && !m_toPage &&
+                             previousKey.startsWith(":detail:") && key.startsWith(":detail:");
             m_fromDrag = m_drag;
             m_drag = 0;
             m_returning = false;
             m_key = key;
             m_start = time;
-            // 标签切换直接更新内容，不复用整页快照或移动整个 HUD。
-            if (!m_followScene && !m_fromPage && !m_toPage) {
+            // 标签切换直接更新内容，不复用整页快照或移动整个 HUD；同在详情页切歌时保留交叉淡入淡出。
+            if (!m_followScene && !m_fromPage && !m_toPage && !m_detailSwitch) {
                 m_start = -1;
                 m_old = {};
                 m_sceneRunning = false;
@@ -75,7 +82,8 @@ class ResponsiveHudTransition {
             }
         }
         m_lastTime = time;
-        double progress = std::clamp((time - m_start) / .46, 0., 1.);
+        const double duration = m_detailSwitch ? .30 : .46;
+        double progress = std::clamp((time - m_start) / duration, 0., 1.);
         if (m_followScene && sceneProgress >= 0) {
             progress = std::clamp(m_enteringScene ? sceneProgress : 1 - sceneProgress, 0., 1.);
             if (progress > .995) {
@@ -87,6 +95,7 @@ class ResponsiveHudTransition {
         if (progress >= 1 && m_drag == 0) {
             // 稳态保留原数组的隐式共享，不逐条复制或添加无效变换。
             m_old = {};
+            m_detailSwitch = false;
             return;
         }
         const double eased = 1 - std::pow(1 - progress, 3);
@@ -106,16 +115,20 @@ class ResponsiveHudTransition {
         } else if (progress < 1 && m_toPage) {
             layer(m_old, 1, 0);
             layer(commands, 1, height * (1 - eased));
+        } else if (progress < 1 && m_detailSwitch) {
+            layer(m_old, 1 - eased, 0);
+            layer(commands, eased, 0);
         } else if (progress < 1) {
             layer(m_old, 1 - eased, -18 * eased);
             layer(commands, eased, 24 * (1 - eased));
         } else {
             layer(commands, 1, m_drag);
             m_old = {};
+            m_detailSwitch = false;
         }
         commands = result;
-        // 过渡中的内容尚未抵达目标位置，禁止点中其最终位置的按钮。
-        if (progress < 1 || m_drag > 0) {
+        // 过渡中的内容尚未抵达目标位置，禁止点中其最终位置的按钮；详情切歌的按钮位置不变，保留可连点。
+        if (!m_detailSwitch && (progress < 1 || m_drag > 0)) {
             hits = {};
         }
     }
@@ -134,4 +147,5 @@ class ResponsiveHudTransition {
     bool m_followScene = false;
     bool m_enteringScene = false;
     bool m_sceneRunning = false;
+    bool m_detailSwitch = false;
 };

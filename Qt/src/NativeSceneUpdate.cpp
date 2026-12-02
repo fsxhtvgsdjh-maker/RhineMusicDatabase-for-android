@@ -177,13 +177,32 @@ void NativeScene::update(double time, std::optional<Cinema> cinema) {
     }
     double cameraTarget;
     if (m_targetDetail != 0) {
-        cameraTarget = SceneMotion::smooth((m_actor.lift.value - 0.8) / 2.4);
+        if (m_detail >= 0.85) {
+            m_detailLocked = true;
+        }
+        cameraTarget = m_detailLocked ? 1.0 : SceneMotion::smooth((m_actor.lift.value - 0.8) / 2.4);
     } else if (m_actor.returnY) {
+        m_detailLocked = false;
         cameraTarget = m_detail;
     } else {
+        m_detailLocked = false;
         cameraTarget = SceneMotion::smooth((m_actor.lift.value - 0.4) / (4.05 - 0.4));
     }
     m_detail = cinema ? cinema->zoom : lerp(m_detail, cameraTarget, blend);
+    if (m_targetDetail == 0) {
+        m_detailSwitchClock = -1;
+        m_actor.opacity = 1;
+    } else if (m_detailSwitchClock >= 0) {
+        constexpr double FadeOutDuration = 0.15;
+        constexpr double FadeInDuration = 0.22;
+        m_detailSwitchClock += seconds;
+        m_actor.opacity = SceneMotion::smooth((m_detailSwitchClock - FadeOutDuration) / FadeInDuration);
+        if (m_detailSwitchClock >= FadeOutDuration + FadeInDuration) {
+            m_actor.opacity = 1;
+            m_detailSwitchClock = -1;
+        }
+        m_changed = true;
+    }
     m_decryption.update(seconds, m_detail > 0.78 && m_actor.lift.value > 3.3, false,
                         cinema ? std::optional<double>(shot + 5) : std::nullopt);
     m_actor.quality = SceneMotion::smooth(m_actor.lift.value / 0.4);
@@ -194,6 +213,18 @@ void NativeScene::update(double time, std::optional<Cinema> cinema) {
     for (int index = m_returning.size() - 1; index >= 0; --index) {
         auto &actor = m_returning[index];
         actor.age += seconds;
+        if (actor.detailFade) {
+            actor.rotation.y = SceneMotion::returnStep(actor.rotation.y, seconds, m_reduced);
+            actor.theme = m_theme.sample(actor.cell, time);
+            actor.quality = 1;
+            actor.clarity = 1;
+            actor.opacity = std::max(0.0, actor.opacity - seconds / 0.15);
+            m_changed = true;
+            if (actor.opacity <= 0.001) {
+                m_returning.removeAt(index);
+            }
+            continue;
+        }
         const auto position = cellPosition(actor.cell);
         const auto baseY = position.y + field(actor.cell.row, actor.cell.lane);
         actor.rotation.y = SceneMotion::returnStep(actor.rotation.y, seconds, m_reduced);
@@ -221,8 +252,12 @@ void NativeScene::update(double time, std::optional<Cinema> cinema) {
         }
     }
     m_actor.theme = m_theme.sample(m_actor.cell, time);
-    m_actor.position = {chosen.x - trackX, selectedBase + m_actor.lift.value + hoverLift(m_actor.cell),
-                        chosen.z + entryZ + m_rail.value};
+    if (m_targetDetail != 0 && m_detailLocked && !cinema) {
+        m_actor.position = {0, selectedBase + m_actor.lift.value + hoverLift(m_actor.cell), -2.17};
+    } else {
+        m_actor.position = {chosen.x - trackX, selectedBase + m_actor.lift.value + hoverLift(m_actor.cell),
+                            chosen.z + entryZ + m_rail.value};
+    }
     m_actor.rotation = {(field(selectedRow + 0.5, selectedLane) - field(selectedRow - 0.5, selectedLane)) *
                             0.024 * (1 - m_detail) * (1 - m_actor.quality),
                         cinema ? 0 : m_rotation, 0};

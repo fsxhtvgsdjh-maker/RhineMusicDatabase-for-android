@@ -126,6 +126,12 @@ QJsonObject NativeCards::makeDraw(const Part &part, const QJsonObject &card, con
     draw["castShadow"] = part.castShadow;
     draw["musicKey"] = card["musicKey"];
     draw["musicSelected"] = card["selected"];
+    if (card.contains("opacity")) {
+        draw["cardOpacity"] = std::clamp(card["opacity"].toDouble(1.0), 0.0, 1.0);
+    }
+    if (card["detailFade"].toBool()) {
+        draw["detailFade"] = true;
+    }
     draw["shadowOnly"] = shadowOnly;
     draw["instanced"] = false;
     draw["floor"] = false;

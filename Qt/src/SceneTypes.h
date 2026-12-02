@@ -25,5 +25,6 @@ using SceneDrawBuffers = QHash<int, SceneDrawData>;
  * musicSelected 收一次：查看封面页只有一张卡，直接全放行。
  */
 inline bool isFocusedSceneCard(const QJsonObject &draw, bool detailMode, bool viewer) {
-    return detailMode && !draw["instanced"].toBool() && (viewer || draw["musicSelected"].toBool());
+    return detailMode && !draw["instanced"].toBool() &&
+           (viewer || draw["musicSelected"].toBool() || draw["detailFade"].toBool());
 }

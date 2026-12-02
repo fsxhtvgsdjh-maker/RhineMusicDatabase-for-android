@@ -234,7 +234,11 @@ AudioPlayer::AudioPlayer(std::function<void()> changed, bool allowSmartPlayback)
     Q_UNUSED(allowSmartPlayback);
 #endif
     normalizeOutputLayout(defaultOutput());
-    output.setVolume(PlatformFeatures::NativeAppleAudio && !PlatformFeatures::ApplicationVolume ? 1.f : .7f);
+    m_userVolume = PlatformFeatures::NativeAppleAudio && !PlatformFeatures::ApplicationVolume ? 1.f : .7f;
+    applyOutputVolume();
+    m_fadeTimer.setInterval(16);
+    m_fadeTimer.setTimerType(Qt::PreciseTimer);
+    QObject::connect(&m_fadeTimer, &QTimer::timeout, &devices, [this] { stepAudioFade(); });
     QObject::connect(&output, &QAudioOutput::volumeChanged, &devices, [this](float volume) {
 #ifdef Q_OS_WIN
         if (applePlayer && applePlayer->isBorrowed() && appleTransition) {
@@ -242,7 +246,9 @@ AudioPlayer::AudioPlayer(std::function<void()> changed, bool allowSmartPlayback)
             return;
         }
 #endif
-        pcm.setVolume(volume);
+        if (pcmEnabled) {
+            pcm.setVolume(volume);
+        }
     });
     pcm.backpressure = [this](bool blocked) {
         decoderThrottled = blocked;
@@ -377,7 +383,9 @@ void AudioPlayer::createPlayer() {
     pcm.setExclusive(AppStorage::settings().value("panel/audio-exclusive", "off").toString() == "on");
 #endif
     player = std::make_unique<QMediaPlayer>();
-    decodedOutput = std::make_unique<QAudioBufferOutput>();
+    if (pcmEnabled) {
+        decodedOutput = std::make_unique<QAudioBufferOutput>();
+    }
     const auto changed = playbackChanged;
     if (changed) {
         // 播放状态事件立即唤醒；进度无需依附 60Hz 的场景循环。
@@ -389,8 +397,10 @@ void AudioPlayer::createPlayer() {
         QObject::connect(player.get(), &QMediaPlayer::durationChanged, player.get(),
                          [changed] { changed(); });
     }
-    observeDecodedBuffers();
-    player->setAudioBufferOutput(decodedOutput.get());
+    if (pcmEnabled) {
+        observeDecodedBuffers();
+        player->setAudioBufferOutput(decodedOutput.get());
+    }
     QObject::connect(player.get(), &QMediaPlayer::metaDataChanged, player.get(),
                      [this] { diagnose("metadata"); });
     QObject::connect(player.get(), &QMediaPlayer::bufferProgressChanged, player.get(),
@@ -410,16 +420,23 @@ void AudioPlayer::createPlayer() {
                 progressClock.restart();
             }
             lastPosition = position;
+            maybeStartFadeIn();
         }
     });
+    QObject::connect(player.get(), &QMediaPlayer::playbackStateChanged, player.get(),
+                     [this](auto) { maybeStartFadeIn(); });
     QObject::connect(
-        player.get(), &QMediaPlayer::mediaStatusChanged, player.get(), [this] { restorePlaybackPosition(); },
+        player.get(), &QMediaPlayer::mediaStatusChanged, player.get(),
+        [this] {
+            restorePlaybackPosition();
+            maybeStartFadeIn();
+        },
         Qt::QueuedConnection);
     QObject::connect(
         player.get(), &QMediaPlayer::seekableChanged, player.get(), [this] { restorePlaybackPosition(); },
         Qt::QueuedConnection);
     QObject::connect(player.get(), &QMediaPlayer::mediaStatusChanged, player.get(), [this](auto status) {
-        if (status == QMediaPlayer::EndOfMedia && !sourceEnded && !decoderEnded) {
+        if (!player->source().isEmpty() && status == QMediaPlayer::EndOfMedia && !sourceEnded && !decoderEnded) {
             decoderEnded = true;
             if (pcmEnabled) {
                 pcm.finish();
@@ -430,7 +447,7 @@ void AudioPlayer::createPlayer() {
     });
     QObject::connect(player.get(), &QMediaPlayer::errorOccurred, player.get(), [this](auto, const QString &) {
         // 不回显底层错误中的临时签名链接；只向界面反馈可操作的错误。
-        if (!outputUnavailable && !sourceEnded) {
+        if (!player->source().isEmpty() && !outputUnavailable && !sourceEnded) {
             pendingFailure = true;
         }
     });
@@ -440,6 +457,7 @@ void AudioPlayer::createPlayer() {
  * 检查播放是否卡住
  */
 void AudioPlayer::checkPlaybackHealth() {
+    maybeStartFadeIn();
     if (outputUnavailable || recoveryPosition >= 0 || sourceEnded || decoderEnded || decoderThrottled ||
         !error.isEmpty() || player->source().isEmpty()) {
         return;
@@ -540,7 +558,7 @@ void AudioPlayer::restorePlaybackPosition() {
     progressClock.restart();
     if (player->isSeekable()) {
         player->setPosition(position);
-    } else {
+    } else if (pcmEnabled) {
         // 不可 seek 只能从头播放；同步清除旧恢复位置的时间过滤，否则开头音频会被全部丢弃。
         pcm.reset(output.device(), outputPolicy, 0);
         pcm.pause(!playbackRequested);
@@ -554,6 +572,11 @@ void AudioPlayer::restorePlaybackPosition() {
  * 重连同一设备也重新绑定播放器；用户暂停或停止后不得因重连而自动播放。
  */
 void AudioPlayer::followDefaultOutput(bool refresh, const AudioOutputFormat::SystemFormat *observedSystem) {
+#ifdef Q_OS_ANDROID
+    if (!refresh && !pcmEnabled && !outputUnavailable && !output.device().isNull()) {
+        return;
+    }
+#endif
     const auto device = defaultOutput();
 #ifdef Q_OS_WIN
     if (appleTransition && (output.device() != device || device.isNull())) {
@@ -612,8 +635,10 @@ void AudioPlayer::followDefaultOutput(bool refresh, const AudioOutputFormat::Sys
                 recoveryPosition = playbackPosition();
             }
             outputUnavailable = true;
-            pcm.pause(true);
-            pcm.reset({}, outputPolicy, recoveryPosition);
+            if (pcmEnabled) {
+                pcm.pause(true);
+                pcm.reset({}, outputPolicy, recoveryPosition);
+            }
             playbackWatchdog.stop();
             player->pause();
             player->setAudioOutput(nullptr);
@@ -649,12 +674,18 @@ void AudioPlayer::followDefaultOutput(bool refresh, const AudioOutputFormat::Sys
     if (wasUnavailable) {
         createPlayer();
     } else if (!player->source().isEmpty() && player->isSeekable()) {
-        observeDecodedBuffers();
+        if (pcmEnabled) {
+            observeDecodedBuffers();
+        }
         player->setPosition(previousPosition);
     }
-    pcm.reset(device, outputPolicy, wasUnavailable ? position : previousPosition, observedSystem);
-    decoderThrottled = false;
-    pcm.pause(!playbackRequested);
+    if (pcmEnabled) {
+        pcm.reset(device, outputPolicy, wasUnavailable ? position : previousPosition, observedSystem);
+        decoderThrottled = false;
+        pcm.pause(!playbackRequested);
+    } else {
+        decoderThrottled = false;
+    }
     // 排空期间重建输出会清掉 drain 状态；源已经结束时补发完成事件，否则 ended 永远不会递增。
     if (decoderEnded) {
         completePlayback();
@@ -731,6 +762,91 @@ bool AudioPlayer::applyPendingOutputFormatObservation() {
 /**
  * 校验音源并交给系统解码播放，沿用原生状态和错误反馈。
  */
+void AudioPlayer::applyOutputVolume() {
+    const float effective = std::clamp(m_userVolume * m_fadeGain, 0.f, 1.f);
+    output.setVolume(effective);
+    if (pcmEnabled) {
+        pcm.setVolume(effective);
+    }
+}
+
+void AudioPlayer::startAudioFade(FadePhase phase, double durationMs) {
+    m_fadePhase = phase;
+    m_fadeFromGain = m_fadeGain;
+    m_fadeDurationMs = std::max(1.0, durationMs);
+    m_fadeClock.restart();
+    if (!m_fadeTimer.isActive()) {
+        m_fadeTimer.start();
+    }
+}
+
+void AudioPlayer::cancelAudioFade(bool restoreFullGain) {
+    m_fadeTimer.stop();
+    m_fadePhase = FadePhase::None;
+    m_fadePendingStart = false;
+    if (restoreFullGain) {
+        m_fadeGain = 1.f;
+        applyOutputVolume();
+    }
+}
+
+void AudioPlayer::maybeStartFadeIn() {
+    if (!m_fadePendingStart || !playbackRequested || outputUnavailable || !player) {
+        return;
+    }
+    const auto status = player->mediaStatus();
+    const bool playingState = player->playbackState() == QMediaPlayer::PlayingState;
+    const bool readyMedia = status == QMediaPlayer::BufferedMedia || status == QMediaPlayer::LoadedMedia;
+    const bool progressed = playbackPosition() > m_fadeStartPosition + 15;
+    if (!playingState || (!readyMedia && !progressed)) {
+        return;
+    }
+    m_fadePendingStart = false;
+    startAudioFade(FadePhase::In, 380.0);
+}
+
+void AudioPlayer::stepAudioFade() {
+    if (m_fadePhase == FadePhase::None) {
+        m_fadeTimer.stop();
+        return;
+    }
+    const double progress = std::clamp(m_fadeClock.elapsed() / m_fadeDurationMs, 0.0, 1.0);
+    if (m_fadePhase == FadePhase::Out) {
+        const double remaining = 1.0 - progress;
+        m_fadeGain = float(m_fadeFromGain * remaining * remaining);
+        applyOutputVolume();
+        if (progress < 1.0) {
+            return;
+        }
+        m_fadeGain = 0.f;
+        applyOutputVolume();
+        m_fadeTimer.stop();
+        m_fadePhase = FadePhase::None;
+        playbackRequested = false;
+        if (player) {
+            player->pause();
+        }
+        if (pcmEnabled) {
+            pcm.pause(true);
+        }
+        if (m_deferredLoad) {
+            const auto next = *m_deferredLoad;
+            m_deferredLoad.reset();
+            load(next.input, next.offline, next.alternative, next.provider, next.position, next.paused);
+        }
+        return;
+    }
+    const double eased = progress * progress * (3.0 - 2.0 * progress);
+    m_fadeGain = float(m_fadeFromGain + (1.0 - m_fadeFromGain) * eased);
+    applyOutputVolume();
+    if (progress >= 1.0) {
+        m_fadeGain = 1.f;
+        applyOutputVolume();
+        m_fadeTimer.stop();
+        m_fadePhase = FadePhase::None;
+    }
+}
+
 bool AudioPlayer::load(QString input, bool offline, bool alternative, QString provider, double position,
                        bool paused) {
     if (!std::isfinite(position) || position < 0 || position > 1e12) {
@@ -741,11 +857,36 @@ bool AudioPlayer::load(QString input, bool offline, bool alternative, QString pr
         diagnose("load-rejected");
         return false;
     }
+#if defined(Q_OS_MACOS) || defined(Q_OS_IOS) || defined(Q_OS_WIN)
+    const bool nativeTransition = hasNativePlayback();
+#else
+    constexpr bool nativeTransition = false;
+#endif
+    if (!nativeTransition && m_fadePhase == FadePhase::Out && !paused) {
+        m_deferredLoad = DeferredLoad{input, offline, alternative, provider, position, paused};
+        return true;
+    }
+#ifdef Q_OS_ANDROID
+    QElapsedTimer switchTimer;
+    switchTimer.start();
+#endif
 #ifdef Q_OS_WIN
     useApplePlayback = allowWindowsTransitions && automaticTransitionsEnabled();
     windowsProvider = provider;
     windowsAlternative = alternative;
 #endif
+    m_deferredLoad.reset();
+    m_fadeTimer.stop();
+    m_fadePhase = FadePhase::None;
+    m_fadePendingStart = false;
+    if (!paused && !nativeTransition) {
+        m_fadeGain = 0.f;
+        m_fadePendingStart = true;
+        m_fadeStartPosition = qint64(std::max(0.0, position));
+    } else {
+        m_fadeGain = 1.f;
+    }
+    applyOutputVolume();
     ++sourceSerial;
     backendFailureCategory = 0;
     reportedHttpStatus = 0;
@@ -766,9 +907,22 @@ bool AudioPlayer::load(QString input, bool offline, bool alternative, QString pr
     decodedFormat = {};
     clearSpectrum();
     decodeClock.restart();
-    // 每次加载隔离旧媒体会话，防止旧解码器的迟到错误污染新曲目。
+    // 每次加载隔离旧媒体会话，防止旧解码器的迟到错误污染新曲目；Android 原生端无错误时复用句柄避免重复重建 DRM/AudioTrack。
+#ifdef Q_OS_ANDROID
+    if (!player || pcmEnabled || player->error() != QMediaPlayer::NoError) {
+        createPlayer();
+    } else {
+        player->blockSignals(true);
+        player->stop();
+        player->setSource({});
+        player->blockSignals(false);
+        decoderThrottled = decoderEnded = false;
+    }
+    const qint64 prepMs = switchTimer.elapsed();
+#else
     createPlayer();
-    if (diagnosticsEnabled || spectrumEnabled) {
+#endif
+    if (pcmEnabled && (diagnosticsEnabled || spectrumEnabled)) {
         observeDecodedBuffers();
     }
     playbackRequested = false;
@@ -804,14 +958,23 @@ bool AudioPlayer::load(QString input, bool offline, bool alternative, QString pr
         return true;
     }
     playbackRequested = !paused;
-    pcm.reset(output.device(), outputPolicy, qint64(position));
-    pcm.pause(paused);
+    if (pcmEnabled) {
+        pcm.reset(output.device(), outputPolicy, qint64(position));
+        pcm.pause(paused);
+    }
+#ifdef Q_OS_ANDROID
+    const qint64 outMs = switchTimer.elapsed();
+#endif
     startMediaSource(url);
+#ifdef Q_OS_ANDROID
+    qInfo("AudioPlayer::load timing: prep=%lldms out=%lldms src=%lldms",
+          static_cast<long long>(prepMs), static_cast<long long>(outMs - prepMs),
+          static_cast<long long>(switchTimer.elapsed() - outMs));
+#endif
     if (playbackRequested) {
         playbackWatchdog.start();
     }
     diagnose("load");
-    followDefaultOutput();
     return true;
 }
 void AudioPlayer::control(QString action, double value) {
@@ -837,37 +1000,93 @@ void AudioPlayer::control(QString action, double value) {
     }
 #endif
     if (action == "pause") {
+        m_deferredLoad.reset();
+        const bool wasWaitingFadeIn = m_fadePendingStart || m_fadePhase == FadePhase::In;
+        m_fadeTimer.stop();
+        m_fadePhase = FadePhase::None;
+        m_fadePendingStart = false;
+        if (wasWaitingFadeIn) {
+            m_fadeGain = 0.f;
+            applyOutputVolume();
+        }
         clearSpectrum();
         playbackRequested = false;
         playbackWatchdog.stop();
         player->pause();
-        pcm.pause(true);
+        if (pcmEnabled) {
+            pcm.pause(true);
+        }
     } else if (action == "resume") {
+        m_deferredLoad.reset();
         playbackRequested = true;
         progressClock.restart();
         playbackWatchdog.start();
         // 已自然播完时按播放要重新武装解码器；只清 sourceEnded 会让界面显示在播却没有声音。
-        const bool restart = sourceEnded || (decoderEnded && pcm.complete());
+        const bool restart = sourceEnded || (decoderEnded && (!pcmEnabled || pcm.complete()));
         sourceEnded = false;
         if (restart) {
             decoderEnded = false;
-            pcm.reset(output.device(), outputPolicy, 0);
-            observeDecodedBuffers();
+            if (pcmEnabled) {
+                pcm.reset(output.device(), outputPolicy, 0);
+                observeDecodedBuffers();
+            }
             if (player->isSeekable()) {
                 player->setPosition(0);
             }
         }
-        pcm.pause(false);
+        if (pcmEnabled) {
+            pcm.pause(false);
+        }
         followDefaultOutput();
+        if (m_fadeGain < 0.99f) {
+            m_fadePendingStart = false;
+            startAudioFade(FadePhase::In, 200.0);
+        }
+#ifdef Q_OS_ANDROID
+        else if (!pcmEnabled) {
+            m_fadeGain = 0.f;
+            applyOutputVolume();
+            startAudioFade(FadePhase::In, 120.0);
+        }
+#endif
         if (!outputUnavailable && recoveryPosition < 0 && !decoderThrottled && !decoderEnded) {
             player->play();
         }
+    } else if (action == "fade-out") {
+        m_deferredLoad.reset();
+        if (playbackRequested && player && player->playbackState() == QMediaPlayer::PlayingState &&
+            !sourceEnded && m_userVolume > 0.001f && m_fadeGain > 0.02f) {
+            clearSpectrum();
+            playbackRequested = false;
+            playbackWatchdog.stop();
+            m_fadePendingStart = false;
+            startAudioFade(FadePhase::Out, 170.0);
+        } else {
+            control("stop");
+        }
     } else if (action == "stop") {
+        m_deferredLoad.reset();
+        cancelAudioFade(true);
         clearSpectrum();
         playbackRequested = false;
         playbackWatchdog.stop();
-        // 先唤醒可能等待网络的解码线程，再释放媒体会话与临时缓存。
-        createPlayer();
+        if (stream) {
+            stream->cancel();
+            stream.reset();
+        }
+        if (pcmEnabled) {
+            pcm.pause(true);
+            pcm.reset(output.device(), outputPolicy);
+        }
+        decoderThrottled = decoderEnded = false;
+        decodedFormat = {};
+        sourceEnded = false;
+        if (player) {
+            player->blockSignals(true);
+            player->stop();
+            player->setSource({});
+            player->blockSignals(false);
+        }
         lastPosition = 0;
         recoveryPosition = -1;
         pendingSource.clear();
@@ -884,17 +1103,24 @@ void AudioPlayer::control(QString action, double value) {
         }
         decoderEnded = false;
         sourceEnded = false;
-        pcm.pause(true);
-        pcm.reset(output.device(), outputPolicy, lastPosition);
-        decoderThrottled = false;
-        observeDecodedBuffers();
+        if (pcmEnabled) {
+            pcm.pause(true);
+            pcm.reset(output.device(), outputPolicy, lastPosition);
+            decoderThrottled = false;
+            observeDecodedBuffers();
+        } else {
+            decoderThrottled = false;
+        }
         player->setPosition(lastPosition);
-        pcm.pause(!playbackRequested);
+        if (pcmEnabled) {
+            pcm.pause(!playbackRequested);
+        }
         if (playbackRequested && !outputUnavailable && recoveryPosition < 0) {
             player->play();
         }
     } else if (action == "volume") {
-        output.setVolume(float(std::clamp(value, 0., 1.)));
+        m_userVolume = float(std::clamp(value, 0., 1.));
+        applyOutputVolume();
     }
 }
 QVariantMap AudioPlayer::state() const {
@@ -908,7 +1134,7 @@ QVariantMap AudioPlayer::state() const {
                 {"position", recoveryPosition >= 0 && duration > 0 ? std::min(position, duration) : position},
                 {"duration", duration},
                 {"seekable", applePlayer->isSeekable()},
-                {"volume", output.volume()},
+                {"volume", m_userVolume},
                 {"ended", ended},
                 {"error", error},
                 {"recoverable", failureRecoverable},
@@ -924,7 +1150,7 @@ QVariantMap AudioPlayer::state() const {
             {"position", position},
             {"duration", player->duration()},
             {"seekable", player->isSeekable()},
-            {"volume", output.volume()},
+            {"volume", m_userVolume},
             {"ended", ended},
             {"error", error},
             {"recoverable", failureRecoverable},
@@ -1014,7 +1240,7 @@ QJsonObject AudioPlayer::diagnosticState() const {
         {"seekable", player->isSeekable()},
         {"bufferProgress", double(player->bufferProgress())},
         {"requested", playbackRequested},
-        {"volume", double(output.volume())},
+        {"volume", double(m_userVolume)},
         {"muted", output.isMuted()},
         {"endedSerial", ended},
         {"recoveryPositionMs", double(recoveryPosition)},
@@ -1170,6 +1396,8 @@ void AudioPlayer::observeDecodedBuffers() {
 }
 
 AudioPlayer::~AudioPlayer() {
+    m_fadeTimer.stop();
+    m_deferredLoad.reset();
     playbackWatchdog.stop();
     // 先停探测线程再释放播放器与 PCM：退出最多等一次在途的平台调用。
     outputFormatProbe.reset();
@@ -1183,8 +1411,10 @@ void AudioPlayer::releasePlayer() {
 #endif
     ++decoderObservation;
     QObject::disconnect(decoderConnection);
-    pcm.pause(true);
-    pcm.reset(output.device(), outputPolicy);
+    if (pcmEnabled) {
+        pcm.pause(true);
+        pcm.reset(output.device(), outputPolicy);
+    }
     decoderThrottled = decoderEnded = false;
     decodedFormat = {};
     if (stream) {
@@ -1840,7 +2070,8 @@ void AudioPlayer::failApplePlayback() {
 
 void AudioPlayer::controlApplePlayback(const QString &action, double value) {
     if (action == "volume") {
-        output.setVolume(float(std::clamp(value, 0., 1.)));
+        m_userVolume = float(std::clamp(value, 0., 1.));
+        output.setVolume(m_userVolume);
         const auto outgoingGain = appleTransition ? appleTransition->outgoingGain : 1.0f;
         applePlayer->setVolume(output.volume() * outgoingGain);
         if (appleTransition && appleTransition->incoming) {

@@ -82,7 +82,11 @@ void NativeScene::updateCamera(double seconds, std::optional<Cinema> cinema) {
             cameraAim = Vector{0, -4.6 + baseline + 0.4 + 1.85, -2.17} +
                         up * (((mobile ? 0.26 : 0.36) - 0.5) * m_height / pixelScale);
         }
-        auto detailAim = m_actor.position + Vector{0, 1.85, 0};
+        const auto detailOrigin =
+            (m_targetDetail != 0 && m_detailLocked && !cinema)
+                ? Vector{0, m_actor.position.y, -2.17}
+                : m_actor.position;
+        auto detailAim = detailOrigin + Vector{0, 1.85, 0};
         detailAim = detailAim + right * ((0.5 - anchorX) * m_width / pixelScale);
         detailAim = detailAim + up * ((anchorY - 0.5) * m_height / pixelScale);
         cameraAim = cameraAim.lerp(detailAim, cinema ? detailHandoff : m_detail);

@@ -186,6 +186,8 @@ class NativeHud : public QObject {
     /// 进入 detail 的真实墙钟时刻（QDateTime 毫秒）。HUD 淡入不能只依赖
     /// frame["detail"]：那个值来自 m_animationTime 伪时钟，引擎休眠时会永久停住。
     qint64 m_detailEnterWallMs = -1;
+    QString m_detailTrackKey;
+    qint64 m_detailTrackFadeWallMs = -1;
     UiMotion::SurfaceMotion motion;
     std::optional<QRectF> playerBounds;
     std::optional<QRectF> playerSeekRect;

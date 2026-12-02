@@ -125,7 +125,7 @@ void NativeScene::emitFrame(double time) {
     const auto add = [&](const Actor &actor, bool selected) {
         const auto matrix = Matrix::compose(actor.position, actor.rotation);
         bool shadow = false;
-        if (!selected && m_drawCulling) {
+        if (!selected && !actor.detailFade && m_drawCulling) {
             const auto center = matrix.point(m_appearance.boundsCenter);
             const auto radius = m_appearance.boundsRadius + 0.1;
             if (!cameraFrustum.intersectsSphere(center, radius)) {
@@ -145,11 +145,29 @@ void NativeScene::emitFrame(double time) {
         state[18] = actor.theme;
         state[19] = 0;
         actorBytes.append(reinterpret_cast<const char *>(state.data()), sizeof(state));
-        actors.append(QJsonObject{{"id", actor.id},
-                                  {"musicKey", actor.musicKey.isEmpty() ? QJsonValue(QJsonValue::Null)
-                                                                        : QJsonValue(actor.musicKey)},
-                                  {"selected", selected},
-                                  {"shadowOnly", shadow}});
+        QJsonObject entry{{"id", actor.id},
+                          {"musicKey", actor.musicKey.isEmpty() ? QJsonValue(QJsonValue::Null)
+                                                                : QJsonValue(actor.musicKey)},
+                          {"selected", selected},
+                          {"shadowOnly", shadow}};
+        if (actor.opacity < 0.999) {
+            entry["opacity"] = std::clamp(actor.opacity, 0.0, 1.0);
+        }
+        if (actor.detailFade) {
+            entry["detailFade"] = true;
+        }
+#if defined(Q_OS_ANDROID)
+        if (m_detailSwitchClock >= 0 && selected) {
+            static qint64 lastDiag = -1;
+            const qint64 tick = qint64(m_detailSwitchClock * 10);
+            if (tick != lastDiag) {
+                lastDiag = tick;
+                qInfo("SWDIAG frame: sw=%.3f actorOp=%.3f ret=%d",
+                      m_detailSwitchClock, actor.opacity, int(m_returning.size()));
+            }
+        }
+#endif
+        actors.append(entry);
         for (const auto &part : m_appearance.actorTemplate) {
             retained.insert(-(actor.id * 256 + part.toObject()["partIndex"].toInt() + 1));
         }

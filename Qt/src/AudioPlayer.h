@@ -12,6 +12,7 @@
 #include <QVariantMap>
 #include <functional>
 #include <memory>
+#include <optional>
 #include "HttpAudioStream.h"
 #include "AudioSpectrum.h"
 #include "AudioPcmOutput.h"
@@ -121,6 +122,30 @@ class AudioPlayer {
     bool failureRecoverable = false;
     bool sourceEnded = false;
     void checkPlaybackHealth();
+    float m_userVolume = .7f;
+    float m_fadeGain = 1.f;
+    enum class FadePhase { None, In, Out };
+    FadePhase m_fadePhase = FadePhase::None;
+    double m_fadeFromGain = 1.f;
+    double m_fadeDurationMs = 0;
+    bool m_fadePendingStart = false;
+    qint64 m_fadeStartPosition = 0;
+    QElapsedTimer m_fadeClock;
+    QTimer m_fadeTimer;
+    struct DeferredLoad {
+        QString input;
+        bool offline = false;
+        bool alternative = false;
+        QString provider;
+        double position = 0;
+        bool paused = false;
+    };
+    std::optional<DeferredLoad> m_deferredLoad;
+    void applyOutputVolume();
+    void startAudioFade(FadePhase phase, double durationMs);
+    void stepAudioFade();
+    void cancelAudioFade(bool restoreFullGain);
+    void maybeStartFadeIn();
 #if defined(Q_OS_MACOS) || defined(Q_OS_IOS) || defined(Q_OS_WIN)
     bool useApplePlayback = true; // Qt 输出回归使用独立的测试路径。
     bool hasNativePlayback() const;

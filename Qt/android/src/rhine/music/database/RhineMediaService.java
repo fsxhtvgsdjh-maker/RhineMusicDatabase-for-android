@@ -25,6 +25,9 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 系统媒体控件的后端：MediaSession + MediaStyle 通知 + 音频焦点。
@@ -43,6 +46,8 @@ import java.util.List;
 public class RhineMediaService extends Service {
     private static final String CHANNEL_ID = "playback";
     private static final int NOTIFICATION_ID = 1;
+    private static final ExecutorService coverDecodeExecutor = Executors.newSingleThreadExecutor();
+    private static final AtomicLong coverDecodeGeneration = new AtomicLong(0L);
     private static final String ACTION_PLAY = "rhine.media.PLAY";
     private static final String ACTION_PAUSE = "rhine.media.PAUSE";
     private static final String ACTION_NEXT = "rhine.media.NEXT";
@@ -160,27 +165,54 @@ public class RhineMediaService extends Service {
         if (delayedPauseNeeded) {
             mediaAction("pause");
         }
-        // 只在路径变化时后台解码，位图替换与旧图回收统一推回 Android 主线程 publish() 前执行，避免并发 recycle。
+        // 只在路径变化时把位图解码丢到后台单线程执行；位图替换与旧图回收统一推回 Android 主线程。
         String nextCover = mediaCoverPath == null ? "" : mediaCoverPath;
         boolean coverChanged = false;
-        android.graphics.Bitmap decoded = null;
+        long generation = coverDecodeGeneration.get();
         synchronized (focusLock) {
             if (!nextCover.equals(coverPath)) {
                 coverPath = nextCover;
                 coverChanged = true;
+                generation = coverDecodeGeneration.incrementAndGet();
             }
         }
         if (coverChanged && !nextCover.isEmpty()) {
-            decoded = android.graphics.BitmapFactory.decodeFile(nextCover);
-        }
-        final boolean applyCover = coverChanged;
-        final android.graphics.Bitmap nextBitmap = decoded;
-        mainHandler.post(() -> {
-            if (applyCover) {
-                if (coverBitmap != null && coverBitmap != nextBitmap) {
-                    coverBitmap.recycle();
+            final long taskGeneration = generation;
+            final String decodePath = nextCover;
+            coverDecodeExecutor.execute(() -> {
+                final android.graphics.Bitmap decoded = android.graphics.BitmapFactory.decodeFile(decodePath);
+                mainHandler.post(() -> {
+                    if (coverDecodeGeneration.get() != taskGeneration) {
+                        if (decoded != null) {
+                            decoded.recycle();
+                        }
+                        return;
+                    }
+                    if (coverBitmap != null && coverBitmap != decoded) {
+                        coverBitmap.recycle();
+                    }
+                    coverBitmap = decoded;
+                    RhineMediaService service = instance;
+                    if (service != null) {
+                        service.publish();
+                    }
+                });
+            });
+            mainHandler.post(() -> {
+                RhineMediaService service = instance;
+                if (service != null) {
+                    service.publish();
                 }
-                coverBitmap = nextBitmap;
+            });
+            return;
+        }
+        final boolean clearCover = coverChanged;
+        mainHandler.post(() -> {
+            if (clearCover) {
+                if (coverBitmap != null) {
+                    coverBitmap.recycle();
+                    coverBitmap = null;
+                }
             }
             RhineMediaService service = instance;
             if (service != null) {
