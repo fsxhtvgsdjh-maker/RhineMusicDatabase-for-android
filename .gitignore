@@ -69,3 +69,9 @@ Thumbs.db
 # 本地临时补丁快照
 .uncommitted.diff
 
+# Kotlin 原生版构建与本地环境产物
+/android-kotlin/.gradle/
+/android-kotlin/.cxx/
+/android-kotlin/local.properties
+/android-kotlin/**/build/
+

@@ -1,0 +1,348 @@
+package rhine.music.database.kotlin.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import rhine.music.database.kotlin.protocol.MusicTrack
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/**
+ * 莱茵生命竖屏资料库主界面 Overlay（支持全平台统一轨道模型与动态资料库配置槽）。
+ */
+@Composable
+fun ArchiveScreen(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    visibleTabs: List<ArchiveTabSlot>,
+    activeTab: ArchiveTabSlot,
+    onSelectTab: (ArchiveTabSlot) -> Unit,
+    tracks: List<MusicTrack>,
+    selectedIdx: Int,
+    listState: LazyListState,
+    onPlayAll: () -> Unit,
+    onSelectTrack: (Int) -> Unit,
+    onOpenDetail: () -> Unit,
+    onScrollStep: (Int) -> Unit,
+    archiveMaskPercent: Int = 50,
+    modifier: Modifier = Modifier,
+) {
+    var dragAccum by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(selectedIdx, tracks.firstOrNull()?.cacheKey, tracks.size) {
+        if (selectedIdx in tracks.indices) {
+            listState.scrollToItem(selectedIdx)
+        } else if (tracks.isNotEmpty()) {
+            listState.scrollToItem(0)
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .statusBarsPadding(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top,
+            ) {
+                Column {
+                    Text(
+                        text = "RHINE LAB",
+                        color = colors.ink,
+                        fontFamily = fonts.bold,
+                        fontSize = 20.sp,
+                        letterSpacing = 0.8.sp,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "MUSIC ARCHIVE / 音乐资料库",
+                        color = colors.muted,
+                        fontFamily = fonts.regular,
+                        fontSize = 9.sp,
+                        letterSpacing = 0.5.sp,
+                    )
+                }
+                Text(
+                    text = "AUDIO TERMINAL / RL–004",
+                    color = colors.muted,
+                    fontFamily = fonts.regular,
+                    fontSize = 9.sp,
+                    letterSpacing = 0.4.sp,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(0.7.dp)
+                    .background(colors.line),
+            )
+        }
+
+        if (visibleTabs.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                visibleTabs.forEach { tab ->
+                    val active = tab.key == activeTab.key
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = { onSelectTab(tab) },
+                            ),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = tab.title,
+                            color = if (active) colors.ink else colors.muted,
+                            fontFamily = if (active) fonts.bold else fonts.regular,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(if (active) 2.5.dp else 0.7.dp)
+                                .background(if (active) colors.amber else colors.line),
+                        )
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = activeTab.title,
+                color = colors.ink,
+                fontFamily = fonts.bold,
+                fontSize = 24.sp,
+                letterSpacing = 0.5.sp,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onPlayAll,
+                    )
+                    .padding(vertical = 4.dp, horizontal = 4.dp),
+            ) {
+                RhineTriangleIcon(color = colors.ink, filled = false, size = 13.dp, strokeWidth = 1.3.dp)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "播放全部",
+                    color = colors.ink,
+                    fontFamily = fonts.regular,
+                    fontSize = 12.sp,
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.weight(1f))
+
+        val maskScale = (archiveMaskPercent.coerceIn(0, 100) / 50f).coerceIn(0.15f, 1.8f)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        0.00f to Color.Transparent,
+                        0.22f to colors.paper.copy(alpha = (0.48f * maskScale).coerceIn(0.05f, 0.92f)),
+                        0.68f to colors.paper.copy(alpha = (0.84f * maskScale).coerceIn(0.15f, 0.98f)),
+                        1.00f to colors.paper.copy(alpha = (0.94f * maskScale).coerceIn(0.25f, 1.00f)),
+                    ),
+                )
+                .padding(top = 12.dp, bottom = 6.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                Text(
+                    text = "上下滑动浏览 / TRACK INDEX",
+                    color = colors.muted,
+                    fontFamily = fonts.regular,
+                    fontSize = 10.sp,
+                    letterSpacing = 0.5.sp,
+                )
+                Text(
+                    text = "%02d / %02d".format(
+                        (selectedIdx + 1).coerceAtMost(tracks.size.coerceAtLeast(1)),
+                        tracks.size.coerceAtLeast(1),
+                    ),
+                    color = colors.muted,
+                    fontFamily = fonts.regular,
+                    fontSize = 10.sp,
+                    letterSpacing = 0.5.sp,
+                )
+            }
+
+            Spacer(Modifier.height(6.dp))
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .height(0.9.dp)
+                    .background(colors.ink.copy(alpha = 0.80f)),
+            )
+
+            Spacer(Modifier.height(10.dp))
+
+            LazyColumn(
+                state = listState,
+                userScrollEnabled = false,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(176.dp)
+                    .pointerInput(tracks.size) {
+                        detectVerticalDragGestures(
+                            onVerticalDrag = { _, dragAmount ->
+                                dragAccum += dragAmount
+                                val stepPx = 56f
+                                if (abs(dragAccum) >= stepPx) {
+                                    val delta = (-dragAccum / stepPx).roundToInt()
+                                    if (delta != 0) {
+                                        onScrollStep(delta)
+                                        dragAccum = 0f
+                                    }
+                                }
+                            },
+                            onDragEnd = { dragAccum = 0f },
+                            onDragCancel = { dragAccum = 0f },
+                        )
+                    },
+            ) {
+                itemsIndexed(tracks, key = { index, item -> "${index}_${item.cacheKey}" }) { index, item ->
+                    val active = index == selectedIdx
+                    val dist = abs(index - selectedIdx)
+                    val titleAlpha = when {
+                        active -> 1f
+                        dist == 1 -> 0.70f
+                        dist == 2 -> 0.44f
+                        else -> 0.28f
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp)
+                            .height(IntrinsicSize.Min)
+                            .background(if (active) colors.amber.copy(alpha = 0.14f) else Color.Transparent)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                            ) {
+                                if (active) {
+                                    onOpenDetail()
+                                } else {
+                                    onSelectTrack(index)
+                                }
+                            },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (active) {
+                            Box(
+                                modifier = Modifier
+                                    .width(2.5.dp)
+                                    .fillMaxHeight()
+                                    .background(colors.amber),
+                            )
+                            Spacer(Modifier.width(12.dp))
+                        } else {
+                            Spacer(Modifier.width(14.5.dp))
+                        }
+
+                        Text(
+                            text = "%02d".format(index + 1),
+                            color = colors.muted.copy(alpha = titleAlpha),
+                            fontFamily = fonts.regular,
+                            fontSize = 11.sp,
+                            modifier = Modifier.width(26.dp),
+                        )
+
+                        Text(
+                            text = item.title,
+                            color = colors.ink.copy(alpha = titleAlpha),
+                            fontFamily = if (active) fonts.bold else fonts.regular,
+                            fontSize = if (active) 18.sp else 14.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(vertical = if (active) 15.dp else 13.dp),
+                        )
+
+                        if (active) {
+                            Spacer(Modifier.width(8.dp))
+                            RhineArrowRightIcon(
+                                color = colors.ink.copy(alpha = 0.85f),
+                                size = 16.dp,
+                                modifier = Modifier.padding(end = 12.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

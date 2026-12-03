@@ -1,0 +1,359 @@
+package rhine.music.database.kotlin.protocol
+
+import java.util.Base64
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+/**
+ * 纯 Kotlin 波点音乐协议客户端（1:1 复刻 Rhine-Plugin-Market plugins/bodian/plugin.cjs）。
+ * 支持榜单拉取、全类搜索、kpk/signed/免费试听多级音质直链解析、mlyric 歌词及扫码登录。
+ */
+class BodianApiClient(
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .build(),
+) {
+    private val apiOrigin = "https://bd-api.kuwo.cn/api/"
+    private val lyricOrigin = "https://mlyric.kuwo.cn/mobi.s"
+    private val devId = UUID.randomUUID().toString().replace("-", "")
+
+    private var uid: String = ""
+    private var token: String = ""
+
+    @Synchronized
+    fun setCredentialString(raw: String) {
+        val map = linkedMapOf<String, String>()
+        raw.split(';').forEach { part ->
+            val eq = part.indexOf('=')
+            if (eq > 0) map[part.substring(0, eq).trim()] = part.substring(eq + 1).trim()
+        }
+        uid = map["bodian_uid"].orEmpty().ifBlank { map["uid"].orEmpty() }
+        token = map["bodian_token"].orEmpty().ifBlank { map["token"].orEmpty() }
+    }
+
+    @Synchronized
+    fun getCredentialSummary(): PlatformAuthSession {
+        return if (hasCredential()) {
+            PlatformAuthSession(
+                cookieOrToken = "bodian_uid=$uid; bodian_token=$token",
+                accountLabel = "波点用户 ($uid)",
+            )
+        } else {
+            PlatformAuthSession()
+        }
+    }
+
+    @Synchronized
+    fun hasCredential(): Boolean = uid.isNotBlank() && token.isNotBlank()
+
+    suspend fun fetchCharts(): List<MusicPlaylistSummary> = listOf(
+        MusicPlaylistSummary("16", "波点热歌榜", "官方榜单 · 热门金曲", "", 30, MusicPlatform.BODIAN),
+        MusicPlaylistSummary("17", "波点新歌榜", "官方榜单 · 每日速递", "", 30, MusicPlatform.BODIAN),
+        MusicPlaylistSummary("93", "飙升榜", "官方榜单 · 热度飙升", "", 30, MusicPlatform.BODIAN),
+        MusicPlaylistSummary("145", "抖音热歌榜", "官方榜单 · 短视频热曲", "", 30, MusicPlatform.BODIAN),
+    )
+
+    suspend fun fetchChartTracks(bangId: String = "16", limit: Int = 30): List<MusicTrack> = withContext(Dispatchers.IO) {
+        val data = request(
+            path = "service/bang/$bangId/musics",
+            query = mapOf("pn" to "1", "rn" to limit.toString()),
+        )
+        val arr = data.optJSONArray("musics") ?: return@withContext emptyList()
+        parseTracks(arr)
+    }
+
+    suspend fun searchSongs(keyword: String, limit: Int = 30): List<MusicTrack> = withContext(Dispatchers.IO) {
+        val q = keyword.trim()
+        if (q.isEmpty()) return@withContext emptyList()
+        val data = request(
+            path = "search/music/list",
+            query = mapOf(
+                "keyword" to q,
+                "pn" to "0",
+                "rn" to limit.toString(),
+                "correct" to "1",
+            ),
+        )
+        val arr = data.optJSONArray("resultList") ?: return@withContext emptyList()
+        parseTracks(arr)
+    }
+
+    suspend fun resolvePlayback(track: MusicTrack, quality: SoundQuality): ResolvedPlaybackSource =
+        withContext(Dispatchers.IO) {
+            val candidates = when (quality) {
+                SoundQuality.HIRES, SoundQuality.LOSSLESS -> listOf(
+                    Triple("flac", "2000kflac", "BODIAN · FLAC"),
+                    Triple("mp3", "320kmp3", "BODIAN · 320K"),
+                    Triple("mp3", "128kmp3", "BODIAN · 128K"),
+                )
+                SoundQuality.EXHIGH -> listOf(
+                    Triple("mp3", "320kmp3", "BODIAN · 320K"),
+                    Triple("mp3", "128kmp3", "BODIAN · 128K"),
+                )
+                SoundQuality.STANDARD -> listOf(
+                    Triple("mp3", "128kmp3", "BODIAN · 128K"),
+                )
+            }
+
+            var resolvedUrl = ""
+            var tag = "BODIAN · 128K"
+
+            for ((fmt, br, label) in candidates) {
+                val res = runCatching {
+                    val query = linkedMapOf(
+                        "devId" to devId,
+                        "musicId" to track.id,
+                        "format" to fmt,
+                        "br" to br,
+                    )
+                    if (!hasCredential()) {
+                        query["freeSign"] = ""
+                    }
+                    request(
+                        path = "play/music/v2/audioUrl",
+                        query = query,
+                        signed = hasCredential(),
+                        kpk = hasCredential(),
+                    )
+                }.getOrNull() ?: continue
+                val url = res.optString("audioHttpsUrl").ifBlank { res.optString("audioUrl") }
+                    .replace("http://", "https://")
+                if (url.startsWith("https://")) {
+                    resolvedUrl = url
+                    tag = label
+                    break
+                }
+            }
+
+            if (resolvedUrl.isEmpty()) {
+                val audition = runCatching {
+                    request(
+                        path = "play/music/v2/checkRight",
+                        query = mapOf("musicId" to track.id, "freeSign" to ""),
+                        signed = true,
+                    ).optJSONObject("audition")
+                }.getOrNull()
+                val trialUrl = audition?.optString("https")
+                    .orEmpty()
+                    .ifBlank { audition?.optString("url").orEmpty() }
+                    .replace("http://", "https://")
+                if (trialUrl.startsWith("https://")) {
+                    resolvedUrl = trialUrl
+                    tag = "BODIAN · 试听"
+                }
+            }
+
+            val lrc = runCatching { fetchLyrics(track.id) }.getOrDefault("")
+            ResolvedPlaybackSource(
+                streamUrl = resolvedUrl,
+                coverUrl = track.coverUrl,
+                albumName = track.album,
+                lrcText = lrc,
+                qualityTag = tag,
+            )
+        }
+
+    suspend fun fetchLyrics(songId: String): String = withContext(Dispatchers.IO) {
+        val plain = "type=lyric&req=2&lrcx=0&rid=${urlEnc(songId)}&songname=&artist=&corp=kuwo&fromchannel=bodian"
+        val encoded = Base64.getEncoder().encodeToString(plain.toByteArray(Charsets.UTF_8))
+        val req = Request.Builder()
+            .url("$lyricOrigin?f=bodian&q=${urlEnc(encoded)}")
+            .header("User-Agent", "Dart/3.3 (dart:io)")
+            .build()
+        val body = runCatching { client.newCall(req).execute().use { it.body?.string().orEmpty() } }.getOrDefault("")
+        if (!body.trimStart().startsWith("{")) return@withContext ""
+        val b64Content = JSONObject(body).optJSONObject("data")?.optString("content").orEmpty()
+        if (b64Content.isBlank()) return@withContext ""
+        runCatching {
+            val cleanB64 = b64Content.replace("\r", "").replace("\n", "").trim()
+            String(Base64.getDecoder().decode(cleanB64), Charsets.UTF_8)
+        }.getOrDefault("")
+    }
+
+    suspend fun createQrLogin(): NeteaseQrSession = withContext(Dispatchers.IO) {
+        val data = request(path = "ucenter/login/qrCode")
+        val code = data.optString("qrCode")
+        require(code.isNotEmpty()) { "波点音乐未返回登录二维码" }
+        NeteaseQrSession(
+            unikey = code,
+            qrUrl = "https://h5app.kuwo.cn/m/bodian-qr/index.html?from=bodian&id=${urlEnc(code)}",
+        )
+    }
+
+    suspend fun checkQrStatus(qrCode: String): NeteaseQrCheckResult = withContext(Dispatchers.IO) {
+        val data = runCatching {
+            request(path = "ucenter/login/qrCodeStatus", query = mapOf("qrCode" to qrCode))
+        }.getOrNull() ?: return@withContext NeteaseQrCheckResult(801, "等待扫码中...")
+        when (data.optInt("status", 0)) {
+            2 -> NeteaseQrCheckResult(800, "二维码已过期，点击刷新")
+            3 -> {
+                val loginData = request(
+                    path = "ucenter/users/login",
+                    body = JSONObject().put("authType", 10).put("qrCode", qrCode),
+                )
+                val newUid = loginData.optString("id")
+                    .ifBlank { loginData.optJSONObject("userInfo")?.optString("id").orEmpty() }
+                val newTok = loginData.optString("token")
+                if (newUid.isNotBlank() && newTok.isNotBlank()) {
+                    val cred = "bodian_uid=$newUid; bodian_token=$newTok"
+                    setCredentialString(cred)
+                    NeteaseQrCheckResult(803, "波点登录成功", cred)
+                } else {
+                    NeteaseQrCheckResult(800, "登录换取失败，请刷新二维码")
+                }
+            }
+            else -> NeteaseQrCheckResult(801, "请使用波点音乐 App 扫码确认")
+        }
+    }
+
+    private fun request(
+        path: String,
+        query: Map<String, String> = emptyMap(),
+        body: JSONObject? = null,
+        signed: Boolean = false,
+        kpk: Boolean = false,
+    ): JSONObject {
+        val params = linkedMapOf<String, String>()
+        params.putAll(query)
+        params["uid"] = if (hasCredential()) uid else "-1"
+        params["token"] = if (hasCredential()) token else ""
+        val bodyText = body?.toString().orEmpty()
+        if (signed || kpk) {
+            params["timestamp"] = (if (kpk) System.currentTimeMillis() / 1000L else System.currentTimeMillis()).toString()
+            val signedPath = "/api/${path.trimStart('/')}"
+            params["sign"] = if (kpk) signKpk(signedPath, params) else signQuery(signedPath, params, bodyText)
+        }
+
+        val qs = params.entries.joinToString("&") { "${it.key}=${urlEnc(it.value)}" }
+        val fullUrl = "$apiOrigin${path.trimStart('/')}" + if (qs.isNotEmpty()) "?$qs" else ""
+
+        val reqBuilder = Request.Builder().url(fullUrl)
+        if (kpk) {
+            val payloadJson = JSONObject()
+                .put("devId", devId)
+                .put("ver", "5.9.1")
+                .put("plat", "ar")
+                .put("net", "wifi")
+                .put("channel", "wenyu")
+                .put("svrVer", 50)
+                .put("currentOsVersion", 35)
+                .put("uid", uid)
+                .put("token", token)
+                .toString()
+            reqBuilder
+                .header("Accept", "application/json")
+                .header("client", "android")
+                .header("X-Requested-With", "cn.wenyu.bodian")
+                .header("api-ver", "2")
+                .header("payload", xorBase64(payloadJson))
+                .header("User-Agent", "BoDianMusic/5.9.1 (Android; cn.wenyu.bodian)")
+        } else {
+            reqBuilder
+                .header("User-Agent", "Dart/3.3 (dart:io)")
+                .header("plat", "win")
+                .header("channel", "W1")
+                .header("ver", "1.1.7")
+                .header("svrver", "13")
+                .header("api-ver", "application/json")
+                .header("brand", "Windows")
+                .header("net", "wifi")
+                .header("devid", devId)
+                .header("qimei36", devId)
+            if (hasCredential()) {
+                reqBuilder.header("uid", uid).header("token", token)
+            }
+        }
+
+        if (body != null) {
+            reqBuilder.post(bodyText.toRequestBody("application/json; charset=utf-8".toMediaType()))
+        }
+
+        client.newCall(reqBuilder.build()).execute().use { res ->
+            val raw = res.body?.string().orEmpty()
+            if (!raw.trimStart().startsWith("{")) return JSONObject()
+            val env = JSONObject(raw)
+            if (env.optInt("code", -1) != 200) return JSONObject()
+            return env.optJSONObject("data") ?: JSONObject()
+        }
+    }
+
+    private fun parseTracks(arr: JSONArray): List<MusicTrack> {
+        val out = ArrayList<MusicTrack>(arr.length())
+        for (i in 0 until arr.length()) {
+            val w = arr.optJSONObject(i) ?: continue
+            val id = w.optString("id").ifBlank { w.optString("rid") }.ifBlank { w.optString("musicRid") }
+            if (id.isBlank()) continue
+            val artistsArr = w.optJSONArray("artists")
+            val artist = if (artistsArr != null && artistsArr.length() > 0) {
+                (0 until artistsArr.length()).mapNotNull {
+                    artistsArr.optJSONObject(it)?.optString("name")?.takeIf { n -> n.isNotBlank() }
+                }.joinToString(" / ")
+            } else {
+                w.optString("artist")
+            }.ifBlank { "波点音乐" }
+            val cover = w.optString("albumPic")
+                .ifBlank { w.optString("albumPic120") }
+                .ifBlank { w.optString("pic") }
+                .replace("http://", "https://")
+                .replace(Regex("""\.webp(?=$|[?#])""", RegexOption.IGNORE_CASE), ".jpg")
+            out += MusicTrack(
+                id = id,
+                title = w.optString("name").ifBlank { w.optString("songName") }.ifBlank { "未知歌曲" },
+                artist = artist,
+                album = w.optString("album"),
+                albumId = w.optString("albumId").ifBlank { w.optString("albumid") },
+                coverUrl = cover,
+                durationMs = w.optLong("duration", 0L) * 1000L,
+                platform = MusicPlatform.BODIAN,
+            )
+        }
+        return out
+    }
+
+    companion object {
+        private val XOR_KEY = "bd2025@".toByteArray(Charsets.UTF_8)
+
+        fun xorBase64(value: String): String {
+            val input = value.toByteArray(Charsets.UTF_8)
+            val output = ByteArray(input.size)
+            for (i in input.indices) {
+                output[i] = (input[i].toInt() xor XOR_KEY[i % XOR_KEY.size].toInt()).toByte()
+            }
+            return Base64.getEncoder().encodeToString(output)
+        }
+
+        fun signQuery(path: String, params: Map<String, String>, bodyText: String = ""): String {
+            val encodedQuery = params.entries.joinToString("&") { "${it.key}=${urlEnc(it.value)}" }
+            val sortedAlnum = encodedQuery.filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }.toCharArray().apply { sort() }.concatToString()
+            var seed = "kuwotest$sortedAlnum"
+            if (bodyText.isNotEmpty()) {
+                seed += md5Hex("${bodyText}kuwotest")
+            }
+            return md5Hex("$seed$path")
+        }
+
+        fun signKpk(path: String, params: Map<String, String>): String {
+            val encodedQuery = params.entries.joinToString("&") { "${it.key}=${urlEnc(it.value)}" }
+            val sortedAlnum = encodedQuery.filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }.toCharArray().apply { sort() }.concatToString()
+            return md5Hex("kuwotest$sortedAlnum$path")
+        }
+
+        fun md5Hex(value: String): String {
+            val digest = MessageDigest.getInstance("MD5").digest(value.toByteArray(Charsets.UTF_8))
+            return digest.joinToString("") { "%02x".format(it) }
+        }
+
+        private fun urlEnc(s: String): String = URLEncoder.encode(s, "UTF-8")
+    }
+}
