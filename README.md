@@ -1,29 +1,33 @@
-# RHINE MUSIC DATABASE · Android
+# RMD4A · RHINE MUSIC DATABASE for Android
 
-**基于莱茵生命终端的音乐面板（Android 竖屏适配版）**
+**基于莱茵生命终端的音乐面板（Android 竖屏适配版 / 应用名 `RMD4A`）**
 
 > [!NOTE]
-> **移植与上游来源声明**：本项目基于上游 **[MikeQu223/Rhine-Music-Database](https://github.com/MikeQu223/Rhine-Music-Database)**（`v1.3.25`）针对 **Android 手机竖屏场景**进行专项适配、性能优化与播放焦点增强（当前版本 **`v1.3.26`**）。仓库完整保留原项目 [MIT License](LICENSE) 及相关参考项目版权声明；Windows / macOS / Linux / iOS 原版发布请前往上游仓库获取。
+> **移植与上游来源声明**：本项目基于上游 **[MikeQu223/Rhine-Music-Database](https://github.com/MikeQu223/Rhine-Music-Database)**（`v1.3.25`）针对 **Android 手机竖屏场景**进行专项适配、性能优化与功能增强（当前最新版本 **`RMD4A.V1.3.33` / Tag `v1.3.33`**）。仓库完整保留原项目 [MIT License](LICENSE) 及相关参考项目版权声明；Windows / macOS / Linux / iOS 原版发布请前往上游仓库获取。
 >
-> 本 Git 源码仓库**不包含**第三方音源插件目录（`MusicBridge/local-plugins/`）；Releases 仅发布面向 **Android（`arm64-v8a`）** 编译并实测的签名 APK。
+> 本 Git 源码仓库**不包含**第三方音源插件目录（`MusicBridge/local-plugins/`）；Releases 发布面向 **Android（`arm64-v8a`）** 编译并实测的正式签名 APK。
 
-本项目是对《明日方舟》特别映像「莱茵生命：访问」终端界面的非官方复刻，基于 **Qt 6 / QML / C++** 与内嵌 Node.js 桥接运行在 **Android 9 及以上（`arm64-v8a`，`minSdk 28`）** 设备上。
+本项目是对《明日方舟》特别映像「莱茵生命：访问」终端界面的非官方复刻，主力发布版本基于 **Qt 6 / QML / C++** 与内嵌 Node.js 桥接运行在 **Android 9 及以上（`arm64-v8a`，`minSdk 28`）** 设备上（自 `V1.3.33` 起 Android 应用显示名为 **`RMD4A`**，应用包名为 **`com.rmd4a.app`**）。
 
 应用默认内置**塞壬唱片**（官网音源）与**本地音乐**管理，支持通过第三方插件扩展多平台检索、同步歌词、歌单与播放队列控制。**音质和播放取决于账号权限；本项目不提供音乐下载。**
 
-[Android 改动](#android-分支改动说明) · [实机预览](#界面预览) · [下载安装](#下载与安装) · [功能说明](#功能列表) · [图形能力](#图形后端与渲染能力) · [源码构建](#从源码构建android) · [上游与致谢](#参考项目与上游来源)
+[版本改动说明](#android-分支改动说明) · [实机预览](#界面预览) · [下载安装](#下载与安装) · [功能说明](#功能列表) · [图形能力](#图形后端与渲染能力) · [源码构建](#从源码构建android) · [上游与致谢](#参考项目与上游来源)
 
 ---
 
 ## Android 分支改动说明
 
-相对上游 `v1.3.25` 基线，本仓库目前包含以下 Android 专项适配与修复（截至 `v1.3.26`）：
+相对上游 `v1.3.25` 基线，本仓库目前包含以下 Android 专项适配与功能更新（截至 **`RMD4A.V1.3.33`**）：
 
-- **竖屏布局与开局引导精简**：默认锁定 `sensorPortrait` 竖屏布局，开局引导精简为圆圈扫描段原速播放（`3.28s`）并在末尾平滑淡出衔接主档案界面。
-- **滑动帧率与渲染性能提升**：Android 端改用全屏单触摸代理替代每帧重建 `Repeater`；纯 HUD 滑动跳过 3D 场景重绘；全屏不透明页面（设置 / 发现 / 搜索等）自动遮挡剔除 3D 渲染；修复 `HudDirtyRect` 与 `Glyphs` 仿射裁剪栈，新增 12 MiB 字形位图缓存与视口外元素裁剪。
-- **TAA 抗锯齿崩溃与切后台假死修复**：开启 Android `RHINE_SINGLE_PASS_MOTION=1` 与深度/运动矢量格式回退保护，修复 OpenGL ES 下开启 `TAA` 抗锯齿的启动闪退；修复锁屏、下拉通知栏短暂失活拆表面引发的恢复卡死问题。
-- **系统媒体控制与 Bilibili 等打断自动恢复**：新增纯白透明底单色状态栏/息屏图标（`ic_stat_rhine`），支持锁屏与通知栏媒体控制；除系统短暂焦损（`AUDIOFOCUS_LOSS_TRANSIENT`）外，还针对 Bilibili 等直接申请 `AUDIOFOCUS_GAIN` 抢占焦点的视频应用，在对方停止或视频内暂停放音并稳定静默 `1200ms` 后自动重获焦点续播（切回前台同样可在 `350ms` 校验空闲后自动恢复，界面/通知栏/拔耳机手动暂停绝不误恢复）。
-- **播放模式完善**：补齐列表循环、单曲循环、随机播放、顺序播放界面指示与 `playback-mode` 持久化，修复随机模式下「播放全部」固定从首曲起播的问题。
+- **包名独立与品牌简写（`V1.3.33`）**：Android 启动器显示名调整为 **`RMD4A`**，应用包名（`applicationId`）调整为 **`com.rmd4a.app`**（可与早期 `rhine.music.database` 版本并存安装），发布包统一命名为 `RMD4A.V1.3.33-android-arm64-v8a-signed.apk`；补充 `keep.xml` 显式保留 Qt 加载器与 GeoIP 运行时反射依赖的资源表。
+- **CD 细节视野与缩回自转开关（`V1.3.32` – `V1.3.33`）**：
+  - 资料库 3D 卡带列将邻接 CD 细节渲染范围扩展至 **左 4 右 8（全视野）**，卡片滑出屏幕前均保持完整封面、标签与螺丝细节；
+  - **设置 → 渲染设置** 新增 **CD 细节视野**，可在 `左 4 右 8（全视野）` 与 `仅显示选中 CD` 间即时切换，降低低功耗场景渲染与纹理缓存开销；
+  - **设置 → 实验性功能** 新增 **缩回时保持旋转**（默认关闭），开启后正在播放的 CD 在缩回资料库时（包含选中主卡带或左 4 右 8 邻接列中的在播曲目）持续旋转内部盘片，支持重启持久化与恢复默认。
+- **冷启动占用优化与默认 OpenGL ES（`V1.3.30`）**：Android 默认后端切回 OpenGL ES 3.0+ 以消除冷启动 Vulkan 探测延迟（设置内仍保留切换选项）；合并字形目录加载、改为按需惰性 SVG 解析与零拷贝 `QFile::map` 字体映射；新增资料库各栏目显示配置并启用发布密钥签名。
+- **音频淡入淡出与服务增强（`V1.3.27`）**：新增切歌/暂停/恢复淡入淡出与输出增益控制；优化 `NativeScene` 与 `HUD` 响应式过渡及光学着色器表现；完善 `RhineMediaService` 前台通知与媒体焦点接管。
+- **竖屏布局与渲染管线适配（`V1.3.26`）**：默认锁定 `sensorPortrait` 竖屏与单触摸代理；HUD 纯滑动跳过 3D 重绘、全屏页自动遮挡剔除；修复 `TAA` 启动崩溃与切后台表面失活假死；适配 Bilibili 等应用音视频焦点抢占后的自动恢复；补齐播放模式持久化。
+- **架构实验留档（`v1.3.31-kt`）**：仓库 `android-kotlin/` 目录保留纯 Kotlin + Jetpack Compose 原生重写的实验尝试，当前正式构建与持续更新以 Qt 版本为主。
 
 ---
 
@@ -54,11 +58,11 @@
 
 ## 下载与安装
 
-请前往本仓库 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载对应版本的 `RhineMusicDatabase-vX.Y.Z-android-arm64-v8a.apk` 侧载安装。
+请前往本仓库 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载对应版本的 `RMD4A.V1.3.33-android-arm64-v8a-signed.apk`（早期版本为 `RhineMusicDatabase-vX.Y.Z-android-arm64-v8a*.apk`）侧载安装。
 
 - **系统要求**：Android 9.0（API 28）及以上、`arm64-v8a` 架构、支持 OpenGL ES 3.0+。
 - **音频与保活后端**：使用 Android 原生 `MediaPlayer` 输出音频，并通过 `RhineMediaService` 前台媒体服务维护通知栏卡片、锁屏元数据与音频焦点调度。
-- **覆盖升级提示**：本仓库 Releases 安装包由维护者统一调试密钥签名；若你手机上先前装过其他来源、不同签名证书或高版本号的 APK，覆盖安装报错时请先卸载旧版本再安装。
+- **包名与并存提示**：自 **`V1.3.33`** 起应用包名变为 `com.rmd4a.app`（显示名 `RMD4A`），可与早期的 `rhine.music.database` 并存安装；自 `v1.3.30` 起发布包使用统一发布密钥签名，若曾安装不同签名密钥的构建版本需先卸载旧包再安装。
 - **其他平台**：Windows / macOS / Linux / iOS 安装包请前往上游仓库 **[MikeQu223/Rhine-Music-Database Releases](https://github.com/MikeQu223/Rhine-Music-Database/releases)** 下载。
 
 ---
@@ -88,8 +92,9 @@
 
 ### Android 面板与系统特性
 
-- [x] 竖屏 3D 光盘盒、唱片与资料库交互动画
+- [x] 竖屏 3D 光盘盒、唱片与资料库交互动画（支持左 4 右 8 全视野 CD 细节保留、仅选中模式与缩回时保持唱片自转开关）
 - [x] 列表循环、单曲循环、随机播放、顺序播放（含偏好持久化）
+- [x] 资料库显示栏目自定义开关与终端渲染设置（图形后端 / 渲染分辨率 / 抗锯齿 / CD 细节视野 / 唱片旋转）
 - [x] 系统状态栏 / 锁屏单色图标与媒体控制通知（上一曲 / 播放暂停 / 下一曲 / 进度拖拽）
 - [x] 蓝牙/耳机断开防外放自动暂停，通话/语音/视频 app（如 Bilibili）打断后自动恢复播放
 - [x] 亮色、暗色、跟随系统主题与减少动效选项
@@ -137,22 +142,24 @@ npm test
 $env:RHINE_ANDROID_QT = "<你的 Qt 6.12.0\android_arm64_v8a 路径>"
 $env:ANDROID_SDK_ROOT = "<你的 Android SDK 路径>"
 $env:JAVA_HOME = "<你的 JDK 21 路径>"
-$env:RHINE_VERSION = "v1.3.26"
-$env:RHINE_DEBUG_KEYSTORE = "<你的调试/发布 keystore 路径>"
+$env:RHINE_VERSION = "v1.3.33"
+# 若存在发布密钥 Rhine-Music-Database.key 与 .password.key 将自动启用发布签名；
+# 否则使用下方调试 keystore 参数（或默认工作区调试密钥）：
+$env:RHINE_DEBUG_KEYSTORE = "<你的调试 keystore 路径>"
 $env:RHINE_DEBUG_ALIAS = "<keystore alias>"
 
 npm run build:android
 ```
 
-打包产物位于 `output/RhineMusicDatabase-v1.3.26-android-arm64-v8a.apk`，脚本会自动调用 `scripts/audit-android.py` 校验 ABI、权限清单、竖屏声明与签名信息。
+打包产物位于 `output/RMD4A.V1.3.33-android-arm64-v8a-signed.apk`（调试签名为无 `-signed` 后缀），脚本会自动调用 `scripts/audit-android.py` 校验 ABI、权限清单、包名（`com.rmd4a.app`）、竖屏声明、地区表资源与签名信息。
 
 ---
 
 ## 数据与隐私
 
-- 搜索、曲库与登录请求仅发送至已启用音源插件声明的对应平台接口。
-- 凭据信息仅由本地 C++ 与 Node 桥接处理，保存在 Android 应用私有数据目录的 `account.credential` 中，不读取其他客户端登录态。
-- 本应用不含任何自建收集服务器、分析统计 SDK 或自动诊断上传功能，登录完全可选。
+- 音乐检索、曲库与登录请求仅发送至已启用音源插件声明的对应平台接口。
+- 凭据信息仅由本地 C++ 与 Node 桥接处理，保存在 Android 应用私有数据目录中，不读取其他客户端登录态；登录完全可选。
+- 应用内置 `ConsentActivity` 启动隐私与跨境传输许可闸门，崩溃与会话诊断 SDK（Bugly / Microsoft Clarity）在相关地区弹窗授权前不会初始化。
 
 ---
 
