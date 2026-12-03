@@ -350,6 +350,10 @@ void NativeHud::paintSettingsCustomSection(const QString &renderer, const QRectF
                    discRotation ? QStringLiteral("开启 / 点击关闭") : QStringLiteral("关闭 / 点击了解风险"),
                    "disc-rotation", QStringLiteral("唱片旋转"),
                    QStringLiteral("默认关闭；开启会增加持续渲染、耗电和发热。"));
+        sectionRow(112, "ARCHIVE DISC ROTATION", QStringLiteral("缩回时保持旋转"),
+                   archiveDiscRotation ? QStringLiteral("开启 / 点击关闭") : QStringLiteral("关闭 / 点击开启"),
+                   "archive-disc-rotation", QStringLiteral("缩回时保持旋转"),
+                   QStringLiteral("默认关闭；开启后播放中的 CD 缩回资料库时也继续自转。"));
         return;
     }
 
@@ -577,6 +581,10 @@ void NativeHud::restoreSettingsDefaults() {
     // 唱片旋转与自动更新由自定义区块绘制，不在 descriptor 表中，单独恢复默认。
     if (discRotation) {
         action("disc-rotation");
+    }
+    if (archiveDiscRotation) {
+        archiveDiscRotation = false;
+        m_host->setPreference("archive-disc-rotation", "off");
     }
     m_host->setPreference("auto-update", QString());
     // 桌面歌词的样式行不在主表中，整组恢复到新的默认值并关闭悬浮层。

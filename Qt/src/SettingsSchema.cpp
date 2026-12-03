@@ -973,7 +973,7 @@ const QVector<SettingsSection> &sections() {
         {SectionId::Archive, 4, 35, "ARCHIVE DISPLAY", "资料库显示", {}, 0, alwaysVisible},
         {SectionId::Preferences, 5, 40, "TERMINAL PREFERENCES", "终端偏好", {}, 0, alwaysVisible},
         {SectionId::Rendering, 6, 50, "RENDERING SETTINGS", "渲染设置", {}, 0, alwaysVisible},
-        {SectionId::Experimental, 7, 60, "EXPERIMENTAL FEATURES", "实验性功能", "experimental", 120,
+        {SectionId::Experimental, 7, 60, "EXPERIMENTAL FEATURES", "实验性功能", "experimental", 220,
          alwaysVisible},
         {SectionId::Storage, 8, 70, "STORAGE", "存储与缓存", "storage", 174, alwaysVisible},
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)

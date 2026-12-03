@@ -2013,6 +2013,16 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
                 qCritical() << "CD detail scope action did not toggle back to extended";
                 ok = false;
             }
+            hud.action("archive-disc-rotation");
+            if (!hud.archiveDiscRotation || host.preference("archive-disc-rotation") != "on") {
+                qCritical() << "Archive disc rotation did not turn on";
+                ok = false;
+            }
+            hud.action("archive-disc-rotation");
+            if (hud.archiveDiscRotation || host.preference("archive-disc-rotation") != "off") {
+                qCritical() << "Archive disc rotation did not turn off";
+                ok = false;
+            }
             hud.draw(archiveFrame, 1920, 50);
 
             const QStringList requiredSettings{"theme",
@@ -2024,6 +2034,7 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
                                                "single-play-mode",
                                                "quality",
                                                "disc-rotation",
+                                               "archive-disc-rotation",
                                                "performance:toggle",
                                                "update:check",
                                                "replay",

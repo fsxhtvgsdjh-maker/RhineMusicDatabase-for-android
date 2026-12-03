@@ -408,8 +408,9 @@ console.log(`Signing ${path.relative(root, unsignedApk)}`);
 const aligned = path.join(work, 'aligned.apk');
 // --unsigned 出来的是未签名包，不能叫 -signed；用调试密钥时保持原有文件名。
 const signSuffix = useReleaseKey && !unsigned ? '-signed' : '';
+const apkPrefix = version.release ? `RMD4A.V${version.version}` : `RMD4A.${packageIdentity(version)}`;
 const signed = path.resolve(
-    `output/RhineMusicDatabase-${packageIdentity(version)}-android-${abi}${signSuffix}.apk`,
+    `output/${apkPrefix}-android-${abi}${signSuffix}.apk`,
 );
 
 /**

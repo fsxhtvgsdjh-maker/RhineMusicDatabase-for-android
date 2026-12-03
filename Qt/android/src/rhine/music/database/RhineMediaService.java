@@ -1,5 +1,7 @@
 package rhine.music.database;
 
+import com.rmd4a.app.R;
+
 import android.app.Activity;
 import android.app.Application;
 import android.app.Notification;

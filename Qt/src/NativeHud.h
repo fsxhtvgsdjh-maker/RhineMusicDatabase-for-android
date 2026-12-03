@@ -174,6 +174,7 @@ class NativeHud : public QObject {
     bool reduced = false;
     bool startupAnimation = false;
     bool discRotation = false;
+    bool archiveDiscRotation = false;
     bool skipDetailOnSwitch = false;
     bool vsync = true;
     int archiveMaskStrength = 50;

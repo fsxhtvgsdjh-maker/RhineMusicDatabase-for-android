@@ -1278,16 +1278,37 @@ void Engine::step(double time) {
     const auto coverRevision = host.image(cover).cacheKey();
     const auto &player = app->music.player;
     const auto identity = PlaybackQueue::identity(player.current);
+    QString playingKey = player.current.value("key").toString();
+    if (playingKey.isEmpty() && !player.current["provider"].toString().isEmpty() &&
+        !player.current["id"].toString().isEmpty()) {
+        playingKey = player.current["provider"].toString() + ":song:" + player.current["id"].toString();
+    }
     if (identity != m_discIdentity) {
         m_discIdentity = identity;
         m_discAngle = 0;
     }
+    const auto frameMode = m_frame.value("mode").toString();
+    const bool archiveMode = frameMode == "archive";
+    const bool detailMode = frameMode == "detail";
+    const bool sameSelectedTrack =
+        !identity.isEmpty() && current["kind"] == "song" && PlaybackQueue::identity(current) == identity;
+    bool playingVisibleInArchive = archiveMode && sameSelectedTrack;
+    if (archiveMode && !playingVisibleInArchive && app->hud.archiveDiscRotation && !playingKey.isEmpty()) {
+        for (const auto &value : m_frame.value("draws").toArray()) {
+            const auto draw = value.toObject();
+            if (!draw["shadowOnly"].toBool() && draw["musicKey"].toString() == playingKey) {
+                playingVisibleInArchive = true;
+                break;
+            }
+        }
+    }
+    const bool allowCurrentMode =
+        (detailMode && app->hud.discRotation) || (archiveMode && app->hud.archiveDiscRotation);
     const bool wasRotating = m_discRotating;
-    m_discRotating = !m_sceneOccluded && m_visible && app->hud.discRotation && !app->hud.reduced &&
-                     app->hud.modal.isEmpty() && m_frame.value("mode") == "detail" &&
-                     !m_frame.value("viewer").toBool() && current["kind"] == "song" &&
-                     PlaybackQueue::identity(current) == identity && !player.loading && !player.failed &&
-                     player.state["playing"].toBool();
+    m_discRotating = !m_sceneOccluded && m_visible && !app->hud.reduced && app->hud.modal.isEmpty() &&
+                     allowCurrentMode && !m_frame.value("viewer").toBool() && !identity.isEmpty() &&
+                     !player.loading && !player.failed && player.state["playing"].toBool() &&
+                     ((detailMode && sameSelectedTrack) || playingVisibleInArchive);
     if (wasRotating && m_discRotating) {
         // 20 秒一圈；接续可见视觉时钟，暂停或隐藏期间不补转。
         m_discAngle = std::fmod(m_discAngle + std::clamp(time - m_discTime, 0., .05) *
@@ -1295,8 +1316,11 @@ void Engine::step(double time) {
                                 2 * 3.14159265358979323846);
     }
     m_discTime = time;
-    const bool showDiscAngle = current["kind"] == "song" && PlaybackQueue::identity(current) == identity;
+    const bool showDiscAngle =
+        (detailMode && sameSelectedTrack) || (archiveMode && app->hud.archiveDiscRotation && playingVisibleInArchive);
     m_frame["discAngle"] = showDiscAngle ? m_discAngle : 0;
+    m_frame["discKey"] = showDiscAngle ? playingKey : QString();
+    m_frame["archiveDiscRotation"] = archiveMode && app->hud.archiveDiscRotation;
     const bool discChanged = m_discRotating || previousDiscAngle != m_frame.value("discAngle").toDouble();
     // 封面解码完成时命令流是逐字相同的（image 命令只带 key），单靠命令流比对
     // 会以为"什么都没变"，HUD 上那张图就永远不刷新。这里单独记一笔。

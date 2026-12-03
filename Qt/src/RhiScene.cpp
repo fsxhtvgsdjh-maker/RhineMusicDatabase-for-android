@@ -1573,7 +1573,15 @@ class Renderer {
             part["order"] = cardFading ? 110 : 0;
             part["side"] = 2;
             part["castShadow"] = false;
-            part["discAngle"] = heroSelected ? f["discAngle"].toDouble() : 0;
+            const bool allowArchiveDisc = f["archiveDiscRotation"].toBool();
+            const QString discKey = f["discKey"].toString();
+            const bool matchesPlayingKey =
+                !discKey.isEmpty() && d["musicKey"].toString() == discKey;
+            part["discAngle"] =
+                (heroSelected && (!allowArchiveDisc || matchesPlayingKey)) ||
+                        (allowArchiveDisc && matchesPlayingKey && (d["archiveDetail"].toBool() || cardFading))
+                    ? f["discAngle"].toDouble()
+                    : 0;
             part["name"] = "Music_Disc_Print";
             part["mesh"] = -2;
             result << part;

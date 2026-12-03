@@ -47,6 +47,7 @@ NativeHud::NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneAc
     vsync = host->preference("vsync") != "off";
 #endif
     discRotation = host->preference("disc-rotation") == "on";
+    archiveDiscRotation = host->preference("archive-disc-rotation") == "on";
     skipDetailOnSwitch = host->preference("skip-detail-on-switch") == "on";
     music->skipDetailOnSwitch = skipDetailOnSwitch;
     bool hasMaskStrength = false;
@@ -1053,6 +1054,9 @@ void NativeHud::action(QString value) {
         openModal("settings");
     } else if (value == "disc-rotation:cancel") {
         openModal("settings");
+    } else if (value == "archive-disc-rotation") {
+        archiveDiscRotation = !archiveDiscRotation;
+        m_host->setPreference("archive-disc-rotation", archiveDiscRotation ? "on" : "off");
     } else if (value == "theme") {
         themeMode = cycle({"light", "dark", "system"}, themeMode);
         dark = themeMode == "system" ? m_host->systemDark() : themeMode == "dark";

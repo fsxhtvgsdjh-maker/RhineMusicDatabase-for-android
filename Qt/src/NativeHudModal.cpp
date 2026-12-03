@@ -222,7 +222,8 @@ void NativeHud::modalBody(double x, double y, double usable) {
     if (modal == "disc-rotation-warning") {
         text("唱片旋转需要持续刷新画面。", x + 53, y + 250, 22, "demibold");
         text("开启后会增加 CPU / GPU 占用、耗电和发热，可能缩短电池续航。", x + 53, y + 310, 16);
-        text("仅当前歌曲的详情页和歌词页旋转；资源库、暂停和后台均不旋转。", x + 53, y + 352, 16);
+        text("仅当前播放歌曲在详情页和歌词页旋转（缩回资料库需另行开启「缩回时保持旋转」）；暂停和后台均不旋转。", x + 53,
+             y + 352, 16);
         text("该功能默认关闭，减少动态效果开启时也不会旋转。", x + 53, y + 394, 16);
         button("了解风险，仍然开启", x + 53, y + 480, 260, 48, "disc-rotation:enable", 16);
         button("保持关闭", x + 340, y + 480, 180, 48, "disc-rotation:cancel", 16);

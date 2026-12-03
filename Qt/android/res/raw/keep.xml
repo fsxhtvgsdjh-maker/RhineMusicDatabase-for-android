@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@array/bundled_libs,@array/load_local_libs,@array/qt_libs,@drawable/ic_stat_rhine,@mipmap/ic_launcher,@raw/ipv4_regions,@raw/ipv6_regions,@string/bundle_local_qt_libs,@string/fatal_error_msg,@string/system_libs_prefix,@string/use_local_qt_libs,@style/RhineConsent" />
