@@ -541,6 +541,14 @@ void NativeHud::applySettingValue(const QString &id, const QString &value) {
         if (id == "skip-detail-on-switch") {
             skipDetailOnSwitch = target == "on";
             m_music->skipDetailOnSwitch = skipDetailOnSwitch;
+        } else if (id == "cd-detail-scope") {
+            if (expandedPreference == id) {
+                expandedPreference.clear();
+                refreshSettingsLayout();
+            }
+            if (m_scene.columnDetail) {
+                m_scene.columnDetail(target != "selected");
+            }
         } else if (id.startsWith("archive-lane-") && m_music) {
             m_music->applyArchivePreferences(true);
         }

@@ -215,7 +215,8 @@ void NativeScene::update(double time, std::optional<Cinema> cinema) {
     const auto entranceTime = std::clamp((shot - 21.92) / 0.75, 0.0, 1.0);
     const auto entryZ = cinema ? -23 * std::pow(1 - entranceTime, 2) : -28 * (1 - entry);
     const bool fixed = cinema.has_value() || !m_looping;
-    const bool archiveColumnDetail = !fixed && !m_neighborKeys.isEmpty() && (m_targetDetail == 0 || m_detail < 0.9);
+    const bool archiveColumnDetail =
+        m_columnDetail && !fixed && !m_neighborKeys.isEmpty() && (m_targetDetail == 0 || m_detail < 0.9);
     for (int index = m_returning.size() - 1; index >= 0; --index) {
         auto &actor = m_returning[index];
         actor.age += seconds;
@@ -309,12 +310,12 @@ void NativeScene::update(double time, std::optional<Cinema> cinema) {
             continue;
         }
         const int rowDelta = cell.row - m_actor.cell.row;
-        if (archiveColumnDetail && cell.lane == m_actor.cell.lane && rowDelta >= -4 && rowDelta <= 4 &&
+        if (archiveColumnDetail && cell.lane == m_actor.cell.lane && rowDelta >= -4 && rowDelta <= 8 &&
             rowDelta != 0) {
             const auto neighborKey = m_neighborKeys.value(rowDelta);
             if (!neighborKey.isEmpty()) {
                 Actor rackActor;
-                rackActor.id = 200000 + wrapSlotRow(cell.row - 12, 9);
+                rackActor.id = 200000 + wrapSlotRow(cell.row - 12, 13);
                 rackActor.cell = cell;
                 rackActor.position = position;
                 rackActor.rotation = {slope * 0.024 * (1 - m_detail), 0, 0};

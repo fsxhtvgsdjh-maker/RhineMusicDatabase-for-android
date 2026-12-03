@@ -25,6 +25,7 @@ struct HudSceneActions {
     std::function<void(QString)> viewerKey;
     std::function<void()> openViewer;
     std::function<void(bool)> coverFront;
+    std::function<void(bool)> columnDetail;
 };
 
 class DiscoverArtwork;

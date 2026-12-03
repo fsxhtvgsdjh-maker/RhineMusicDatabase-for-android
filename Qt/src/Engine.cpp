@@ -1324,23 +1324,25 @@ void Engine::step(double time) {
     submitTextureAdmission(musicKey);
     m_musicTextures[musicKey] = {current, m_coverImage};
     QSet<QString> retainedKeys{musicKey};
-    const auto neighborItems = app->music.visibleColumnTracks(-4, 4);
-    for (auto it = neighborItems.cbegin(); it != neighborItems.cend(); ++it) {
-        const auto &item = it.value();
-        const auto key = item["key"].toString();
-        if (key.isEmpty() || key == musicKey) {
-            continue;
-        }
-        retainedKeys.insert(key);
-        auto existing = m_musicTextures.find(key);
-        if (existing == m_musicTextures.end()) {
-            m_musicTextures.insert(key, {item, host.image(item["cover"].toString())});
-        } else {
-            if (existing->item["cover"].toString() != item["cover"].toString()) {
-                existing->cover = host.image(item["cover"].toString());
-                m_coverRequests.remove(key);
+    if (host.preference("cd-detail-scope") != "selected") {
+        const auto neighborItems = app->music.visibleColumnTracks(-4, 8);
+        for (auto it = neighborItems.cbegin(); it != neighborItems.cend(); ++it) {
+            const auto &item = it.value();
+            const auto key = item["key"].toString();
+            if (key.isEmpty() || key == musicKey) {
+                continue;
             }
-            existing->item = item;
+            retainedKeys.insert(key);
+            auto existing = m_musicTextures.find(key);
+            if (existing == m_musicTextures.end()) {
+                m_musicTextures.insert(key, {item, host.image(item["cover"].toString())});
+            } else {
+                if (existing->item["cover"].toString() != item["cover"].toString()) {
+                    existing->cover = host.image(item["cover"].toString());
+                    m_coverRequests.remove(key);
+                }
+                existing->item = item;
+            }
         }
     }
     for (const auto &key : m_frame.value("returningMusicKeys").toArray()) {

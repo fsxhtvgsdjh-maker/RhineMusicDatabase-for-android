@@ -1223,6 +1223,9 @@ void NativeHud::action(QString value) {
         reduced = !reduced;
         m_scene.reduced(reduced);
         m_host->setPreference("motion", reduced ? "reduced" : "full");
+    } else if (value == "cd-detail-scope") {
+        const bool selectedOnly = m_host->preference("cd-detail-scope") == "selected";
+        applySettingValue("cd-detail-scope", selectedOnly ? "extended" : "selected");
     }
 }
 

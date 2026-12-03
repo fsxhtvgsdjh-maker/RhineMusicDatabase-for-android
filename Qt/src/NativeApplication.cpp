@@ -21,7 +21,8 @@ HudSceneActions NativeApplication::sceneActions(NativeScene *scene) {
             [scene](QString action) { scene->viewerAction(action); },
             [scene](QString key) { scene->viewerKey(key); },
             [scene]() { scene->openViewer(); },
-            [scene](bool front) { scene->coverFront(front); }};
+            [scene](bool front) { scene->coverFront(front); },
+            [scene](bool enabled) { scene->setColumnDetail(enabled); }};
 }
 
 // 与 RhineMediaService.ACTION_SEEK 对应；会话回调的动作串形如 rhine.media.SEEK:<毫秒>。
@@ -68,7 +69,7 @@ NativeApplication::NativeApplication(Host *host, Glyphs *glyphs, NativeScene *sc
 
 void NativeApplication::syncColumnNeighbors() {
     QHash<int, QString> keys;
-    const auto neighbors = music.visibleColumnTracks(-4, 4);
+    const auto neighbors = music.visibleColumnTracks(-4, 8);
     for (auto it = neighbors.cbegin(); it != neighbors.cend(); ++it) {
         const auto key = it.value()["key"].toString();
         if (!key.isEmpty()) {
@@ -80,6 +81,8 @@ void NativeApplication::syncColumnNeighbors() {
 void NativeApplication::initialize() {
     m_scene->theme(hud.dark);
     m_scene->reduced(hud.reduced);
+    m_scene->setColumnDetail(m_host->preference("cd-detail-scope") != "selected");
+    syncColumnNeighbors();
     const auto startupPreference = m_host->preference("startup-animation");
     // 仅首次启动展示动画
     const bool firstLaunch = startupPreference.isEmpty() && m_host->preference("theme").isEmpty() &&

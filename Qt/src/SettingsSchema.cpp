@@ -33,6 +33,11 @@ QVector<SettingChoice> motionChoices() {
     return {{"full", QStringLiteral("完整动效")}, {"reduced", QStringLiteral("减少动效")}};
 }
 
+QVector<SettingChoice> columnDetailChoices() {
+    return {{"extended", QStringLiteral("左 4 右 8（全视野）")},
+            {"selected", QStringLiteral("仅显示选中 CD")}};
+}
+
 QVector<SettingChoice> trayQuitChoices() {
     return {{"quit", QStringLiteral("退出播放器")}, {"tray", QStringLiteral("最小化到托盘")}};
 }
@@ -919,6 +924,20 @@ const QVector<SettingDescriptor> &descriptors() {
              .visible = fgVisible,
              .enabled = fgEnabled,
              .label = fgLabel});
+
+        add({.id = "cd-detail-scope",
+             .section = SectionId::Rendering,
+             .kind = SettingKind::Choice,
+             .binding = {.kind = BindingKind::Preference,
+                         .preferenceKey = "cd-detail-scope",
+                         .action = "cd-detail-scope",
+                         .actionPrefix = "setting:cd-detail-scope:"},
+             .storage = StorageType::Enum,
+             .order = 195,
+             .titleEn = "CD DETAIL VIEW",
+             .titleZh = "CD 细节视野",
+             .defaultValue = "extended",
+             .choices = columnDetailChoices()});
 
         const struct {
             const char *id;

@@ -96,7 +96,7 @@ class MusicLibrary : public QObject {
     void setGroupView(QString name, QVector<int> indices = {}, int lane = 0);
     QJsonArray sourceItems(int lane) const;
     QJsonArray libraryItems() const;
-    QMap<int, QJsonObject> visibleColumnTracks(int minDelta = -4, int maxDelta = 4) const;
+    QMap<int, QJsonObject> visibleColumnTracks(int minDelta = -4, int maxDelta = 8) const;
     QString libraryName() const;
     QVector<int> sourceOrder() const;
     bool laneVisible(int lane) const;

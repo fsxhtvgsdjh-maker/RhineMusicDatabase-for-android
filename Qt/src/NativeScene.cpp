@@ -272,6 +272,16 @@ void NativeScene::setColumnNeighbors(const QHash<int, QString> &keys) {
     m_neighborKeys = keys;
     m_changed = true;
 }
+void NativeScene::setColumnDetail(bool enabled) {
+    if (m_columnDetail == enabled) {
+        return;
+    }
+    m_columnDetail = enabled;
+    if (!m_columnDetail) {
+        m_rackActors.clear();
+    }
+    m_changed = true;
+}
 void NativeScene::musicClear() {
     m_changed = true;
     m_actor.musicKey.clear();

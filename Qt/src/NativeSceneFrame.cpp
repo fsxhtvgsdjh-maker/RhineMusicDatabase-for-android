@@ -155,7 +155,7 @@ void NativeScene::emitFrame(double time) {
         }
         if (actor.detailFade) {
             entry["detailFade"] = true;
-        } else if (!selected && !actor.musicKey.isEmpty() && !m_neighborKeys.isEmpty()) {
+        } else if (!selected && m_columnDetail && !actor.musicKey.isEmpty() && !m_neighborKeys.isEmpty()) {
             entry["archiveDetail"] = true;
         }
         actors.append(entry);

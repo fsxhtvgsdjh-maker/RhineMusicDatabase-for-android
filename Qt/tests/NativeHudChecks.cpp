@@ -136,7 +136,7 @@ bool checkSettingsSchema() {
           "official-player"}},
         {SettingsSchema::SectionId::Rendering,
          {"graphics-backend", "gpu-index", "vsync", "render-scale", "aa-mode", "aa-scale", "msaa",
-          "fsr-quality", "fsr-sharpness", "fg", "motion"}},
+          "fsr-quality", "fsr-sharpness", "fg", "cd-detail-scope", "motion"}},
         {SettingsSchema::SectionId::Project,
          {"project-home", "project-rhine", "project-lyricsx", "project-lyricskit", "project-lyrimuse"}},
     };
@@ -1861,8 +1861,10 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
             MusicLibrary *music = createTestMusicLibrary(&host, provider, content);
             HudSceneActions scene;
             QString requestedMode;
+            bool columnDetailEnabled = true;
             scene.mode = [&](QString mode) { requestedMode = mode; };
             scene.theme = [](bool) {};
+            scene.columnDetail = [&](bool enabled) { columnDetailEnabled = enabled; };
             NativeHud hud(&host, &glyphs, music, scene);
             hud.dark = dark;
             hud.themeMode = dark ? "dark" : "light";
@@ -2001,7 +2003,20 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
             hud.action(settingsInitialDark ? "setting:theme:dark" : "setting:theme:light");
             hud.draw(archiveFrame, 1920, 50);
 
+            hud.action("setting:cd-detail-scope:selected");
+            if (columnDetailEnabled || host.preference("cd-detail-scope") != "selected") {
+                qCritical() << "CD detail scope did not switch to selected-only";
+                ok = false;
+            }
+            hud.action("cd-detail-scope");
+            if (!columnDetailEnabled || host.preference("cd-detail-scope") != "extended") {
+                qCritical() << "CD detail scope action did not toggle back to extended";
+                ok = false;
+            }
+            hud.draw(archiveFrame, 1920, 50);
+
             const QStringList requiredSettings{"theme",
+                                               "cd-detail-scope",
                                                "motion",
                                                "startup-animation",
                                                "detail-autoplay",
