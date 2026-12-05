@@ -113,6 +113,8 @@ fun DetailSheet(
     ) {
         val unit = maxWidth.value / 393f
         val screenH = if (unit > 0f) maxHeight.value / unit else 0f
+        // DrawScope 内部是像素坐标，unit 是 dp：Canvas 里必须用 unitPx，否则图形会被缩成 1/密度。
+        val unitPx = unit * density.density
 
         val titleText = track?.title ?: "等待音轨"
         val titleStyle = TextStyle(
@@ -380,8 +382,8 @@ fun DetailSheet(
                 .size((361f * unit).dp, (24f * unit).dp),
         ) {
             val w = size.width
-            val baseY = 4f * unit
-            val baseH = 2f * unit
+            val baseY = 4f * unitPx
+            val baseH = 2f * unitPx
             drawRect(
                 color = colors.line,
                 topLeft = Offset(0f, baseY),
@@ -394,14 +396,14 @@ fun DetailSheet(
             )
             drawRect(
                 color = colors.ink,
-                topLeft = Offset(w * fraction - 1.5f * unit, 0f),
-                size = Size(3f * unit, 10f * unit),
+                topLeft = Offset(w * fraction - 1.5f * unitPx, 0f),
+                size = Size(3f * unitPx, 10f * unitPx),
             )
             for (tick in 0..20) {
                 drawRect(
                     color = colors.line,
-                    topLeft = Offset(tick * 18.05f * unit, 11f * unit),
-                    size = Size(0.6f * unit, 7f * unit),
+                    topLeft = Offset(tick * 18.05f * unitPx, 11f * unitPx),
+                    size = Size(0.6f * unitPx, 7f * unitPx),
                 )
             }
         }
@@ -491,29 +493,19 @@ fun DetailSheet(
                 .size((80f * unit).dp),
         ) {
             val c = Offset(size.width / 2f, size.height / 2f)
-            val sw = 1.2f * unit
-            drawCircle(color = colors.paper, radius = 40f * unit, center = c, style = Fill)
-            drawCircle(
-                color = colors.line,
-                radius = 40f * unit,
-                center = c,
-                style = Stroke(width = sw),
-            )
-            drawCircle(color = colors.paper, radius = 35f * unit, center = c, style = Fill)
-            drawCircle(
-                color = colors.line,
-                radius = 35f * unit,
-                center = c,
-                style = Stroke(width = sw),
-            )
-            drawCircle(color = colors.ink, radius = 29f * unit, center = c, style = Fill)
+            // 与 Qt 的 ellipse 画法一致：line 色实心圆叠内缩 0.6 的 paper 圆，留下 0.6 宽的细环。
+            drawCircle(color = colors.line, radius = 40f * unitPx, center = c, style = Fill)
+            drawCircle(color = colors.paper, radius = 39.4f * unitPx, center = c, style = Fill)
+            drawCircle(color = colors.line, radius = 35f * unitPx, center = c, style = Fill)
+            drawCircle(color = colors.paper, radius = 34.4f * unitPx, center = c, style = Fill)
+            drawCircle(color = colors.ink, radius = 29f * unitPx, center = c, style = Fill)
             val rad = orbitAngleState.value
             drawCircle(
                 color = colors.amber,
-                radius = 2.2f * unit,
+                radius = 2.5f * unitPx,
                 center = Offset(
-                    x = c.x + cos(rad) * 35f * unit,
-                    y = c.y + sin(rad) * 35f * unit,
+                    x = c.x + cos(rad) * 35f * unitPx,
+                    y = c.y + sin(rad) * 35f * unitPx,
                 ),
             )
         }

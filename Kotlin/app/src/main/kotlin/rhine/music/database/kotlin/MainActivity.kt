@@ -2221,8 +2221,8 @@ private fun SettingsTabHost(
     val renderScaleSteps = listOf(50, 60, 75, 85, 90, 100)
     val versionName = runCatching {
         @Suppress("DEPRECATION")
-        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "V1.1.1"
-    }.getOrDefault("V1.1.1")
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "V1.1.2"
+    }.getOrDefault("V1.1.2")
     SettingsScreen(
         colors = colors,
         fonts = fonts,

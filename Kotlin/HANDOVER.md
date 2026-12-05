@@ -1,20 +1,31 @@
 # 交接文档 · RMDKOTLIN（android-kotlin）
 
-> 更新时间：2026-12-06 01:51
+> 更新时间：2026-12-06 02:20
 > 工作区：`E:/antigravity/upstream-v1.3.25/android-kotlin`（仓库根 `E:/antigravity/upstream-v1.3.25`）
 
 ---
 
 ## 1. 当前状态一句话
 
-RMDKOTLIN V1.1.1 正式版已签名出包（V1.0.0 曾在真机验证通过；V1.1.1 已在 MuMu 模拟器验证、尚未上真机）；
+RMDKOTLIN V1.1.2 正式版已签名出包（V1.0.0 曾在真机验证通过；V1.1.1 / V1.1.2 已在 MuMu 模拟器验证、尚未上真机）；
 **下一步是渲染性能剖析（已定方案、尚未动代码）与 Vulkan 后端（尚未开始，有架构前提待决策）**。
 
 ---
 
 ## 2. 本轮已完成
 
-### 2.0 V1.1.1（2026-12-06）
+### 2.0 V1.1.2（2026-12-06）
+
+- **详情页播放/暂停圆环过小（已修复）**：根因在 `ui/DetailSheet.kt` 的两个 `Canvas`（进度条 + 传输区圆环）——
+  `unit` 是 dp，而 `DrawScope` 内部是**像素**坐标，直接 `40f * unit` 会把整组图形缩成 1/密度
+  （模拟器 density 4 → 圆环只有 Qt 的 1/4）。
+- **修法**：新增 `unitPx = unit * density.density`，两个 Canvas 内的半径 / 线宽 / 刻度 / 播放头全部改用 `unitPx`；
+  圆环同时改成与 Qt `ellipse` 一致的画法（line 色实心圆 + 内缩 0.6 的 paper 圆）。
+- **实测**（MuMu 1440×2560）：外环 293 px = 80 单位、墨盘 213 px = 58 单位、琥珀点轨道 127.8 px ≈ 35 单位、
+  刻度 26 px = 7 单位、播放头 37 px = 10 单位；与 Qt 参考图逐像素吻合（外环 574–865 vs Qt 574–866）。
+- 全量单测 86 项 0 失败。改动文件：`ui/DetailSheet.kt`、`app/build.gradle.kts`、`MainActivity.kt`（版本兜底）。
+
+### 2.0.1 V1.1.1（2026-12-06）
 
 - 详情页与新增的全屏歌词页按 **Qt 安卓端**（`com.rmd4a.app` v1.3.33 窄屏版）重排；
   歌曲操作 / 歌词操作面板内聚在各自页面里。
@@ -42,7 +53,7 @@ RMDKOTLIN V1.1.1 正式版已签名出包（V1.0.0 曾在真机验证通过；V1
 |---|---|---|
 | applicationId | `rhine.music.database` | `com.rmdkotlin.app` |
 | 应用名（label） | Rhine Music | **RMDKOTLIN** |
-| versionCode / versionName | 10331 / `1.3.31-kt` | 111 / **`V1.1.1`** |
+| versionCode / versionName | 10331 / `1.3.31-kt` | 112 / **`V1.1.2`** |
 | 签名 | `Rhine-Music-Database.key` | **`RMDKOTLIN-release.key`**（新建） |
 
 - 新密钥在仓库根：`RMDKOTLIN-release.key` + `RMDKOTLIN-release.key.password.key`
@@ -71,7 +82,7 @@ RMDKOTLIN V1.1.1 正式版已签名出包（V1.0.0 曾在真机验证通过；V1
 - `ui/TabScreens.kt`：抗锯齿下拉自动带出 TAA / FSR；TAA / FSR 各有一句说明文案；
   FSR 模式多一行「FSR 锐化」步进器（±10%）。
 - `MainActivity.kt`：下发 `fsrSharpnessPercent`、新增 `onStepFsrSharpness` 回调、
-  版本号兜底字符串改 `V1.1.1`。
+  版本号兜底字符串改 `V1.1.2`。
 
 ---
 
@@ -99,7 +110,7 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 手机上另装的是 **Qt 版**（包名 `rhine.music.database`，versionName 1.3.26，
 启动活动 `org.qtproject.qt.android.bindings.QtActivity`，后端 **Vulkan / Adreno 530**）。
 
-| | Qt 版 1.3.26 | Kotlin V1.1.1 |
+| | Qt 版 1.3.26 | Kotlin V1.1.1（渲染路径与 V1.1.2 相同） |
 |---|---|---|
 | 渲染后端 | Vulkan | OpenGL ES 3.0 |
 | 空闲 | **2.0 FPS「按需休眠」**（帧间隔 973.8 ms，约 1 Hz 心跳，不是渲染速度） | 15 FPS（持续满帧渲染） |
@@ -165,7 +176,7 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 
 ### 4.4 正式包状态
 
-`output/RMDKOTLIN.V1.1.1-android-arm64-v8a-signed.apk` 已包含 TAA / FSR、渲染剖析开关与实例前向排序
+`output/RMDKOTLIN.V1.1.2-android-arm64-v8a-signed.apk` 已包含 TAA / FSR、渲染剖析开关与实例前向排序
 （签名校验通过：`CN=RMDKOTLIN`，SHA-256 `2936b1d9…e3d70a`）。
 
 ---
@@ -188,6 +199,10 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
    `adb pull` 的本地路径要用 Windows 绝对路径（`E:/...`），不要用 `/tmp`。
 7. **共享资源依赖**：`app/build.gradle.kts` 的 `syncRhineAssets` 要求
    `repoRoot/output/android-resources` 存在，否则构建失败。
+8. **Compose `Canvas` 的 `DrawScope` 内部是像素坐标**。设计稿换算出来的 `unit` 是 dp，
+   直接乘进 `drawCircle` / `drawRect` 会让图形缩成 1/密度（密度越高越小）。
+   要么 `dp.toPx()`（或 `unit * density.density`），要么用 `size.width / 设计宽` 的比例；
+   `Modifier.size(x.dp)` 只决定画布大小，**不会**把内部坐标变成 dp。
 
 ---
 
@@ -203,10 +218,10 @@ export MSYS_NO_PATHCONV=1
 cd E:/antigravity/upstream-v1.3.25/android-kotlin
 ./gradlew :app:assembleRelease
 cp app/build/outputs/apk/release/app-release.apk \
-   "E:/antigravity/upstream-v1.3.25/output/RMDKOTLIN.V1.1.1-android-arm64-v8a-signed.apk"
+   "E:/antigravity/upstream-v1.3.25/output/RMDKOTLIN.V1.1.2-android-arm64-v8a-signed.apk"
 
 # 安装 / 启动
-"$ADB" install -r "E:/antigravity/upstream-v1.3.25/output/RMDKOTLIN.V1.1.1-android-arm64-v8a-signed.apk"
+"$ADB" install -r "E:/antigravity/upstream-v1.3.25/output/RMDKOTLIN.V1.1.2-android-arm64-v8a-signed.apk"
 "$ADB" shell am start -W -n com.rmdkotlin.app/rhine.music.database.kotlin.MainActivity
 
 # 截图
@@ -239,7 +254,7 @@ cp app/build/outputs/apk/release/app-release.apk \
 | `.../ui/TabScreens.kt` | 抗锯齿说明文案、FSR 锐化步进器、`onStepFsrSharpness`；新增「渲染剖析」行与 `onSelectRenderProfiling` |
 
 **产物与临时文件**
-- `output/RMDKOTLIN.V1.1.1-android-arm64-v8a-signed.apk` — 正式版交付物
+- `output/RMDKOTLIN.V1.1.2-android-arm64-v8a-signed.apk` — 正式版交付物
 - `output/boot-test/` — 开屏验证截图
 - `output/aa-test/` — TAA / FSR / 帧率对比截图
 - `output/shader-check/` — 离线校验用的 GLSL 导出件（**可删**）
