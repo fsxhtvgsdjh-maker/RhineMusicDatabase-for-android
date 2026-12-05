@@ -646,6 +646,7 @@ class KugouApiClient(
                 durationMs = r.optLong("Duration", 0L) * 1000L,
                 platform = MusicPlatform.KUGOU,
                 albumAudioId = r.optString("MixSongID"),
+                artistId = r.optString("SingerId").ifBlank { r.optString("singerid") },
             )
         }
         return out
@@ -667,6 +668,7 @@ class KugouApiClient(
                 durationMs = r.optLong("duration", 0L) * 1000L,
                 platform = MusicPlatform.KUGOU,
                 albumAudioId = r.optString("album_audio_id"),
+                artistId = r.optString("singerid").ifBlank { r.optString("SingerId") },
             )
         }
         return out

@@ -2,6 +2,7 @@ package rhine.music.database.kotlin
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
@@ -52,6 +54,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -67,6 +72,7 @@ import rhine.music.database.kotlin.data.RhineAppSettings
 import rhine.music.database.kotlin.data.RhineHistoryStore
 import rhine.music.database.kotlin.data.RhineSessionStore
 import rhine.music.database.kotlin.data.RhineSettingsStore
+import rhine.music.database.kotlin.data.SessionTrack
 import rhine.music.database.kotlin.data.UpdateChecker
 import rhine.music.database.kotlin.data.toMusicTrack
 import rhine.music.database.kotlin.data.toSessionTrack
@@ -80,6 +86,7 @@ import rhine.music.database.kotlin.protocol.CdDetailScope
 import rhine.music.database.kotlin.protocol.KugouApiClient
 import rhine.music.database.kotlin.protocol.LocalMediaScanner
 import rhine.music.database.kotlin.protocol.LyricDocument
+import rhine.music.database.kotlin.protocol.LyricsParser
 import rhine.music.database.kotlin.protocol.MotionMode
 import rhine.music.database.kotlin.protocol.MusicAlbum
 import rhine.music.database.kotlin.protocol.MusicArtist
@@ -103,10 +110,12 @@ import rhine.music.database.kotlin.scene3d.SceneColumnSpec
 import rhine.music.database.kotlin.ui.AlbumOverlay
 import rhine.music.database.kotlin.ui.ArchiveScreen
 import rhine.music.database.kotlin.ui.ArchiveSlotKey
+import rhine.music.database.kotlin.ui.ArchiveTabSlot
 import rhine.music.database.kotlin.ui.ArtistOverlay
 import rhine.music.database.kotlin.ui.BottomPlayerAndNav
 import rhine.music.database.kotlin.ui.CommentsOverlay
 import rhine.music.database.kotlin.ui.DetailSheet
+import rhine.music.database.kotlin.ui.LyricsPage
 import rhine.music.database.kotlin.ui.DiscoverScreen
 import rhine.music.database.kotlin.ui.MainNavTab
 import rhine.music.database.kotlin.ui.PerformanceHudCard
@@ -286,6 +295,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
     var isDetail by remember { mutableStateOf(false) }
     var detailTargetPlaying by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
+    var showLyricsPage by remember { mutableStateOf(false) }
     var showPlatformPicker by remember { mutableStateOf(false) }
     var showLoginOverlay by remember { mutableStateOf(false) }
     var isSearchingOnline by remember { mutableStateOf(false) }
@@ -360,6 +370,14 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
     var currentQualityTag by remember { mutableStateOf("MEDIA3 + FADE") }
     var currentLyricDoc by remember { mutableStateOf(LyricDocument.EMPTY) }
     var lyricOffsetMs by remember { mutableLongStateOf(0L) }
+    /** 歌词页提示文案：非 null 时歌词页底部给出「重新查找歌词」。 */
+    var lyricMessage by remember { mutableStateOf<String?>(null) }
+    /** 播放请求代数：切歌即递增，旧请求不再改写播放状态与加载指示。 */
+    val playSeq = remember { java.util.concurrent.atomic.AtomicInteger(0) }
+    /** 歌词请求代数：切歌或重取歌词都会递增，旧异步结果不再改写歌词文档。 */
+    val lyricSeq = remember { java.util.concurrent.atomic.AtomicInteger(0) }
+    /** 音源解析中（歌词页中央键显示「更多」图标）。 */
+    var playbackLoading by remember { mutableStateOf(false) }
     var currentIsCached by remember { mutableStateOf(false) }
     var currentCoverBmp by remember { mutableStateOf<Bitmap?>(null) }
     val displayLyrics = remember(currentLyricDoc, lyricOffsetMs) {
@@ -607,9 +625,15 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
 
     fun prefetchCoverForColumn(columnKey: String, trackIdx: Int, track: MusicTrack) {
         if (track.id == "local-empty") return
+        val coverId = controller.coverId(columnKey, trackIdx)
+        if (coverId >= 0) {
+            glViewRef?.renderer?.setLabelForId(coverId, track.title, track.artist, "MUSIC", track.id)
+        }
+        if (columnKey == activeColumnKey && trackIdx == selectedIdx) {
+            glViewRef?.renderer?.setActiveLabel(track.title, track.artist, "MUSIC", track.id)
+        }
         scope.launch {
             val bmp = fetchTrackCoverBitmap(track) ?: return@launch
-            val coverId = controller.coverId(columnKey, trackIdx)
             if (coverId >= 0) {
                 glViewRef?.renderer?.setCoverForId(coverId, bmp)
             }
@@ -640,10 +664,22 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
             currentTrackSubtitle = track.artist
             currentAlbumName = track.album.ifBlank { track.platform.displayName }
             currentLyricDoc = LyricDocument.EMPTY
+            lyricMessage = null
             currentIsCached = false
             playbackError = ""
         }
+        if (autoPlay) playbackLoading = true
+        val playToken = if (autoPlay) playSeq.incrementAndGet() else -1
+        val lyricToken = if (autoPlay) lyricSeq.incrementAndGet() else -1
+        glViewRef?.renderer?.setActiveLabel(track.title, track.artist, "MUSIC", track.id)
+        val labelCoverId = controller.coverId(activeColumnKey, index)
+        if (labelCoverId >= 0) {
+            glViewRef?.renderer?.setLabelForId(labelCoverId, track.title, track.artist, "MUSIC", track.id)
+        }
         scope.launch {
+            // 切歌或重取歌词后，旧请求的结果一律丢弃（对齐 Qt 的 generation 守卫）。
+            val stalePlay = { playToken >= 0 && playToken != playSeq.get() }
+            val staleLyrics = { lyricToken >= 0 && lyricToken != lyricSeq.get() }
             runCatching {
                 var coverBmp = fetchTrackCoverBitmap(track)
                 var resolved = when (track.platform) {
@@ -654,6 +690,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
                     MusicPlatform.KUGOU -> kugouClient.resolvePlayback(track, settings.soundQuality)
                     MusicPlatform.BODIAN -> bodianClient.resolvePlayback(track, settings.soundQuality)
                 }
+                if (stalePlay()) return@runCatching
 
                 // 开启「替代音源」且主源未解析到可播流时，跨平台回退检索试听/可播直链
                 if (autoPlay && settings.alternateSource && (resolved == null || resolved.streamUrl.isBlank()) &&
@@ -690,23 +727,25 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
                     if (coverBmp != null) coverCache.put(track.cacheKey, coverBmp)
                 }
 
+                if (stalePlay()) return@runCatching
                 if (coverBmp != null) {
                     val coverId = controller.coverId(activeColumnKey, index)
                     if (coverId >= 0) glViewRef?.renderer?.setCoverForId(coverId, coverBmp)
-                    if (index == selectedIdx) glViewRef?.renderer?.setCoverBitmap(coverBmp)
-                    if (autoPlay) currentCoverBmp = coverBmp
+                    if (!stalePlay() && index == selectedIdx) glViewRef?.renderer?.setCoverBitmap(coverBmp)
+                    if (autoPlay && !stalePlay()) currentCoverBmp = coverBmp
                 }
 
-                if (autoPlay && resolved != null) {
+                if (autoPlay && !stalePlay() && resolved != null) {
                     currentAlbumName = resolved.albumName.ifBlank { track.album.ifBlank { track.platform.displayName } }
                     currentQualityTag = resolved.qualityTag
-                } else if (track.platform == MusicPlatform.LOCAL && autoPlay) {
+                } else if (autoPlay && !stalePlay() && track.platform == MusicPlatform.LOCAL) {
                     currentQualityTag = "LOCAL · PCM"
                 }
-                if (autoPlay) {
+                if (autoPlay && !staleLyrics()) {
                     val onlineDoc = resolved?.lyrics
                     val doc = onlineDoc ?: lyricsCache.load(track.cacheKey) ?: LyricDocument.EMPTY
                     currentLyricDoc = doc
+                    lyricMessage = if (doc.lines.isEmpty()) "暂无歌词 / 纯音乐" else null
                     lyricOffsetMs = lyricOffsetStore.get(track.cacheKey)
                     if (onlineDoc != null && onlineDoc.lines.isNotEmpty()) {
                         lyricsCache.save(track.cacheKey, onlineDoc)
@@ -714,7 +753,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
                 }
 
                 val streamUrl = resolved?.streamUrl?.ifBlank { track.directAudioUrl } ?: track.directAudioUrl
-                if (autoPlay && streamUrl.isNotEmpty()) {
+                if (autoPlay && !stalePlay() && streamUrl.isNotEmpty()) {
                     audioPlayer.playTrack(
                         url = streamUrl,
                         title = track.title,
@@ -725,12 +764,13 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
                     consecutiveErrors = 0
                     historyStore.addPlay(track.toSessionTrack())
                     playHistory = historyStore.playHistory()
-                } else if (autoPlay) {
+                } else if (autoPlay && !stalePlay()) {
                     Log.w("RhinePlayback", "Empty streamUrl for ${track.platform}: ${track.title} (${track.id})")
                 }
             }.onFailure { err ->
                 Log.w("RhinePlayback", "resolvePlayback failed for ${track.platform}: ${track.title}", err)
             }
+            if (autoPlay && !stalePlay()) playbackLoading = false
         }
     }
 
@@ -1016,6 +1056,100 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
         val next = (lyricOffsetMs + delta).coerceIn(-1000L, 1000L)
         lyricOffsetMs = next
         lyricOffsetStore.set(track.cacheKey, next)
+    }
+
+    /** 逐平台取歌词文档（本地歌曲返回 null）；只走歌词接口，不触发播放地址解析（避免「重新查找歌词」带副作用）。 */
+    suspend fun fetchLyricsForPlatform(track: MusicTrack): LyricDocument? = when (track.platform) {
+        MusicPlatform.NETEASE -> neteaseClient.fetchLyrics(track.id)
+        MusicPlatform.SIREN -> sirenClient.resolveTrack(track).lyrics
+        MusicPlatform.QQ -> qqClient.fetchLyricDocument(track.id)
+        MusicPlatform.KUGOU -> {
+            val hash = track.id.lowercase()
+            val lrc = kugouClient.fetchLyrics(hash, track.title, track.durationMs)
+            val karaoke = runCatching { kugouClient.fetchKaraokeLyric(hash, track.title, track.durationMs) }
+                .getOrDefault("")
+            LyricsParser.parse(raw = lrc, karaokeRaw = karaoke)
+        }
+        MusicPlatform.BODIAN -> LyricsParser.parse(raw = bodianClient.fetchLyrics(track.id))
+        MusicPlatform.LOCAL -> null
+    }
+
+    /** 本地歌曲缺词时按「歌名 歌手」跨平台补词，只接受同名、同歌手、时长接近的录音（对齐 Qt sameRecording）。 */
+    suspend fun matchLyricsOnline(track: MusicTrack): LyricDocument? {
+        val query = "${track.title} ${track.artist}".trim()
+        if (query.isBlank()) return null
+        val candidates = runCatching {
+            kugouClient.searchSongs(query, 3) + bodianClient.searchSongs(query, 3) + qqClient.searchSongs(query, 3)
+        }.getOrDefault(emptyList())
+        for (candidate in candidates) {
+            if (!sameRecordingForLyrics(track, candidate)) continue
+            val doc = runCatching { fetchLyricsForPlatform(candidate) }.getOrNull()
+            if (doc != null && doc.lines.isNotEmpty()) return doc
+        }
+        return null
+    }
+
+    /** 「重新查找歌词」的取词入口：本地歌曲走跨平台补词，其余平台直接取词。 */
+    suspend fun fetchLyricsOnline(track: MusicTrack): LyricDocument? =
+        if (track.platform == MusicPlatform.LOCAL) matchLyricsOnline(track) else fetchLyricsForPlatform(track)
+
+    /** 「重新查找歌词」：清空当前显示并回源重取；磁盘缓存不预删，成功后覆盖、失败保留（对齐 Qt）。 */
+    fun refetchLyrics() {
+        val track = currentPlayingTrack ?: return
+        val lyricToken = lyricSeq.incrementAndGet()
+        scope.launch {
+            lyricMessage = when (track.platform) {
+                MusicPlatform.SIREN -> "正在匹配歌词来源…"
+                MusicPlatform.LOCAL -> "本地缺少歌词，正在匹配…"
+                else -> "正在读取歌词…"
+            }
+            currentLyricDoc = LyricDocument.EMPTY
+            val doc = runCatching { fetchLyricsOnline(track) }.getOrNull()
+            if (lyricToken != lyricSeq.get()) return@launch
+            if (doc == null) {
+                lyricMessage = "歌词暂不可用，点击重试"
+                return@launch
+            }
+            currentLyricDoc = doc
+            lyricOffsetMs = lyricOffsetStore.get(track.cacheKey)
+            lyricMessage = if (doc.lines.isEmpty()) "暂无歌词 / 纯音乐" else null
+            if (doc.lines.isNotEmpty()) lyricsCache.save(track.cacheKey, doc)
+        }
+    }
+
+    /** 详情页「歌手作品」：用曲目自带的歌手 id 打开歌手浮层。 */
+    fun openArtistForTrack(track: MusicTrack) {
+        val artistId = track.artistId
+        if (artistId.isBlank()) return
+        openArtist(
+            MusicArtist(
+                id = artistId,
+                name = track.artist.substringBefore(" / ").trim().ifBlank { track.artist },
+                platform = track.platform,
+            ),
+        )
+    }
+
+    /** 详情页「加入队列」/「下一首播放」：不打断当前播放，只改当前播放列表。 */
+    fun enqueueTrack(track: MusicTrack, playNext: Boolean) {
+        val base = archiveTracks
+        if (base.any { it.cacheKey == track.cacheKey }) {
+            settingsBanner = "已在播放队列中"
+            return
+        }
+        val list = if (playNext) {
+            val at = (selectedIdx + 1).coerceIn(0, base.size)
+            base.toMutableList().apply { add(at, track) }
+        } else {
+            base + track
+        }
+        if (customColumnKey.isBlank()) {
+            customColumnKey = newCustomColumnKey()
+            customColumnTitle = "播放队列"
+        }
+        customPlaylistTracks = list
+        if (activeArchiveKey == ArchiveSlotKey.SEARCH) activeArchiveKey = ArchiveSlotKey.LANE2
+        settingsBanner = if (playNext) "已设为下一首播放" else "已加入播放队列"
     }
 
     fun stepVolume(delta: Float) {
@@ -1318,7 +1452,9 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
             currentAlbumName = track.album.ifBlank { track.platform.displayName }
             currentQualityTag = "RESTORED"
             currentLyricDoc = lyricsCache.load(track.cacheKey) ?: LyricDocument.EMPTY
+            lyricMessage = if (currentLyricDoc.lines.isEmpty()) "暂无歌词 / 纯音乐" else null
             lyricOffsetMs = lyricOffsetStore.get(track.cacheKey)
+            glViewRef?.renderer?.setActiveLabel(track.title, track.artist, "MUSIC", track.id)
             if (restored.wasPlaying && track.platform == MusicPlatform.LOCAL) {
                 loadAndPlayTrack(idx, autoPlay = true, overrideList = list)
             }
@@ -1429,9 +1565,10 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
     BackHandler(
         enabled = showLoginOverlay || showPlatformPicker || showQueue || showComments ||
             playlistPickerTrack != null || showPlaylistManager || artistOverlay != null ||
-            albumOverlay != null || isDetail || activeNavTab != MainNavTab.ARCHIVE,
+            albumOverlay != null || showLyricsPage || isDetail || activeNavTab != MainNavTab.ARCHIVE,
     ) {
         when {
+            showLyricsPage -> showLyricsPage = false
             showLoginOverlay -> showLoginOverlay = false
             showPlatformPicker -> showPlatformPicker = false
             showComments -> {
@@ -1463,6 +1600,42 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
         }
     }
 
+    val selectedTrack = archiveTracks.getOrNull(selectedIdx)
+    val detailTrack = if (detailTargetPlaying && currentPlayingTrack != null) {
+        currentPlayingTrack
+    } else {
+        selectedTrack ?: currentPlayingTrack
+    }
+    val detailIsPlayingTrack = detailTrack != null && detailTrack.cacheKey == currentTrackKey
+    val detailIdx = detailTrack?.let { dt ->
+        archiveTracks.indexOfFirst { it.cacheKey == dt.cacheKey }.takeIf { it >= 0 }
+    } ?: selectedIdx
+
+    // 详情页与歌词页按 Qt 安卓端做全屏沉浸：打开期间隐藏系统栏，关闭后恢复。
+    val immersivePage = isDetail || showLyricsPage
+    LaunchedEffect(immersivePage) {
+        val window = (view.context as? Activity)?.window ?: return@LaunchedEffect
+        val insetsController = WindowCompat.getInsetsController(window, view)
+        if (immersivePage) {
+            insetsController.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            insetsController.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            insetsController.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    // 「歌曲操作」面板的百科正文：网易云歌曲百科接口在 weapi / eapi 两侧都探测为 404，
+    // 这里与 Qt 取不到百科时一致，直接给占位文案；本地曲目给文件路径。
+    val detailBody = remember(detailTrack?.cacheKey) {
+        val track = detailTrack
+        when {
+            track == null -> ""
+            track.platform == MusicPlatform.LOCAL -> track.directAudioUrl.ifBlank { "暂无歌曲百科" }
+            else -> "暂无歌曲百科"
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1474,77 +1647,19 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
         )
 
         if (isDetail) {
-            val selectedTrack = archiveTracks.getOrNull(selectedIdx)
-            val detailTrack = if (detailTargetPlaying && currentPlayingTrack != null) {
-                currentPlayingTrack
-            } else {
-                selectedTrack ?: currentPlayingTrack
-            }
-            val detailIsPlayingTrack = detailTrack != null && detailTrack.cacheKey == currentTrackKey
-            val detailIdx = detailTrack?.let { dt ->
-                archiveTracks.indexOfFirst { it.cacheKey == dt.cacheKey }.takeIf { it >= 0 }
-            } ?: selectedIdx
-            DetailSheet(
-                colors = colors,
-                fonts = fonts,
-                track = detailTrack,
-                selectedIdx = detailIdx,
-                totalCount = archiveTracks.size,
-                albumName = if (detailIsPlayingTrack) currentAlbumName else detailTrack?.album.orEmpty(),
-                qualityTag = if (detailIsPlayingTrack) currentQualityTag else "ARCHIVE",
-                isPlaying = detailIsPlayingTrack && isPlaying,
-                positionMs = if (detailIsPlayingTrack) positionMs else 0L,
-                durationMs = if (detailIsPlayingTrack) durationMs else (detailTrack?.durationMs ?: 0L),
-                playbackMode = playbackMode,
-                lyrics = if (detailIsPlayingTrack) displayLyrics else LyricDocument.EMPTY,
-                showTranslation = settings.lyricsTranslation,
-                showWordHighlight = settings.lyricsWordHighlight,
-                lyricOffsetMs = if (detailIsPlayingTrack) lyricOffsetMs else 0L,
-                volume = volume,
-                isLiked = detailTrack != null &&
-                    neteaseLikedKeys.contains("${detailTrack.platform.id}:${detailTrack.id}"),
-                isCached = detailIsPlayingTrack && currentIsCached,
-                supportsLibraryActions = supportsLibraryActions,
-                supportsComments = supportsComments,
-                cdRotationSpeed = settings.cdRotationSpeed.scale,
-                onClose = {
-                    isDetail = false
-                    controller.targetDetailMode = false
-                },
-                onTogglePlay = {
-                    if (detailTrack != null && !detailIsPlayingTrack) {
-                        loadAndPlayTrack(detailIdx, autoPlay = true, overrideList = archiveTracks)
-                    } else if (audioPlayer.isPlaying) {
-                        audioPlayer.togglePlayPause()
-                    } else if (currentTrackTitle == "等待音轨" || durationMs == 0L) {
-                        loadAndPlayTrack(detailIdx, autoPlay = true)
-                    } else {
-                        audioPlayer.togglePlayPause()
-                    }
-                },
-                onPrev = { stepPlayback(-1) },
-                onNext = { stepPlayback(1) },
-                onSeekTo = { ms ->
-                    audioPlayer.seekTo(ms)
-                    positionMs = ms
-                },
-                onCycleMode = { playbackMode = playbackMode.next() },
-                onOpenQueue = {
-                    showQueue = true
-                    uiSounds.playSurfaceOpen()
-                },
-                onToggleLike = { detailTrack?.let { track -> toggleLike(track) } },
-                onOpenAddToPlaylist = {
-                    detailTrack?.let { track ->
-                        playlistPickerTrack = track
-                        refreshUserPlaylists()
-                        uiSounds.playSurfaceOpen()
-                    }
-                },
-                onOpenComments = { detailTrack?.let { track -> openComments(track) } },
-                onAdjustOffset = { delta -> adjustLyricOffset(delta) },
-                onResetOffset = { adjustLyricOffset(-lyricOffsetMs) },
-                onStepVolume = { delta -> stepVolume(delta) },
+            DetailHudHost(
+                colors = colors, fonts = fonts, detailTrack = detailTrack, detailIdx = detailIdx, archiveTracks = archiveTracks, currentAlbumName = currentAlbumName,
+                currentTrackTitle = currentTrackTitle,
+                detailIsPlayingTrack = detailIsPlayingTrack, currentQualityTag = currentQualityTag, isPlaying = isPlaying, playbackLoading = playbackLoading,
+                positionMs = positionMs, durationMs = durationMs, playbackMode = playbackMode, neteaseLikedKeys = neteaseLikedKeys,
+                supportsLibraryActions = supportsLibraryActions, supportsComments = supportsComments, detailBody = detailBody, settings = settings,
+                controller = controller, audioPlayer = audioPlayer, uiSounds = uiSounds, onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) },
+                onLoadAndPlayTrackIn = { idx, autoPlay, list -> loadAndPlayTrack(idx, autoPlay, overrideList = list) },
+                onStepPlayback = { delta -> stepPlayback(delta) }, onToggleLikeTrack = { track -> toggleLike(track) },
+                onRefreshUserPlaylists = { refreshUserPlaylists() }, onEnqueueTrack = { track, playNext -> enqueueTrack(track, playNext) },
+                onOpenArtistForTrack = { track -> openArtistForTrack(track) }, onOpenCommentsTrack = { track -> openComments(track) },
+                onIsDetail = { value -> isDetail = value }, onPlaybackMode = { value -> playbackMode = value }, onPositionMs = { value -> positionMs = value },
+                onShowQueue = { showQueue = true }, onShowLyricsPage = { showLyricsPage = true }, onPlaylistPickerTrack = { track -> playlistPickerTrack = track },
             )
         } else {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -1555,605 +1670,155 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
                 ) {
                     when (activeNavTab) {
                         MainNavTab.ARCHIVE -> {
-                            ArchiveScreen(
-                                colors = colors,
-                                fonts = fonts,
-                                visibleTabs = visibleArchiveTabs,
-                                activeTab = activeArchiveTab,
-                                onSelectTab = { tab ->
-                                    activeArchiveKey = tab.key
-                                    closeCustomColumn()
-                                    selectedIdx = 0
-                                    controller.selectTrack(0)
-                                },
-                                tracks = archiveTracks,
-                                selectedIdx = selectedIdx,
-                                listState = trackListState,
-                                onPlayAll = {
-                                    selectedIdx = 0
-                                    controller.selectTrack(0)
-                                    loadAndPlayTrack(0, autoPlay = true)
-                                },
-                                onSelectTrack = { idx ->
-                                    selectedIdx = idx
-                                    controller.selectTrack(idx)
-                                    loadAndPlayTrack(idx, autoPlay = true)
-                                    if (!settings.keepListOnSwitch) {
-                                        detailTargetPlaying = true
-                                        isDetail = true
-                                        controller.targetDetailMode = true
-                                    }
-                                },
-                                onOpenDetail = {
-                                    detailTargetPlaying = false
-                                    isDetail = true
-                                    controller.targetDetailMode = true
-                                    val sel = archiveTracks.getOrNull(selectedIdx)
-                                    if (settings.detailAutoplay && sel != null && sel.cacheKey != currentTrackKey) {
-                                        loadAndPlayTrack(selectedIdx, autoPlay = true)
-                                    }
-                                },
-                                onScrollStep = { delta -> controller.stepTrack(delta) },
-                                archiveMaskPercent = settings.archiveMaskPercent,
+                            ArchiveTabHost(
+                                colors = colors, fonts = fonts, visibleArchiveTabs = visibleArchiveTabs, activeArchiveTab = activeArchiveTab, archiveTracks = archiveTracks,
+                                selectedIdx = selectedIdx, trackListState = trackListState, settings = settings, controller = controller, currentTrackKey = currentTrackKey,
+                                onActiveArchiveKey = { key -> activeArchiveKey = key }, onCloseCustomColumn = { closeCustomColumn() }, onSelectedIdx = { idx -> selectedIdx = idx },
+                                onDetailTargetPlaying = { value -> detailTargetPlaying = value }, onIsDetail = { value -> isDetail = value },
+                                onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) },
                             )
                         }
 
                         MainNavTab.DISCOVER -> {
-                            DiscoverScreen(
-                                colors = colors,
-                                fonts = fonts,
-                                platform = settings.platform,
-                                playlists = discoverPlaylists,
-                                catalogTracks = currentFallbackTracks,
-                                onSelectPlaylist = { pl ->
-                                    scope.launch {
-                                        val plTracks = runCatching {
-                                            when (pl.platform) {
-                                                MusicPlatform.NETEASE -> neteaseClient.fetchPlaylistTracks(pl.id)
-                                                MusicPlatform.QQ -> qqClient.fetchToplistTracks(pl.id.toIntOrNull() ?: 26, 30)
-                                                MusicPlatform.KUGOU -> kugouClient.fetchRankTracks(pl.id, 30)
-                                                MusicPlatform.BODIAN -> bodianClient.fetchChartTracks(pl.id, 30)
-                                                else -> emptyList()
-                                            }
-                                        }.getOrDefault(emptyList())
-                                        if (plTracks.isNotEmpty()) {
-                                            openCustomColumn(plTracks, "custom:" + pl.platform.id + ":pl:" + pl.id, pl.title)
-                                            if (activeArchiveKey == ArchiveSlotKey.SEARCH) {
-                                                activeArchiveKey = ArchiveSlotKey.LANE2
-                                            }
-                                            selectedIdx = 0
-                                            controller.selectTrack(0)
-                                            activeNavTab = MainNavTab.ARCHIVE
-                                            loadAndPlayTrack(0, autoPlay = true, overrideList = plTracks)
-                                        }
-                                    }
-                                },
-                                onPlayTrack = { idx ->
-                                    val list = if (settings.platform == MusicPlatform.LOCAL) localTracks else sirenCatalog
-                                    closeCustomColumn()
-                                    if (activeArchiveKey == ArchiveSlotKey.SEARCH) {
-                                        activeArchiveKey = ArchiveSlotKey.LANE2
-                                    }
-                                    selectedIdx = idx % maxOf(1, list.size.coerceAtMost(30))
-                                    controller.selectTrack(selectedIdx)
-                                    loadAndPlayTrack(idx, autoPlay = true, overrideList = list)
-                                },
+                            DiscoverTabHost(
+                                colors = colors, fonts = fonts, settings = settings, discoverPlaylists = discoverPlaylists, currentFallbackTracks = currentFallbackTracks,
+                                scope = scope, neteaseClient = neteaseClient, qqClient = qqClient, kugouClient = kugouClient, bodianClient = bodianClient,
+                                activeArchiveKey = activeArchiveKey, controller = controller, localTracks = localTracks, sirenCatalog = sirenCatalog,
+                                onActiveArchiveKey = { key -> activeArchiveKey = key }, onSelectedIdx = { idx -> selectedIdx = idx }, onActiveNavTab = { tab -> activeNavTab = tab },
+                                onCloseCustomColumn = { closeCustomColumn() }, onOpenCustomColumn = { tracks, key, title -> openCustomColumn(tracks, key, title) },
+                                onLoadAndPlayTrackIn = { idx, autoPlay, list -> loadAndPlayTrack(idx, autoPlay, overrideList = list) },
                             )
                         }
 
                         MainNavTab.SEARCH -> {
-                            SearchScreen(
-                                colors = colors,
-                                fonts = fonts,
-                                platform = settings.platform,
-                                query = searchQuery,
-                                onQueryChange = { searchQuery = it },
-                                searchType = searchType,
-                                onSelectType = { searchType = it },
-                                result = searchResult,
-                                isSearching = isSearchingOnline,
-                                history = searchHistory,
-                                onApplyHistory = { searchQuery = it },
-                                onClearHistory = {
-                                    historyStore.clearSearch()
-                                    searchHistory = historyStore.searchHistory()
-                                },
-                                fallbackTracks = currentFallbackTracks,
-                                likedKeys = neteaseLikedKeys,
-                                supportsLibraryActions = supportsLibraryActions,
-                                supportsComments = supportsComments,
-                                onRunSearch = { keyword, type -> runSearch(keyword, type, 1) },
-                                onLoadMore = {
-                                    val q = searchQuery.trim()
-                                    if (q.isNotEmpty()) {
-                                        runSearch(q, searchType, (searchResult?.page ?: 1) + 1)
-                                    }
-                                },
-                                onPlayTrack = { track ->
-                                    val songs = searchResult?.takeIf { it.type == SearchType.SONG }?.tracks.orEmpty()
-                                    val list = when {
-                                        songs.any { it.cacheKey == track.cacheKey } -> songs
-                                        currentFallbackTracks.any { it.cacheKey == track.cacheKey } -> currentFallbackTracks
-                                        else -> listOf(track)
-                                    }
-                                    playFromList(track, list)
-                                },
-                                onOpenAlbum = { album -> openAlbum(album) },
-                                onOpenPlaylist = { pl -> openPlaylist(pl) },
-                                onOpenArtist = { artist -> openArtist(artist) },
-                                onToggleLike = { track -> toggleLike(track) },
-                                onAddToPlaylist = { track ->
-                                    playlistPickerTrack = track
-                                    refreshUserPlaylists()
-                                },
-                                onOpenComments = { track -> openComments(track) },
+                            SearchTabHost(
+                                colors = colors, fonts = fonts, settings = settings, searchQuery = searchQuery, searchType = searchType, searchResult = searchResult,
+                                isSearchingOnline = isSearchingOnline, searchHistory = searchHistory, historyStore = historyStore, currentFallbackTracks = currentFallbackTracks,
+                                neteaseLikedKeys = neteaseLikedKeys, supportsLibraryActions = supportsLibraryActions, supportsComments = supportsComments,
+                                onQueryChange = { query -> searchQuery = query }, onSelectType = { type -> searchType = type }, onApplyHistory = { query -> searchQuery = query },
+                                onSearchHistory = { list -> searchHistory = list }, onRunSearchPage = { keyword, type, page -> runSearch(keyword, type, page) },
+                                onPlayFromList = { track, list -> playFromList(track, list) }, onAlbumOpened = { album -> openAlbum(album) },
+                                onPlaylistOpened = { pl -> openPlaylist(pl) }, onArtistOpened = { artist -> openArtist(artist) }, onLikeToggled = { track -> toggleLike(track) },
+                                onPlaylistPickerTrack = { track -> playlistPickerTrack = track }, onRefreshUserPlaylists = { refreshUserPlaylists() },
+                                onCommentsOpened = { track -> openComments(track) },
                             )
                         }
 
                         MainNavTab.SETTINGS -> {
-                            val renderScaleSteps = listOf(50, 60, 75, 85, 90, 100)
-                            val versionName = runCatching {
-                                @Suppress("DEPRECATION")
-                                context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "V1.1.0"
-                            }.getOrDefault("V1.1.0")
-                            SettingsScreen(
-                                colors = colors,
-                                fonts = fonts,
-                                settings = settings,
-                                accountDisplayLabel = activeAccountLabel,
-                                isPlatformLoggedIn = isPlatformLoggedIn,
-                                fps = fps,
-                                renderWidth = renderWidth,
-                                renderHeight = renderHeight,
-                                heroCdCount = heroCdCount,
-                                cacheSummaryText = cacheSummaryText,
-                                audioCacheSummaryText = if (settings.audioCacheLimitMb <= 0) {
-                                    "音频缓存 %.1f MiB · 已关闭".format(audioCacheBytes / 1_048_576.0)
-                                } else {
-                                    "音频缓存 %.1f MiB / 上限 %d MiB".format(
-                                        audioCacheBytes / 1_048_576.0,
-                                        settings.audioCacheLimitMb,
-                                    )
-                                },
-                                updateStatusText = updateStatus,
-                                searchHistoryCount = searchHistory.size,
-                                playHistoryCount = playHistory.size,
-                                playlistCount = neteaseUserPlaylists.size,
-                                eapiOk = eapiOk,
-                                loadedTrackCount = archiveTracks.size,
-                                versionLabel = versionName,
-                                statusBanner = settingsBanner,
-                                callbacks = SettingsCallbacks(
-                                    onOpenPlatformPicker = { showPlatformPicker = true },
-                                    onOpenLogin = {
-                                        showLoginOverlay = true
-                                        startQrFlow(settings.platform)
-                                    },
-                                    onLogout = {
-                                        when (settings.platform) {
-                                            MusicPlatform.NETEASE -> {
-                                                neteaseClient.setCookieString("")
-                                                updateSettings { it.copy(neteaseCookie = "", neteaseAccount = null) }
-                                                neteaseLikedTracks = emptyList()
-                                                neteaseUserPlaylists = emptyList()
-                                            }
-                                            MusicPlatform.QQ -> {
-                                                qqClient.setCredentialCookie("")
-                                                updateSettings { it.copy(qqCookie = "") }
-                                            }
-                                            MusicPlatform.KUGOU -> {
-                                                kugouClient.setCredentialCookie("")
-                                                updateSettings { it.copy(kugouCookie = "") }
-                                            }
-                                            MusicPlatform.BODIAN -> {
-                                                bodianClient.setCredentialString("")
-                                                updateSettings { it.copy(bodianCookie = "") }
-                                            }
-                                            else -> Unit
-                                        }
-                                        neteaseLikedIds = emptySet()
-                                        loadPlatformData(settings.platform)
-                                    },
-                                    onOpenPlaylistManager = {
-                                        refreshUserPlaylists()
-                                        showPlaylistManager = true
-                                        uiSounds.playSurfaceOpen()
-                                    },
-                                    onSelectQuality = { next ->
-                                        updateSettings { it.copy(soundQuality = next) }
-                                    },
-                                    onSelectAudioOutputPolicy = { next ->
-                                        updateSettings { it.copy(audioOutputPolicy = next) }
-                                        settingsBanner = "输出格式已切换为「${next.label}」，重新启动应用后生效"
-                                    },
-                                    onSelectAlternateSource = { enabled ->
-                                        updateSettings { it.copy(alternateSource = enabled) }
-                                    },
-                                    onSelectSinglePlayMode = { next ->
-                                        updateSettings { it.copy(singlePlayMode = next) }
-                                    },
-                                    onSelectDetailAutoplay = { enabled ->
-                                        updateSettings { it.copy(detailAutoplay = enabled) }
-                                    },
-                                    onSelectKeepListOnSwitch = { enabled ->
-                                        updateSettings { it.copy(keepListOnSwitch = enabled) }
-                                    },
-                                    onStepVolume = { delta -> stepVolume(delta / 100f) },
-                                    onSelectLyricsTranslation = { enabled ->
-                                        updateSettings { it.copy(lyricsTranslation = enabled) }
-                                    },
-                                    onSelectLyricsWordHighlight = { enabled ->
-                                        updateSettings { it.copy(lyricsWordHighlight = enabled) }
-                                    },
-                                    onSelectUiSounds = { enabled ->
-                                        updateSettings { it.copy(uiSounds = enabled) }
-                                    },
-                                    onSelectShowLiked = { enabled -> updateSettings { it.copy(showLikedTab = enabled) } },
-                                    onSelectLane2 = { next ->
-                                        updateSettings { it.copy(lane2Mode = next) }
-                                    },
-                                    onSelectLane3 = { next ->
-                                        updateSettings { it.copy(lane3Mode = next) }
-                                    },
-                                    onSelectShowAlbums = { enabled -> updateSettings { it.copy(showAlbumsTab = enabled) } },
-                                    onSelectShowSearch = { enabled -> updateSettings { it.copy(showSearchTab = enabled) } },
-                                    onSelectThemeMode = { nextMode ->
-                                        val nextDark = when (nextMode) {
-                                            ThemeMode.SYSTEM -> systemDark
-                                            ThemeMode.DARK -> true
-                                            ThemeMode.LIGHT -> false
-                                        }
-                                        updateSettings { it.copy(themeMode = nextMode, isDark = nextDark) }
-                                    },
-                                    onStepArchiveMask = { delta ->
-                                        val nextVal = (settings.archiveMaskPercent + delta).coerceIn(0, 100)
-                                        updateSettings { it.copy(archiveMaskPercent = nextVal) }
-                                    },
-                                    onSelectStartupAnimation = { enabled ->
-                                        updateSettings { it.copy(startupAnimation = enabled) }
-                                    },
-                                    onReplayInit = {
-                                        activeNavTab = MainNavTab.ARCHIVE
-                                        // 浮层正在播时 showInitOverlay 不变，LaunchedEffect 不会重跑，这里直接重置时间轴。
-                                        controller.startBoot()
-                                        showInitOverlay = true
-                                    },
-                                    onSelectVsync = { enabled ->
-                                        updateSettings { it.copy(vsyncEnabled = enabled) }
-                                    },
-                                    onStepRenderScale = { dir ->
-                                        val curIdx = renderScaleSteps.indexOfFirst { it == settings.renderScalePercent }
-                                            .let { if (it >= 0) it else 3 }
-                                        val nextScale = renderScaleSteps[(curIdx + dir).coerceIn(0, renderScaleSteps.lastIndex)]
-                                        updateSettings { it.copy(renderScalePercent = nextScale) }
-                                    },
-                                    onSelectAaMode = { next ->
-                                        updateSettings { it.copy(aaMode = next) }
-                                    },
-                                    onStepAaScale = { delta ->
-                                        val nextScale = (settings.aaScalePercent + delta).coerceIn(100, 200)
-                                        updateSettings { it.copy(aaScalePercent = nextScale) }
-                                    },
-                                    onStepFsrSharpness = { delta ->
-                                        val next = (settings.fsrSharpnessPercent + delta).coerceIn(0, 100)
-                                        updateSettings { it.copy(fsrSharpnessPercent = next) }
-                                    },
-                                    onSelectCdDetailScope = { next ->
-                                        updateSettings { it.copy(cdDetailScope = next) }
-                                        settingsBanner = "CD 细节视野已切换：${next.label}"
-                                    },
-                                    onSelectMotionMode = { next ->
-                                        updateSettings { it.copy(motionMode = next) }
-                                    },
-                                    onSelectAnimationSpeed = { next ->
-                                        updateSettings { it.copy(animationSpeed = next) }
-                                        settingsBanner = "其他动画播放速度已切换为 ${next.label}"
-                                    },
-                                    onSelectCdRotationSpeed = { next ->
-                                        updateSettings { it.copy(cdRotationSpeed = next) }
-                                        settingsBanner = "CD 与暂停键圆圈旋转速度已切换为 ${next.label}"
-                                    },
-                                    onSelectDiscRotation = { enabled ->
-                                        updateSettings { it.copy(discRotation = enabled) }
-                                    },
-                                    onClearCache = {
-                                        coverCache.evictAll()
-                                        glViewRef?.renderer?.clearCoverTextures()
-                                        context.cacheDir?.listFiles()
-                                            ?.filter { it.name != "audio" && it.name != "lyrics" }
-                                            ?.forEach { it.deleteRecursively() }
-                                        refreshCacheSummary()
-                                        settingsBanner = "已清理封面纹理与磁盘临时缓存"
-                                    },
-                                    onSelectAudioCacheLimit = { next ->
-                                        updateSettings { it.copy(audioCacheLimitMb = next) }
-                                        settingsBanner = if (next <= 0) "音频缓存已关闭" else "音频缓存上限 $next MiB"
-                                    },
-                                    onClearAudioCache = {
-                                        scope.launch {
-                                            audioPlayer.clearAudioCache()
-                                            audioCacheBytes = audioPlayer.audioCacheBytes()
-                                            settingsBanner = "已清除音频缓存"
-                                        }
-                                    },
-                                    onClearSearchHistory = {
-                                        historyStore.clearSearch()
-                                        searchHistory = historyStore.searchHistory()
-                                        onlineSearchResults = emptyList()
-                                        settingsBanner = "已清空搜索历史"
-                                    },
-                                    onClearPlayHistory = {
-                                        historyStore.clearPlay()
-                                        playHistory = historyStore.playHistory()
-                                        settingsBanner = "已清空播放历史"
-                                    },
-                                    onSelectPerformanceHud = { enabled ->
-                                        updateSettings { it.copy(showPerformanceHud = enabled) }
-                                    },
-                                    onSelectRenderProfiling = { enabled ->
-                                        updateSettings { it.copy(renderProfiling = enabled) }
-                                    },
-                                    onRestoreDefaults = {
-                                        val restored = settings.restoredDefaults()
-                                        updateSettings { restored }
-                                        settingsBanner = "已恢复默认终端与渲染设置（登录状态已保留）"
-                                    },
-                                    onSelectCheckUpdate = { enabled ->
-                                        updateSettings { it.copy(checkUpdateOnStartup = enabled) }
-                                    },
-                                    onCheckUpdateNow = { checkForUpdate(silent = false) },
-                                ),
+                            SettingsTabHost(
+                                colors = colors, fonts = fonts, settings = settings, context = context, activeAccountLabel = activeAccountLabel,
+                                isPlatformLoggedIn = isPlatformLoggedIn, fps = fps, renderWidth = renderWidth, renderHeight = renderHeight, heroCdCount = heroCdCount,
+                                cacheSummaryText = cacheSummaryText, audioCacheBytes = audioCacheBytes, updateStatus = updateStatus, searchHistory = searchHistory,
+                                playHistory = playHistory, neteaseUserPlaylists = neteaseUserPlaylists, neteaseLikedIds = neteaseLikedIds, neteaseLikedTracks = neteaseLikedTracks,
+                                onlineSearchResults = onlineSearchResults, archiveTracks = archiveTracks, settingsBanner = settingsBanner, eapiOk = eapiOk, scope = scope, controller = controller,
+                                audioPlayer = audioPlayer, historyStore = historyStore, coverCache = coverCache, uiSounds = uiSounds, glViewRef = glViewRef,
+                                neteaseClient = neteaseClient, qqClient = qqClient, kugouClient = kugouClient, bodianClient = bodianClient, systemDark = systemDark,
+                                onSettingsBanner = { text -> settingsBanner = text }, onShowPlatformPicker = { showPlatformPicker = true },
+                                onShowLoginOverlay = { showLoginOverlay = true }, onShowPlaylistManager = { showPlaylistManager = true },
+                                onShowInitOverlay = { showInitOverlay = true }, onActiveNavTab = { tab -> activeNavTab = tab }, onSearchHistory = { list -> searchHistory = list },
+                                onPlayHistory = { list -> playHistory = list }, onAudioCacheBytes = { bytes -> audioCacheBytes = bytes },
+                                onOnlineSearchResults = { list -> onlineSearchResults = list }, onNeteaseLikedIds = { ids -> neteaseLikedIds = ids },
+                                onNeteaseLikedTracks = { list -> neteaseLikedTracks = list }, onNeteaseUserPlaylists = { list -> neteaseUserPlaylists = list },
+                                onUpdateSettings = { transform -> updateSettings(transform) }, onLoadPlatformData = { platform -> loadPlatformData(platform) },
+                                onStartQrFlow = { platform -> startQrFlow(platform) }, onStepVolumeAction = { delta -> stepVolume(delta) },
+                                onCheckUpdate = { silent -> checkForUpdate(silent) }, onRefreshCacheSummary = { refreshCacheSummary() },
+                                onRefreshUserPlaylists = { refreshUserPlaylists() },
                             )
                         }
                     }
                 }
 
-                BottomPlayerAndNav(
-                    colors = colors,
-                    fonts = fonts,
-                    currentTitle = currentTrackTitle,
-                    currentSubtitle = currentTrackSubtitle,
-                    currentCover = currentCoverBmp,
-                    isPlaying = isPlaying,
-                    activeNavTab = activeNavTab,
-                    onOpenDetail = {
-                        detailTargetPlaying = true
-                        currentPlayingTrack?.let { playing ->
-                            val idx = archiveTracks.indexOfFirst { it.cacheKey == playing.cacheKey }
-                            if (idx >= 0) {
-                                selectedIdx = idx
-                                controller.selectTrack(idx)
-                            }
-                        }
-                        isDetail = true
-                        controller.targetDetailMode = true
-                    },
-                    onTogglePlay = {
-                        if (audioPlayer.isPlaying) {
-                            audioPlayer.togglePlayPause()
-                        } else if (currentTrackTitle == "等待音轨" || durationMs == 0L) {
-                            loadAndPlayTrack(selectedIdx, autoPlay = true)
-                        } else {
-                            audioPlayer.togglePlayPause()
-                        }
-                    },
-                    onNext = { stepPlayback(1) },
-                    onOpenQueue = { showQueue = true },
-                    onSelectNavTab = { navTab -> activeNavTab = navTab },
+                BottomPlayerHost(
+                    colors = colors, fonts = fonts, currentTrackTitle = currentTrackTitle, currentTrackSubtitle = currentTrackSubtitle, currentCoverBmp = currentCoverBmp,
+                    isPlaying = isPlaying, activeNavTab = activeNavTab, archiveTracks = archiveTracks, currentPlayingTrack = currentPlayingTrack,
+                    selectedIdx = selectedIdx, controller = controller, audioPlayer = audioPlayer, durationMs = durationMs, onSelectedIdx = { idx -> selectedIdx = idx },
+                    onDetailTargetPlaying = { value -> detailTargetPlaying = value }, onIsDetail = { value -> isDetail = value }, onShowQueue = { showQueue = true },
+                    onActiveNavTab = { tab -> activeNavTab = tab }, onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) },
+                    onStepPlayback = { delta -> stepPlayback(delta) },
                 )
             }
         }
 
+        if (showLyricsPage) {
+            LyricsPageHost(
+                colors = colors, fonts = fonts, currentPlayingTrack = currentPlayingTrack, detailTrack = detailTrack, currentCoverBmp = currentCoverBmp,
+                currentTrackTitle = currentTrackTitle,
+                displayLyrics = displayLyrics, lyricDocKey = currentLyricDoc, settings = settings, positionMs = positionMs, durationMs = durationMs, isPlaying = isPlaying,
+                playbackLoading = playbackLoading, neteaseLikedKeys = neteaseLikedKeys, supportsLibraryActions = supportsLibraryActions,
+                currentQualityTag = currentQualityTag, playbackMode = playbackMode, lyricMessage = lyricMessage, lyricOffsetMs = lyricOffsetMs,
+                audioPlayer = audioPlayer, detailIdx = detailIdx, uiSounds = uiSounds, onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) },
+                onStepPlayback = { delta -> stepPlayback(delta) }, onPositionMs = { value -> positionMs = value }, onToggleLikeTrack = { track -> toggleLike(track) },
+                onPlaybackMode = { value -> playbackMode = value }, onShowQueue = { showQueue = true }, onAdjustLyricOffset = { delta -> adjustLyricOffset(delta) },
+                onRefetchLyrics = { refetchLyrics() }, onShowLyricsPage = { value -> showLyricsPage = value },
+            )
+        }
+
         if (showQueue) {
-            QueueOverlay(
-                colors = colors,
-                fonts = fonts,
-                tracks = archiveTracks,
-                selectedIdx = selectedIdx,
-                playbackMode = playbackMode,
-                onCycleMode = { playbackMode = playbackMode.next() },
-                onJumpToTrack = { idx ->
-                    selectedIdx = idx
-                    controller.selectTrack(idx)
-                    loadAndPlayTrack(idx, autoPlay = true)
-                    showQueue = false
-                },
-                onRemoveTrack = { idx -> removeFromQueue(idx) },
-                onClose = { showQueue = false },
+            QueueOverlayHost(
+                colors = colors, fonts = fonts, archiveTracks = archiveTracks, selectedIdx = selectedIdx, playbackMode = playbackMode, controller = controller,
+                onPlaybackMode = { value -> playbackMode = value }, onSelectedIdx = { idx -> selectedIdx = idx },
+                onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) }, onShowQueue = { value -> showQueue = value },
+                onRemoveFromQueue = { idx -> removeFromQueue(idx) },
             )
         }
 
         if (showComments) {
-            CommentsOverlay(
-                colors = colors,
-                fonts = fonts,
-                trackTitle = commentsTrack?.title.orEmpty(),
-                comments = comments,
-                isLoading = commentsLoading,
-                hotSort = commentsHot,
-                hasMore = commentsHasMore,
-                onToggleSort = {
-                    commentsHot = !commentsHot
-                    comments = emptyList()
-                    loadComments(page = 1)
-                },
-                onLoadMore = { loadComments(commentsPage + 1) },
-                onClose = {
-                    showComments = false
-                    uiSounds.playSurfaceClose()
-                },
+            CommentsOverlayHost(
+                colors = colors, fonts = fonts, commentsTrack = commentsTrack, comments = comments, commentsLoading = commentsLoading, commentsHot = commentsHot,
+                commentsHasMore = commentsHasMore, commentsPage = commentsPage, uiSounds = uiSounds, onCommentsHot = { value -> commentsHot = value },
+                onComments = { list -> comments = list }, onLoadComments = { page -> loadComments(page) }, onShowComments = { value -> showComments = value },
             )
         }
 
         playlistPickerTrack?.let { pickTrack ->
-            PlaylistPickerOverlay(
-                colors = colors,
-                fonts = fonts,
-                trackTitle = pickTrack.title,
-                playlists = neteaseUserPlaylists,
-                isBusy = playlistBusy,
-                onSelect = { pl ->
-                    addTrackToPlaylist(pl, pickTrack)
-                    playlistPickerTrack = null
-                },
-                onCreate = { name -> createPlaylist(name) },
-                onClose = {
-                    playlistPickerTrack = null
-                    uiSounds.playSurfaceClose()
-                },
+            PlaylistPickerHost(
+                colors = colors, fonts = fonts, pickTrack = pickTrack, neteaseUserPlaylists = neteaseUserPlaylists, playlistBusy = playlistBusy, uiSounds = uiSounds,
+                onAddTrackToPlaylist = { pl, track -> addTrackToPlaylist(pl, track) }, onPlaylistPickerTrack = { track -> playlistPickerTrack = track },
+                onCreatePlaylist = { name -> createPlaylist(name) },
             )
         }
 
         if (showPlaylistManager) {
-            PlaylistManagerOverlay(
-                colors = colors,
-                fonts = fonts,
-                playlists = neteaseUserPlaylists,
-                isBusy = playlistBusy,
-                onOpen = { pl ->
-                    showPlaylistManager = false
-                    openPlaylist(pl)
-                },
-                onCreate = { name -> createPlaylist(name) },
-                onRename = { pl, name -> renamePlaylist(pl, name) },
-                onDelete = { pl -> deletePlaylist(pl) },
-                onClose = {
-                    showPlaylistManager = false
-                    uiSounds.playSurfaceClose()
-                },
+            PlaylistManagerHost(
+                colors = colors, fonts = fonts, neteaseUserPlaylists = neteaseUserPlaylists, playlistBusy = playlistBusy, uiSounds = uiSounds,
+                onShowPlaylistManager = { value -> showPlaylistManager = value }, onOpenPlaylist = { pl -> openPlaylist(pl) },
+                onCreatePlaylist = { name -> createPlaylist(name) }, onRenamePlaylist = { pl, name -> renamePlaylist(pl, name) },
+                onDeletePlaylist = { pl -> deletePlaylist(pl) },
             )
         }
 
         artistOverlay?.let { artist ->
-            ArtistOverlay(
-                colors = colors,
-                fonts = fonts,
-                artist = artist,
-                songs = artistSongs,
-                albums = artistAlbums,
-                isLoading = artistLoading,
-                hasMoreSongs = artistHasMoreSongs,
-                hasMoreAlbums = artistHasMoreAlbums,
-                onPlayAll = {
-                    artistSongs.firstOrNull()?.let { track -> playFromList(track, artistSongs) }
-                },
-                onPlayTrack = { idx ->
-                    artistSongs.getOrNull(idx)?.let { track -> playFromList(track, artistSongs) }
-                },
-                onOpenAlbum = { album ->
-                    artistOverlay = null
-                    openAlbum(album)
-                },
-                onLoadMoreSongs = { loadMoreArtistSongs() },
-                onLoadMoreAlbums = { loadMoreArtistAlbums() },
-                onClose = {
-                    artistOverlay = null
-                    uiSounds.playSurfaceClose()
-                },
+            ArtistOverlayHost(
+                colors = colors, fonts = fonts, artist = artist, artistSongs = artistSongs, artistAlbums = artistAlbums, artistLoading = artistLoading,
+                artistHasMoreSongs = artistHasMoreSongs, artistHasMoreAlbums = artistHasMoreAlbums, uiSounds = uiSounds,
+                onPlayFromList = { track, list -> playFromList(track, list) }, onArtistOverlay = { value -> artistOverlay = value },
+                onAlbumOpened = { album -> openAlbum(album) }, onLoadMoreArtistSongs = { loadMoreArtistSongs() }, onLoadMoreArtistAlbums = { loadMoreArtistAlbums() },
             )
         }
 
         albumOverlay?.let { album ->
-            AlbumOverlay(
-                colors = colors,
-                fonts = fonts,
-                album = album,
-                tracks = albumTracks,
-                isLoading = albumLoading,
-                onPlayAll = {
-                    albumTracks.firstOrNull()?.let { track -> playFromList(track, albumTracks) }
-                },
-                onPlayTrack = { idx ->
-                    albumTracks.getOrNull(idx)?.let { track -> playFromList(track, albumTracks) }
-                },
-                onClose = {
-                    albumOverlay = null
-                    uiSounds.playSurfaceClose()
-                },
+            AlbumOverlayHost(
+                colors = colors, fonts = fonts, album = album, albumTracks = albumTracks, albumLoading = albumLoading, uiSounds = uiSounds,
+                onPlayFromList = { track, list -> playFromList(track, list) }, onAlbumOverlay = { value -> albumOverlay = value },
             )
         }
 
         if (showPlatformPicker) {
-            PlatformPickerOverlay(
-                colors = colors,
-                fonts = fonts,
-                currentPlatform = settings.platform,
-                onSelectPlatform = { targetPlatform ->
-                    showPlatformPicker = false
-                    if (targetPlatform != settings.platform) {
-                        closeCustomColumn()
-                        onlineSearchResults = emptyList()
-                        if (activeArchiveKey == ArchiveSlotKey.SEARCH) {
-                            activeArchiveKey = ArchiveSlotKey.LANE2
-                        }
-                        updateSettings { it.copy(platform = targetPlatform) }
-                        selectedIdx = 0
-                        controller.selectTrack(0)
-                        loadPlatformData(targetPlatform)
-                    }
-                },
-                onClose = { showPlatformPicker = false },
+            PlatformPickerHost(
+                colors = colors, fonts = fonts, settings = settings, activeArchiveKey = activeArchiveKey, controller = controller,
+                onShowPlatformPicker = { value -> showPlatformPicker = value }, onCloseCustomColumn = { closeCustomColumn() },
+                onOnlineSearchResults = { list -> onlineSearchResults = list }, onActiveArchiveKey = { key -> activeArchiveKey = key },
+                onUpdateSettings = { transform -> updateSettings(transform) }, onSelectedIdx = { idx -> selectedIdx = idx },
+                onLoadPlatformData = { platform -> loadPlatformData(platform) },
             )
         }
 
         if (showLoginOverlay) {
-            PlatformLoginOverlay(
-                colors = colors,
-                fonts = fonts,
-                platform = settings.platform,
-                qrBitmap = qrBitmap,
-                statusText = qrStatusText,
-                onRefreshQr = { startQrFlow(settings.platform) },
-                onImportCookie = { rawCookie ->
-                    scope.launch {
-                        val plat = settings.platform
-                        when (plat) {
-                            MusicPlatform.NETEASE -> {
-                                neteaseClient.setCookieString(rawCookie)
-                                val acc = runCatching { neteaseClient.fetchAccount() }.getOrNull()
-                                if (acc != null) {
-                                    updateSettings { it.copy(neteaseCookie = rawCookie, neteaseAccount = acc) }
-                                    showLoginOverlay = false
-                                    loadPlatformData(plat)
-                                } else {
-                                    qrStatusText = "Cookie 校验失败，请检查 MUSIC_U"
-                                }
-                            }
-                            MusicPlatform.QQ -> {
-                                qqClient.setCredentialCookie(rawCookie)
-                                if (qqClient.hasCredential()) {
-                                    updateSettings { it.copy(qqCookie = rawCookie) }
-                                    showLoginOverlay = false
-                                    loadPlatformData(plat)
-                                } else {
-                                    qrStatusText = "请包含 uin 与 qm_keyst"
-                                }
-                            }
-                            MusicPlatform.KUGOU -> {
-                                kugouClient.setCredentialCookie(rawCookie)
-                                if (kugouClient.hasCredential()) {
-                                    updateSettings { it.copy(kugouCookie = rawCookie) }
-                                    showLoginOverlay = false
-                                    loadPlatformData(plat)
-                                } else {
-                                    qrStatusText = "请包含 userid 与 token"
-                                }
-                            }
-                            MusicPlatform.BODIAN -> {
-                                bodianClient.setCredentialString(rawCookie)
-                                if (bodianClient.hasCredential()) {
-                                    updateSettings { it.copy(bodianCookie = rawCookie) }
-                                    showLoginOverlay = false
-                                    loadPlatformData(plat)
-                                } else {
-                                    qrStatusText = "请包含 bodian_uid 与 bodian_token"
-                                }
-                            }
-                            else -> Unit
-                        }
-                    }
-                },
-                onClose = { showLoginOverlay = false },
+            LoginOverlayHost(
+                colors = colors, fonts = fonts, settings = settings, qrBitmap = qrBitmap, qrStatusText = qrStatusText, scope = scope, neteaseClient = neteaseClient,
+                qqClient = qqClient, kugouClient = kugouClient, bodianClient = bodianClient, onUpdateSettings = { transform -> updateSettings(transform) },
+                onShowLoginOverlay = { value -> showLoginOverlay = value }, onLoadPlatformData = { platform -> loadPlatformData(platform) },
+                onQrStatusText = { text -> qrStatusText = text }, onStartQrFlow = { platform -> startQrFlow(platform) },
             )
         }
 
@@ -2161,53 +1826,1159 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
             if (activeNavTab == MainNavTab.SETTINGS) "" else settingsBanner
         }
         if (bannerText.isNotBlank()) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 8.dp)
-                    .background(colors.surface)
-                    .border(0.8.dp, if (playbackError.isNotBlank()) colors.amber else colors.line)
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-            ) {
-                Text(
-                    text = bannerText,
-                    color = colors.ink,
-                    fontFamily = fonts.regular,
-                    fontSize = 11.sp,
-                )
-            }
+            BannerHost(
+                colors = colors, fonts = fonts, bannerText = bannerText, playbackError = playbackError, modifier = Modifier.align(Alignment.TopCenter),
+            )
         }
 
         if (settings.showPerformanceHud) {
-            PerformanceHudCard(
-                colors = colors,
-                fonts = fonts,
-                fps = fps,
-                renderWidth = renderWidth,
-                renderHeight = renderHeight,
-                heroCount = heroCdCount,
-                rackCount = rackCdCount,
-                aaLabel = if (settings.aaMode == AaMode.SSAA) "SSAA ${settings.aaScalePercent}%" else settings.aaMode.label,
-                scopeLabel = settings.cdDetailScope.label,
-                modifier = Modifier.align(Alignment.TopEnd),
+            PerformanceHudHost(
+                colors = colors, fonts = fonts, fps = fps, renderWidth = renderWidth, renderHeight = renderHeight, heroCdCount = heroCdCount,
+                rackCdCount = rackCdCount, settings = settings, modifier = Modifier.align(Alignment.TopEnd),
             )
         }
 
         if (showInitOverlay) {
-            BootOverlay(
-                bootElapsed = { controller.bootElapsed },
-                bootActive = { controller.bootActive },
-                colors = colors,
-                fonts = fonts,
-                onSkip = {
-                    controller.skipBoot()
-                    showInitOverlay = false
-                },
-                onFinished = { showInitOverlay = false },
+            InitOverlayHost(
+                controller = controller, colors = colors, fonts = fonts, onShowInitOverlay = { value -> showInitOverlay = value },
             )
         }
     }
+}
+
+/** 详情页 UI 宿主：承载 DetailSheet 的 UI 树，父级状态经参数与回调读写。 */
+@Composable
+private fun DetailHudHost(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    detailTrack: MusicTrack?,
+    detailIdx: Int,
+    archiveTracks: List<MusicTrack>,
+    currentAlbumName: String,
+    currentTrackTitle: String,
+    detailIsPlayingTrack: Boolean,
+    currentQualityTag: String,
+    isPlaying: Boolean,
+    playbackLoading: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+    playbackMode: PlaybackMode,
+    neteaseLikedKeys: Set<String>,
+    supportsLibraryActions: Boolean,
+    supportsComments: Boolean,
+    detailBody: String,
+    settings: RhineAppSettings,
+    controller: OpticalSceneController,
+    audioPlayer: RhineAudioPlayer,
+    uiSounds: UiSoundFeedback,
+    onLoadAndPlayTrack: (Int, Boolean) -> Unit,
+    onLoadAndPlayTrackIn: (Int, Boolean, List<MusicTrack>) -> Unit,
+    onStepPlayback: (Int) -> Unit,
+    onToggleLikeTrack: (MusicTrack) -> Unit,
+    onRefreshUserPlaylists: () -> Unit,
+    onEnqueueTrack: (MusicTrack, Boolean) -> Unit,
+    onOpenArtistForTrack: (MusicTrack) -> Unit,
+    onOpenCommentsTrack: (MusicTrack) -> Unit,
+    onIsDetail: (Boolean) -> Unit,
+    onPlaybackMode: (PlaybackMode) -> Unit,
+    onPositionMs: (Long) -> Unit,
+    onShowQueue: () -> Unit,
+    onShowLyricsPage: () -> Unit,
+    onPlaylistPickerTrack: (MusicTrack?) -> Unit,
+) {
+    DetailSheet(
+        colors = colors,
+        fonts = fonts,
+        track = detailTrack,
+        selectedIdx = detailIdx,
+        totalCount = archiveTracks.size,
+        albumName = if (detailIsPlayingTrack) currentAlbumName else detailTrack?.album.orEmpty(),
+        qualityTag = if (detailIsPlayingTrack) currentQualityTag else "",
+        isCurrent = detailIsPlayingTrack,
+        isPlaying = detailIsPlayingTrack && isPlaying,
+        isLoading = detailIsPlayingTrack && playbackLoading,
+        positionMs = if (detailIsPlayingTrack) positionMs else 0L,
+        durationMs = if (detailIsPlayingTrack) durationMs else (detailTrack?.durationMs ?: 0L),
+        idleDurationText = stampDuration(detailTrack?.durationMs ?: 0L),
+        playbackMode = playbackMode,
+        queueCount = archiveTracks.size,
+        isLiked = detailTrack != null &&
+            neteaseLikedKeys.contains("${detailTrack.platform.id}:${detailTrack.id}"),
+        canLike = supportsLibraryActions,
+        supportsComments = supportsComments,
+        hasArtist = detailTrack?.artistId?.isNotBlank() == true,
+        detailBody = detailBody,
+        cdRotationSpeed = settings.cdRotationSpeed.scale,
+        onClose = {
+            onIsDetail(false)
+            controller.targetDetailMode = false
+        },
+        onTogglePlay = {
+            if (detailTrack != null && !detailIsPlayingTrack) {
+                onLoadAndPlayTrackIn(detailIdx, true, archiveTracks)
+            } else if (audioPlayer.isPlaying) {
+                audioPlayer.togglePlayPause()
+            } else if (currentTrackTitle == "等待音轨" || durationMs == 0L) {
+                onLoadAndPlayTrack(detailIdx, true)
+            } else {
+                audioPlayer.togglePlayPause()
+            }
+        },
+        onPrev = { onStepPlayback(-1) },
+        onNext = { onStepPlayback(1) },
+        onSeekTo = { ms ->
+            audioPlayer.seekTo(ms)
+            onPositionMs(ms)
+        },
+        onCycleMode = { onPlaybackMode(playbackMode.next()) },
+        onOpenQueue = {
+            onShowQueue()
+            uiSounds.playSurfaceOpen()
+        },
+        onOpenLyrics = { onShowLyricsPage() },
+        onToggleLike = { detailTrack?.let { track -> onToggleLikeTrack(track) } },
+        onAddToPlaylist = {
+            detailTrack?.let { track ->
+                onPlaylistPickerTrack(track)
+                onRefreshUserPlaylists()
+                uiSounds.playSurfaceOpen()
+            }
+        },
+        onEnqueue = { detailTrack?.let { track -> onEnqueueTrack(track, false) } },
+        onPlayNext = { detailTrack?.let { track -> onEnqueueTrack(track, true) } },
+        onOpenArtist = { detailTrack?.let { track -> onOpenArtistForTrack(track) } },
+        onOpenComments = { detailTrack?.let { track -> onOpenCommentsTrack(track) } },
+        onSongPanelTop = { ratio -> controller.panelTopRatio = ratio },
+    )
+}
+
+/** 资料库页签 UI 宿主。 */
+@Composable
+private fun ArchiveTabHost(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    visibleArchiveTabs: List<ArchiveTabSlot>,
+    activeArchiveTab: ArchiveTabSlot,
+    archiveTracks: List<MusicTrack>,
+    selectedIdx: Int,
+    trackListState: LazyListState,
+    settings: RhineAppSettings,
+    controller: OpticalSceneController,
+    currentTrackKey: String,
+    onActiveArchiveKey: (ArchiveSlotKey) -> Unit,
+    onCloseCustomColumn: () -> Unit,
+    onSelectedIdx: (Int) -> Unit,
+    onDetailTargetPlaying: (Boolean) -> Unit,
+    onIsDetail: (Boolean) -> Unit,
+    onLoadAndPlayTrack: (Int, Boolean) -> Unit,
+) {
+    ArchiveScreen(
+        colors = colors,
+        fonts = fonts,
+        visibleTabs = visibleArchiveTabs,
+        activeTab = activeArchiveTab,
+        onSelectTab = { tab ->
+            onActiveArchiveKey(tab.key)
+            onCloseCustomColumn()
+            onSelectedIdx(0)
+            controller.selectTrack(0)
+        },
+        tracks = archiveTracks,
+        selectedIdx = selectedIdx,
+        listState = trackListState,
+        onPlayAll = {
+            onSelectedIdx(0)
+            controller.selectTrack(0)
+            onLoadAndPlayTrack(0, true)
+        },
+        onSelectTrack = { idx ->
+            onSelectedIdx(idx)
+            controller.selectTrack(idx)
+            onLoadAndPlayTrack(idx, true)
+            if (!settings.keepListOnSwitch) {
+                onDetailTargetPlaying(true)
+                onIsDetail(true)
+                controller.targetDetailMode = true
+            }
+        },
+        onOpenDetail = {
+            onDetailTargetPlaying(false)
+            onIsDetail(true)
+            controller.targetDetailMode = true
+            val sel = archiveTracks.getOrNull(selectedIdx)
+            if (settings.detailAutoplay && sel != null && sel.cacheKey != currentTrackKey) {
+                onLoadAndPlayTrack(selectedIdx, true)
+            }
+        },
+        onScrollStep = { delta -> controller.stepTrack(delta) },
+        archiveMaskPercent = settings.archiveMaskPercent,
+    )
+}
+
+/** 发现页签 UI 宿主。 */
+@Composable
+private fun DiscoverTabHost(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    settings: RhineAppSettings,
+    discoverPlaylists: List<MusicPlaylistSummary>,
+    currentFallbackTracks: List<MusicTrack>,
+    scope: CoroutineScope,
+    neteaseClient: NeteaseApiClient,
+    qqClient: QqMusicApiClient,
+    kugouClient: KugouApiClient,
+    bodianClient: BodianApiClient,
+    activeArchiveKey: ArchiveSlotKey,
+    controller: OpticalSceneController,
+    localTracks: List<MusicTrack>,
+    sirenCatalog: List<MusicTrack>,
+    onActiveArchiveKey: (ArchiveSlotKey) -> Unit,
+    onSelectedIdx: (Int) -> Unit,
+    onActiveNavTab: (MainNavTab) -> Unit,
+    onCloseCustomColumn: () -> Unit,
+    onOpenCustomColumn: (List<MusicTrack>, String, String) -> Unit,
+    onLoadAndPlayTrackIn: (Int, Boolean, List<MusicTrack>) -> Unit,
+) {
+    DiscoverScreen(
+        colors = colors,
+        fonts = fonts,
+        platform = settings.platform,
+        playlists = discoverPlaylists,
+        catalogTracks = currentFallbackTracks,
+        onSelectPlaylist = { pl ->
+            scope.launch {
+                val plTracks = runCatching {
+                    when (pl.platform) {
+                        MusicPlatform.NETEASE -> neteaseClient.fetchPlaylistTracks(pl.id)
+                        MusicPlatform.QQ -> qqClient.fetchToplistTracks(pl.id.toIntOrNull() ?: 26, 30)
+                        MusicPlatform.KUGOU -> kugouClient.fetchRankTracks(pl.id, 30)
+                        MusicPlatform.BODIAN -> bodianClient.fetchChartTracks(pl.id, 30)
+                        else -> emptyList()
+                    }
+                }.getOrDefault(emptyList())
+                if (plTracks.isNotEmpty()) {
+                    onOpenCustomColumn(plTracks, "custom:" + pl.platform.id + ":pl:" + pl.id, pl.title)
+                    if (activeArchiveKey == ArchiveSlotKey.SEARCH) {
+                        onActiveArchiveKey(ArchiveSlotKey.LANE2)
+                    }
+                    onSelectedIdx(0)
+                    controller.selectTrack(0)
+                    onActiveNavTab(MainNavTab.ARCHIVE)
+                    onLoadAndPlayTrackIn(0, true, plTracks)
+                }
+            }
+        },
+        onPlayTrack = { idx ->
+            val list = if (settings.platform == MusicPlatform.LOCAL) localTracks else sirenCatalog
+            onCloseCustomColumn()
+            if (activeArchiveKey == ArchiveSlotKey.SEARCH) {
+                onActiveArchiveKey(ArchiveSlotKey.LANE2)
+            }
+            val target = idx % maxOf(1, list.size.coerceAtMost(30))
+            onSelectedIdx(target)
+            controller.selectTrack(target)
+            onLoadAndPlayTrackIn(idx, true, list)
+        },
+    )
+}
+
+/** 搜索页签 UI 宿主。 */
+@Composable
+private fun SearchTabHost(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    settings: RhineAppSettings,
+    searchQuery: String,
+    searchType: SearchType,
+    searchResult: SearchResult?,
+    isSearchingOnline: Boolean,
+    searchHistory: List<String>,
+    historyStore: RhineHistoryStore,
+    currentFallbackTracks: List<MusicTrack>,
+    neteaseLikedKeys: Set<String>,
+    supportsLibraryActions: Boolean,
+    supportsComments: Boolean,
+    onQueryChange: (String) -> Unit,
+    onSelectType: (SearchType) -> Unit,
+    onApplyHistory: (String) -> Unit,
+    onSearchHistory: (List<String>) -> Unit,
+    onRunSearchPage: (String, SearchType, Int) -> Unit,
+    onPlayFromList: (MusicTrack, List<MusicTrack>) -> Unit,
+    onAlbumOpened: (MusicAlbum) -> Unit,
+    onPlaylistOpened: (MusicPlaylistSummary) -> Unit,
+    onArtistOpened: (MusicArtist) -> Unit,
+    onLikeToggled: (MusicTrack) -> Unit,
+    onPlaylistPickerTrack: (MusicTrack?) -> Unit,
+    onRefreshUserPlaylists: () -> Unit,
+    onCommentsOpened: (MusicTrack) -> Unit,
+) {
+    SearchScreen(
+        colors = colors,
+        fonts = fonts,
+        platform = settings.platform,
+        query = searchQuery,
+        onQueryChange = { query -> onQueryChange(query) },
+        searchType = searchType,
+        onSelectType = { type -> onSelectType(type) },
+        result = searchResult,
+        isSearching = isSearchingOnline,
+        history = searchHistory,
+        onApplyHistory = { query -> onApplyHistory(query) },
+        onClearHistory = {
+            historyStore.clearSearch()
+            onSearchHistory(historyStore.searchHistory())
+        },
+        fallbackTracks = currentFallbackTracks,
+        likedKeys = neteaseLikedKeys,
+        supportsLibraryActions = supportsLibraryActions,
+        supportsComments = supportsComments,
+        onRunSearch = { keyword, type -> onRunSearchPage(keyword, type, 1) },
+        onLoadMore = {
+            val q = searchQuery.trim()
+            if (q.isNotEmpty()) {
+                onRunSearchPage(q, searchType, (searchResult?.page ?: 1) + 1)
+            }
+        },
+        onPlayTrack = { track ->
+            val songs = searchResult?.takeIf { it.type == SearchType.SONG }?.tracks.orEmpty()
+            val list = when {
+                songs.any { it.cacheKey == track.cacheKey } -> songs
+                currentFallbackTracks.any { it.cacheKey == track.cacheKey } -> currentFallbackTracks
+                else -> listOf(track)
+            }
+            onPlayFromList(track, list)
+        },
+        onOpenAlbum = { album -> onAlbumOpened(album) },
+        onOpenPlaylist = { pl -> onPlaylistOpened(pl) },
+        onOpenArtist = { artist -> onArtistOpened(artist) },
+        onToggleLike = { track -> onLikeToggled(track) },
+        onAddToPlaylist = { track ->
+            onPlaylistPickerTrack(track)
+            onRefreshUserPlaylists()
+        },
+        onOpenComments = { track -> onCommentsOpened(track) },
+    )
+}
+
+/** 设置页签 UI 宿主。 */
+@Composable
+private fun SettingsTabHost(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    settings: RhineAppSettings,
+    context: Context,
+    activeAccountLabel: String,
+    isPlatformLoggedIn: Boolean,
+    fps: Int,
+    renderWidth: Int,
+    renderHeight: Int,
+    heroCdCount: Int,
+    cacheSummaryText: String,
+    audioCacheBytes: Long,
+    updateStatus: String,
+    searchHistory: List<String>,
+    playHistory: List<SessionTrack>,
+    neteaseUserPlaylists: List<MusicPlaylistSummary>,
+    neteaseLikedIds: Set<String>,
+    neteaseLikedTracks: List<MusicTrack>,
+    onlineSearchResults: List<MusicTrack>,
+    archiveTracks: List<MusicTrack>,
+    settingsBanner: String,
+    eapiOk: Boolean,
+    scope: CoroutineScope,
+    controller: OpticalSceneController,
+    audioPlayer: RhineAudioPlayer,
+    historyStore: RhineHistoryStore,
+    coverCache: LruCache<String, Bitmap>,
+    uiSounds: UiSoundFeedback,
+    glViewRef: OpticalArchiveGlView?,
+    neteaseClient: NeteaseApiClient,
+    qqClient: QqMusicApiClient,
+    kugouClient: KugouApiClient,
+    bodianClient: BodianApiClient,
+    systemDark: Boolean,
+    onSettingsBanner: (String) -> Unit,
+    onShowPlatformPicker: () -> Unit,
+    onShowLoginOverlay: () -> Unit,
+    onShowPlaylistManager: () -> Unit,
+    onShowInitOverlay: () -> Unit,
+    onActiveNavTab: (MainNavTab) -> Unit,
+    onSearchHistory: (List<String>) -> Unit,
+    onPlayHistory: (List<SessionTrack>) -> Unit,
+    onAudioCacheBytes: (Long) -> Unit,
+    onOnlineSearchResults: (List<MusicTrack>) -> Unit,
+    onNeteaseLikedIds: (Set<String>) -> Unit,
+    onNeteaseLikedTracks: (List<MusicTrack>) -> Unit,
+    onNeteaseUserPlaylists: (List<MusicPlaylistSummary>) -> Unit,
+    onUpdateSettings: ((RhineAppSettings) -> RhineAppSettings) -> Unit,
+    onLoadPlatformData: (MusicPlatform) -> Unit,
+    onStartQrFlow: (MusicPlatform) -> Unit,
+    onStepVolumeAction: (Float) -> Unit,
+    onCheckUpdate: (Boolean) -> Unit,
+    onRefreshCacheSummary: () -> Unit,
+    onRefreshUserPlaylists: () -> Unit,
+) {
+    val renderScaleSteps = listOf(50, 60, 75, 85, 90, 100)
+    val versionName = runCatching {
+        @Suppress("DEPRECATION")
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "V1.1.1"
+    }.getOrDefault("V1.1.1")
+    SettingsScreen(
+        colors = colors,
+        fonts = fonts,
+        settings = settings,
+        accountDisplayLabel = activeAccountLabel,
+        isPlatformLoggedIn = isPlatformLoggedIn,
+        fps = fps,
+        renderWidth = renderWidth,
+        renderHeight = renderHeight,
+        heroCdCount = heroCdCount,
+        cacheSummaryText = cacheSummaryText,
+        audioCacheSummaryText = if (settings.audioCacheLimitMb <= 0) {
+            "音频缓存 %.1f MiB · 已关闭".format(audioCacheBytes / 1_048_576.0)
+        } else {
+            "音频缓存 %.1f MiB / 上限 %d MiB".format(
+                audioCacheBytes / 1_048_576.0,
+                settings.audioCacheLimitMb,
+            )
+        },
+        updateStatusText = updateStatus,
+        searchHistoryCount = searchHistory.size,
+        playHistoryCount = playHistory.size,
+        playlistCount = neteaseUserPlaylists.size,
+        eapiOk = eapiOk,
+        loadedTrackCount = archiveTracks.size,
+        versionLabel = versionName,
+        statusBanner = settingsBanner,
+        callbacks = SettingsCallbacks(
+            onOpenPlatformPicker = { onShowPlatformPicker() },
+            onOpenLogin = {
+                onShowLoginOverlay()
+                onStartQrFlow(settings.platform)
+            },
+            onLogout = {
+                when (settings.platform) {
+                    MusicPlatform.NETEASE -> {
+                        neteaseClient.setCookieString("")
+                        onUpdateSettings { it.copy(neteaseCookie = "", neteaseAccount = null) }
+                        onNeteaseLikedTracks(emptyList())
+                        onNeteaseUserPlaylists(emptyList())
+                    }
+                    MusicPlatform.QQ -> {
+                        qqClient.setCredentialCookie("")
+                        onUpdateSettings { it.copy(qqCookie = "") }
+                    }
+                    MusicPlatform.KUGOU -> {
+                        kugouClient.setCredentialCookie("")
+                        onUpdateSettings { it.copy(kugouCookie = "") }
+                    }
+                    MusicPlatform.BODIAN -> {
+                        bodianClient.setCredentialString("")
+                        onUpdateSettings { it.copy(bodianCookie = "") }
+                    }
+                    else -> Unit
+                }
+                onNeteaseLikedIds(emptySet())
+                onLoadPlatformData(settings.platform)
+            },
+            onOpenPlaylistManager = {
+                onRefreshUserPlaylists()
+                onShowPlaylistManager()
+                uiSounds.playSurfaceOpen()
+            },
+            onSelectQuality = { next ->
+                onUpdateSettings { it.copy(soundQuality = next) }
+            },
+            onSelectAudioOutputPolicy = { next ->
+                onUpdateSettings { it.copy(audioOutputPolicy = next) }
+                onSettingsBanner("输出格式已切换为「${next.label}」，重新启动应用后生效")
+            },
+            onSelectAlternateSource = { enabled ->
+                onUpdateSettings { it.copy(alternateSource = enabled) }
+            },
+            onSelectSinglePlayMode = { next ->
+                onUpdateSettings { it.copy(singlePlayMode = next) }
+            },
+            onSelectDetailAutoplay = { enabled ->
+                onUpdateSettings { it.copy(detailAutoplay = enabled) }
+            },
+            onSelectKeepListOnSwitch = { enabled ->
+                onUpdateSettings { it.copy(keepListOnSwitch = enabled) }
+            },
+            onStepVolume = { delta -> onStepVolumeAction(delta / 100f) },
+            onSelectLyricsTranslation = { enabled ->
+                onUpdateSettings { it.copy(lyricsTranslation = enabled) }
+            },
+            onSelectLyricsWordHighlight = { enabled ->
+                onUpdateSettings { it.copy(lyricsWordHighlight = enabled) }
+            },
+            onSelectUiSounds = { enabled ->
+                onUpdateSettings { it.copy(uiSounds = enabled) }
+            },
+            onSelectShowLiked = { enabled -> onUpdateSettings { it.copy(showLikedTab = enabled) } },
+            onSelectLane2 = { next ->
+                onUpdateSettings { it.copy(lane2Mode = next) }
+            },
+            onSelectLane3 = { next ->
+                onUpdateSettings { it.copy(lane3Mode = next) }
+            },
+            onSelectShowAlbums = { enabled -> onUpdateSettings { it.copy(showAlbumsTab = enabled) } },
+            onSelectShowSearch = { enabled -> onUpdateSettings { it.copy(showSearchTab = enabled) } },
+            onSelectThemeMode = { nextMode ->
+                val nextDark = when (nextMode) {
+                    ThemeMode.SYSTEM -> systemDark
+                    ThemeMode.DARK -> true
+                    ThemeMode.LIGHT -> false
+                }
+                onUpdateSettings { it.copy(themeMode = nextMode, isDark = nextDark) }
+            },
+            onStepArchiveMask = { delta ->
+                val nextVal = (settings.archiveMaskPercent + delta).coerceIn(0, 100)
+                onUpdateSettings { it.copy(archiveMaskPercent = nextVal) }
+            },
+            onSelectStartupAnimation = { enabled ->
+                onUpdateSettings { it.copy(startupAnimation = enabled) }
+            },
+            onReplayInit = {
+                onActiveNavTab(MainNavTab.ARCHIVE)
+                // 浮层正在播时 showInitOverlay 不变，LaunchedEffect 不会重跑，这里直接重置时间轴。
+                controller.startBoot()
+                onShowInitOverlay()
+            },
+            onSelectVsync = { enabled ->
+                onUpdateSettings { it.copy(vsyncEnabled = enabled) }
+            },
+            onStepRenderScale = { dir ->
+                val curIdx = renderScaleSteps.indexOfFirst { it == settings.renderScalePercent }
+                    .let { if (it >= 0) it else 3 }
+                val nextScale = renderScaleSteps[(curIdx + dir).coerceIn(0, renderScaleSteps.lastIndex)]
+                onUpdateSettings { it.copy(renderScalePercent = nextScale) }
+            },
+            onSelectAaMode = { next ->
+                onUpdateSettings { it.copy(aaMode = next) }
+            },
+            onStepAaScale = { delta ->
+                val nextScale = (settings.aaScalePercent + delta).coerceIn(100, 200)
+                onUpdateSettings { it.copy(aaScalePercent = nextScale) }
+            },
+            onStepFsrSharpness = { delta ->
+                val next = (settings.fsrSharpnessPercent + delta).coerceIn(0, 100)
+                onUpdateSettings { it.copy(fsrSharpnessPercent = next) }
+            },
+            onSelectCdDetailScope = { next ->
+                onUpdateSettings { it.copy(cdDetailScope = next) }
+                onSettingsBanner("CD 细节视野已切换：${next.label}")
+            },
+            onSelectMotionMode = { next ->
+                onUpdateSettings { it.copy(motionMode = next) }
+            },
+            onSelectAnimationSpeed = { next ->
+                onUpdateSettings { it.copy(animationSpeed = next) }
+                onSettingsBanner("其他动画播放速度已切换为 ${next.label}")
+            },
+            onSelectCdRotationSpeed = { next ->
+                onUpdateSettings { it.copy(cdRotationSpeed = next) }
+                onSettingsBanner("CD 与暂停键圆圈旋转速度已切换为 ${next.label}")
+            },
+            onSelectDiscRotation = { enabled ->
+                onUpdateSettings { it.copy(discRotation = enabled) }
+            },
+            onClearCache = {
+                coverCache.evictAll()
+                glViewRef?.renderer?.clearCoverTextures()
+                glViewRef?.renderer?.clearLabelTextures()
+                context.cacheDir?.listFiles()
+                    ?.filter { it.name != "audio" && it.name != "lyrics" }
+                    ?.forEach { it.deleteRecursively() }
+                onRefreshCacheSummary()
+                onSettingsBanner("已清理封面与标签纹理及磁盘临时缓存")
+            },
+            onSelectAudioCacheLimit = { next ->
+                onUpdateSettings { it.copy(audioCacheLimitMb = next) }
+                onSettingsBanner(if (next <= 0) "音频缓存已关闭" else "音频缓存上限 $next MiB")
+            },
+            onClearAudioCache = {
+                scope.launch {
+                    audioPlayer.clearAudioCache()
+                    onAudioCacheBytes(audioPlayer.audioCacheBytes())
+                    onSettingsBanner("已清除音频缓存")
+                }
+            },
+            onClearSearchHistory = {
+                historyStore.clearSearch()
+                onSearchHistory(historyStore.searchHistory())
+                onOnlineSearchResults(emptyList())
+                onSettingsBanner("已清空搜索历史")
+            },
+            onClearPlayHistory = {
+                historyStore.clearPlay()
+                onPlayHistory(historyStore.playHistory())
+                onSettingsBanner("已清空播放历史")
+            },
+            onSelectPerformanceHud = { enabled ->
+                onUpdateSettings { it.copy(showPerformanceHud = enabled) }
+            },
+            onSelectRenderProfiling = { enabled ->
+                onUpdateSettings { it.copy(renderProfiling = enabled) }
+            },
+            onRestoreDefaults = {
+                val restored = settings.restoredDefaults()
+                onUpdateSettings { restored }
+                onSettingsBanner("已恢复默认终端与渲染设置（登录状态已保留）")
+            },
+            onSelectCheckUpdate = { enabled ->
+                onUpdateSettings { it.copy(checkUpdateOnStartup = enabled) }
+            },
+            onCheckUpdateNow = { onCheckUpdate(false) },
+        ),
+    )
+}
+
+/** 底部播放条与导航栏 UI 宿主。 */
+@Composable
+private fun BottomPlayerHost(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    currentTrackTitle: String,
+    currentTrackSubtitle: String,
+    currentCoverBmp: Bitmap?,
+    isPlaying: Boolean,
+    activeNavTab: MainNavTab,
+    archiveTracks: List<MusicTrack>,
+    currentPlayingTrack: MusicTrack?,
+    selectedIdx: Int,
+    controller: OpticalSceneController,
+    audioPlayer: RhineAudioPlayer,
+    durationMs: Long,
+    onSelectedIdx: (Int) -> Unit,
+    onDetailTargetPlaying: (Boolean) -> Unit,
+    onIsDetail: (Boolean) -> Unit,
+    onShowQueue: () -> Unit,
+    onActiveNavTab: (MainNavTab) -> Unit,
+    onLoadAndPlayTrack: (Int, Boolean) -> Unit,
+    onStepPlayback: (Int) -> Unit,
+) {
+    BottomPlayerAndNav(
+        colors = colors,
+        fonts = fonts,
+        currentTitle = currentTrackTitle,
+        currentSubtitle = currentTrackSubtitle,
+        currentCover = currentCoverBmp,
+        isPlaying = isPlaying,
+        activeNavTab = activeNavTab,
+        onOpenDetail = {
+            onDetailTargetPlaying(true)
+            currentPlayingTrack?.let { playing ->
+                val idx = archiveTracks.indexOfFirst { it.cacheKey == playing.cacheKey }
+                if (idx >= 0) {
+                    onSelectedIdx(idx)
+                    controller.selectTrack(idx)
+                }
+            }
+            onIsDetail(true)
+            controller.targetDetailMode = true
+        },
+        onTogglePlay = {
+            if (audioPlayer.isPlaying) {
+                audioPlayer.togglePlayPause()
+            } else if (currentTrackTitle == "等待音轨" || durationMs == 0L) {
+                onLoadAndPlayTrack(selectedIdx, true)
+            } else {
+                audioPlayer.togglePlayPause()
+            }
+        },
+        onNext = { onStepPlayback(1) },
+        onOpenQueue = { onShowQueue() },
+        onSelectNavTab = { navTab -> onActiveNavTab(navTab) },
+    )
+}
+
+/** 歌词页 UI 宿主。 */
+@Composable
+private fun LyricsPageHost(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    currentPlayingTrack: MusicTrack?,
+    detailTrack: MusicTrack?,
+    currentCoverBmp: Bitmap?,
+    currentTrackTitle: String,
+    displayLyrics: LyricDocument,
+    lyricDocKey: Any?,
+    settings: RhineAppSettings,
+    positionMs: Long,
+    durationMs: Long,
+    isPlaying: Boolean,
+    playbackLoading: Boolean,
+    neteaseLikedKeys: Set<String>,
+    supportsLibraryActions: Boolean,
+    currentQualityTag: String,
+    playbackMode: PlaybackMode,
+    lyricMessage: String?,
+    lyricOffsetMs: Long,
+    audioPlayer: RhineAudioPlayer,
+    detailIdx: Int,
+    uiSounds: UiSoundFeedback,
+    onLoadAndPlayTrack: (Int, Boolean) -> Unit,
+    onStepPlayback: (Int) -> Unit,
+    onPositionMs: (Long) -> Unit,
+    onToggleLikeTrack: (MusicTrack) -> Unit,
+    onPlaybackMode: (PlaybackMode) -> Unit,
+    onShowQueue: () -> Unit,
+    onAdjustLyricOffset: (Long) -> Unit,
+    onRefetchLyrics: () -> Unit,
+    onShowLyricsPage: (Boolean) -> Unit,
+) {
+    val lyricsTrack = currentPlayingTrack ?: detailTrack
+    LyricsPage(
+        colors = colors,
+        fonts = fonts,
+        track = lyricsTrack,
+        cover = currentCoverBmp,
+        lyrics = displayLyrics,
+        documentKey = lyricDocKey,
+        showTranslation = settings.lyricsTranslation,
+        showWordHighlight = settings.lyricsWordHighlight,
+        positionMs = positionMs,
+        durationMs = durationMs,
+        isPlaying = isPlaying,
+        isLoading = playbackLoading,
+        isLiked = lyricsTrack != null &&
+            neteaseLikedKeys.contains("${lyricsTrack.platform.id}:${lyricsTrack.id}"),
+        canLike = supportsLibraryActions,
+        qualityTag = currentQualityTag,
+        playbackMode = playbackMode,
+        lyricMessage = lyricMessage,
+        lyricSourceLabel = null,
+        onClose = { onShowLyricsPage(false) },
+        onTogglePlay = {
+            if (audioPlayer.isPlaying) {
+                audioPlayer.togglePlayPause()
+            } else if (currentTrackTitle == "等待音轨" || durationMs == 0L) {
+                onLoadAndPlayTrack(detailIdx, true)
+            } else {
+                audioPlayer.togglePlayPause()
+            }
+        },
+        onPrev = { onStepPlayback(-1) },
+        onNext = { onStepPlayback(1) },
+        onSeekTo = { ms ->
+            audioPlayer.seekTo(ms)
+            onPositionMs(ms)
+        },
+        onToggleLike = { lyricsTrack?.let { track -> onToggleLikeTrack(track) } },
+        onCycleMode = { onPlaybackMode(playbackMode.next()) },
+        onOpenQueue = {
+            onShowQueue()
+            uiSounds.playSurfaceOpen()
+        },
+        onAdjustOffset = { delta -> onAdjustLyricOffset(delta) },
+        onResetOffset = { onAdjustLyricOffset(-lyricOffsetMs) },
+        onRefetchLyrics = { onRefetchLyrics() },
+        onCycleLyricSource = {},
+    )
+}
+
+/** 播放队列浮层 UI 宿主。 */
+@Composable
+private fun QueueOverlayHost(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    archiveTracks: List<MusicTrack>,
+    selectedIdx: Int,
+    playbackMode: PlaybackMode,
+    controller: OpticalSceneController,
+    onPlaybackMode: (PlaybackMode) -> Unit,
+    onSelectedIdx: (Int) -> Unit,
+    onLoadAndPlayTrack: (Int, Boolean) -> Unit,
+    onShowQueue: (Boolean) -> Unit,
+    onRemoveFromQueue: (Int) -> Unit,
+) {
+    QueueOverlay(
+        colors = colors,
+        fonts = fonts,
+        tracks = archiveTracks,
+        selectedIdx = selectedIdx,
+        playbackMode = playbackMode,
+        onCycleMode = { onPlaybackMode(playbackMode.next()) },
+        onJumpToTrack = { idx ->
+            onSelectedIdx(idx)
+            controller.selectTrack(idx)
+            onLoadAndPlayTrack(idx, true)
+            onShowQueue(false)
+        },
+        onRemoveTrack = { idx -> onRemoveFromQueue(idx) },
+        onClose = { onShowQueue(false) },
+    )
+}
+
+/** 评论浮层 UI 宿主。 */
+@Composable
+private fun CommentsOverlayHost(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    commentsTrack: MusicTrack?,
+    comments: List<MusicComment>,
+    commentsLoading: Boolean,
+    commentsHot: Boolean,
+    commentsHasMore: Boolean,
+    commentsPage: Int,
+    uiSounds: UiSoundFeedback,
+    onCommentsHot: (Boolean) -> Unit,
+    onComments: (List<MusicComment>) -> Unit,
+    onLoadComments: (Int) -> Unit,
+    onShowComments: (Boolean) -> Unit,
+) {
+    CommentsOverlay(
+        colors = colors,
+        fonts = fonts,
+        trackTitle = commentsTrack?.title.orEmpty(),
+        comments = comments,
+        isLoading = commentsLoading,
+        hotSort = commentsHot,
+        hasMore = commentsHasMore,
+        onToggleSort = {
+            onCommentsHot(!commentsHot)
+            onComments(emptyList())
+            onLoadComments(1)
+        },
+        onLoadMore = { onLoadComments(commentsPage + 1) },
+        onClose = {
+            onShowComments(false)
+            uiSounds.playSurfaceClose()
+        },
+    )
+}
+
+/** 歌单选择浮层 UI 宿主。 */
+@Composable
+private fun PlaylistPickerHost(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    pickTrack: MusicTrack,
+    neteaseUserPlaylists: List<MusicPlaylistSummary>,
+    playlistBusy: Boolean,
+    uiSounds: UiSoundFeedback,
+    onAddTrackToPlaylist: (MusicPlaylistSummary, MusicTrack) -> Unit,
+    onPlaylistPickerTrack: (MusicTrack?) -> Unit,
+    onCreatePlaylist: (String) -> Unit,
+) {
+    PlaylistPickerOverlay(
+        colors = colors,
+        fonts = fonts,
+        trackTitle = pickTrack.title,
+        playlists = neteaseUserPlaylists,
+        isBusy = playlistBusy,
+        onSelect = { pl ->
+            onAddTrackToPlaylist(pl, pickTrack)
+            onPlaylistPickerTrack(null)
+        },
+        onCreate = { name -> onCreatePlaylist(name) },
+        onClose = {
+            onPlaylistPickerTrack(null)
+            uiSounds.playSurfaceClose()
+        },
+    )
+}
+
+/** 歌单管理浮层 UI 宿主。 */
+@Composable
+private fun PlaylistManagerHost(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    neteaseUserPlaylists: List<MusicPlaylistSummary>,
+    playlistBusy: Boolean,
+    uiSounds: UiSoundFeedback,
+    onShowPlaylistManager: (Boolean) -> Unit,
+    onOpenPlaylist: (MusicPlaylistSummary) -> Unit,
+    onCreatePlaylist: (String) -> Unit,
+    onRenamePlaylist: (MusicPlaylistSummary, String) -> Unit,
+    onDeletePlaylist: (MusicPlaylistSummary) -> Unit,
+) {
+    PlaylistManagerOverlay(
+        colors = colors,
+        fonts = fonts,
+        playlists = neteaseUserPlaylists,
+        isBusy = playlistBusy,
+        onOpen = { pl ->
+            onShowPlaylistManager(false)
+            onOpenPlaylist(pl)
+        },
+        onCreate = { name -> onCreatePlaylist(name) },
+        onRename = { pl, name -> onRenamePlaylist(pl, name) },
+        onDelete = { pl -> onDeletePlaylist(pl) },
+        onClose = {
+            onShowPlaylistManager(false)
+            uiSounds.playSurfaceClose()
+        },
+    )
+}
+
+/** 歌手浮层 UI 宿主。 */
+@Composable
+private fun ArtistOverlayHost(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    artist: MusicArtist,
+    artistSongs: List<MusicTrack>,
+    artistAlbums: List<MusicAlbum>,
+    artistLoading: Boolean,
+    artistHasMoreSongs: Boolean,
+    artistHasMoreAlbums: Boolean,
+    uiSounds: UiSoundFeedback,
+    onPlayFromList: (MusicTrack, List<MusicTrack>) -> Unit,
+    onArtistOverlay: (MusicArtist?) -> Unit,
+    onAlbumOpened: (MusicAlbum) -> Unit,
+    onLoadMoreArtistSongs: () -> Unit,
+    onLoadMoreArtistAlbums: () -> Unit,
+) {
+    ArtistOverlay(
+        colors = colors,
+        fonts = fonts,
+        artist = artist,
+        songs = artistSongs,
+        albums = artistAlbums,
+        isLoading = artistLoading,
+        hasMoreSongs = artistHasMoreSongs,
+        hasMoreAlbums = artistHasMoreAlbums,
+        onPlayAll = {
+            artistSongs.firstOrNull()?.let { track -> onPlayFromList(track, artistSongs) }
+        },
+        onPlayTrack = { idx ->
+            artistSongs.getOrNull(idx)?.let { track -> onPlayFromList(track, artistSongs) }
+        },
+        onOpenAlbum = { album ->
+            onArtistOverlay(null)
+            onAlbumOpened(album)
+        },
+        onLoadMoreSongs = { onLoadMoreArtistSongs() },
+        onLoadMoreAlbums = { onLoadMoreArtistAlbums() },
+        onClose = {
+            onArtistOverlay(null)
+            uiSounds.playSurfaceClose()
+        },
+    )
+}
+
+/** 专辑浮层 UI 宿主。 */
+@Composable
+private fun AlbumOverlayHost(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    album: MusicAlbum,
+    albumTracks: List<MusicTrack>,
+    albumLoading: Boolean,
+    uiSounds: UiSoundFeedback,
+    onPlayFromList: (MusicTrack, List<MusicTrack>) -> Unit,
+    onAlbumOverlay: (MusicAlbum?) -> Unit,
+) {
+    AlbumOverlay(
+        colors = colors,
+        fonts = fonts,
+        album = album,
+        tracks = albumTracks,
+        isLoading = albumLoading,
+        onPlayAll = {
+            albumTracks.firstOrNull()?.let { track -> onPlayFromList(track, albumTracks) }
+        },
+        onPlayTrack = { idx ->
+            albumTracks.getOrNull(idx)?.let { track -> onPlayFromList(track, albumTracks) }
+        },
+        onClose = {
+            onAlbumOverlay(null)
+            uiSounds.playSurfaceClose()
+        },
+    )
+}
+
+/** 平台切换浮层 UI 宿主。 */
+@Composable
+private fun PlatformPickerHost(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    settings: RhineAppSettings,
+    activeArchiveKey: ArchiveSlotKey,
+    controller: OpticalSceneController,
+    onShowPlatformPicker: (Boolean) -> Unit,
+    onCloseCustomColumn: () -> Unit,
+    onOnlineSearchResults: (List<MusicTrack>) -> Unit,
+    onActiveArchiveKey: (ArchiveSlotKey) -> Unit,
+    onUpdateSettings: ((RhineAppSettings) -> RhineAppSettings) -> Unit,
+    onSelectedIdx: (Int) -> Unit,
+    onLoadPlatformData: (MusicPlatform) -> Unit,
+) {
+    PlatformPickerOverlay(
+        colors = colors,
+        fonts = fonts,
+        currentPlatform = settings.platform,
+        onSelectPlatform = { targetPlatform ->
+            onShowPlatformPicker(false)
+            if (targetPlatform != settings.platform) {
+                onCloseCustomColumn()
+                onOnlineSearchResults(emptyList())
+                if (activeArchiveKey == ArchiveSlotKey.SEARCH) {
+                    onActiveArchiveKey(ArchiveSlotKey.LANE2)
+                }
+                onUpdateSettings { it.copy(platform = targetPlatform) }
+                onSelectedIdx(0)
+                controller.selectTrack(0)
+                onLoadPlatformData(targetPlatform)
+            }
+        },
+        onClose = { onShowPlatformPicker(false) },
+    )
+}
+
+/** 平台登录浮层 UI 宿主。 */
+@Composable
+private fun LoginOverlayHost(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    settings: RhineAppSettings,
+    qrBitmap: Bitmap?,
+    qrStatusText: String,
+    scope: CoroutineScope,
+    neteaseClient: NeteaseApiClient,
+    qqClient: QqMusicApiClient,
+    kugouClient: KugouApiClient,
+    bodianClient: BodianApiClient,
+    onUpdateSettings: ((RhineAppSettings) -> RhineAppSettings) -> Unit,
+    onShowLoginOverlay: (Boolean) -> Unit,
+    onLoadPlatformData: (MusicPlatform) -> Unit,
+    onQrStatusText: (String) -> Unit,
+    onStartQrFlow: (MusicPlatform) -> Unit,
+) {
+    PlatformLoginOverlay(
+        colors = colors,
+        fonts = fonts,
+        platform = settings.platform,
+        qrBitmap = qrBitmap,
+        statusText = qrStatusText,
+        onRefreshQr = { onStartQrFlow(settings.platform) },
+        onImportCookie = { rawCookie ->
+            scope.launch {
+                val plat = settings.platform
+                when (plat) {
+                    MusicPlatform.NETEASE -> {
+                        neteaseClient.setCookieString(rawCookie)
+                        val acc = runCatching { neteaseClient.fetchAccount() }.getOrNull()
+                        if (acc != null) {
+                            onUpdateSettings { it.copy(neteaseCookie = rawCookie, neteaseAccount = acc) }
+                            onShowLoginOverlay(false)
+                            onLoadPlatformData(plat)
+                        } else {
+                            onQrStatusText("Cookie 校验失败，请检查 MUSIC_U")
+                        }
+                    }
+                    MusicPlatform.QQ -> {
+                        qqClient.setCredentialCookie(rawCookie)
+                        if (qqClient.hasCredential()) {
+                            onUpdateSettings { it.copy(qqCookie = rawCookie) }
+                            onShowLoginOverlay(false)
+                            onLoadPlatformData(plat)
+                        } else {
+                            onQrStatusText("请包含 uin 与 qm_keyst")
+                        }
+                    }
+                    MusicPlatform.KUGOU -> {
+                        kugouClient.setCredentialCookie(rawCookie)
+                        if (kugouClient.hasCredential()) {
+                            onUpdateSettings { it.copy(kugouCookie = rawCookie) }
+                            onShowLoginOverlay(false)
+                            onLoadPlatformData(plat)
+                        } else {
+                            onQrStatusText("请包含 userid 与 token")
+                        }
+                    }
+                    MusicPlatform.BODIAN -> {
+                        bodianClient.setCredentialString(rawCookie)
+                        if (bodianClient.hasCredential()) {
+                            onUpdateSettings { it.copy(bodianCookie = rawCookie) }
+                            onShowLoginOverlay(false)
+                            onLoadPlatformData(plat)
+                        } else {
+                            onQrStatusText("请包含 bodian_uid 与 bodian_token")
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+        },
+        onClose = { onShowLoginOverlay(false) },
+    )
+}
+
+/** 顶部横幅提示 UI 宿主。 */
+@Composable
+private fun BannerHost(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    bannerText: String,
+    playbackError: String,
+    modifier: Modifier,
+) {
+    Box(
+        modifier = modifier
+            .statusBarsPadding()
+            .padding(horizontal = 20.dp, vertical = 8.dp)
+            .background(colors.surface)
+            .border(0.8.dp, if (playbackError.isNotBlank()) colors.amber else colors.line)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+    ) {
+        Text(
+            text = bannerText,
+            color = colors.ink,
+            fontFamily = fonts.regular,
+            fontSize = 11.sp,
+        )
+    }
+}
+
+/** 性能 HUD 卡片 UI 宿主。 */
+@Composable
+private fun PerformanceHudHost(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    fps: Int,
+    renderWidth: Int,
+    renderHeight: Int,
+    heroCdCount: Int,
+    rackCdCount: Int,
+    settings: RhineAppSettings,
+    modifier: Modifier,
+) {
+    PerformanceHudCard(
+        colors = colors,
+        fonts = fonts,
+        fps = fps,
+        renderWidth = renderWidth,
+        renderHeight = renderHeight,
+        heroCount = heroCdCount,
+        rackCount = rackCdCount,
+        aaLabel = if (settings.aaMode == AaMode.SSAA) "SSAA ${settings.aaScalePercent}%" else settings.aaMode.label,
+        scopeLabel = settings.cdDetailScope.label,
+        modifier = modifier,
+    )
+}
+
+/** 开屏浮层 UI 宿主。 */
+@Composable
+private fun InitOverlayHost(
+    controller: OpticalSceneController,
+    colors: RhineColors,
+    fonts: RhineFonts,
+    onShowInitOverlay: (Boolean) -> Unit,
+) {
+    BootOverlay(
+        bootElapsed = { controller.bootElapsed },
+        bootActive = { controller.bootActive },
+        colors = colors,
+        fonts = fonts,
+        onSkip = {
+            controller.skipBoot()
+            onShowInitOverlay(false)
+        },
+        onFinished = { onShowInitOverlay(false) },
+    )
 }
 
 /** 3D 场景的一栏：一个歌单及其来源（资料库栏位或自定义歌单）。 */
@@ -2221,6 +2992,31 @@ private data class SceneColumn(
 /** 按标题关键字从已拉取的榜单列表里挑出榜单 ID，避免在界面层写死各平台榜单 ID。 */
 private fun List<MusicPlaylistSummary>.pickChartId(vararg keywords: String): String? =
     firstOrNull { chart -> keywords.any { chart.title.contains(it, ignoreCase = true) } }?.id
+
+/** mm:ss（详情页非当前曲目的时长文本）。 */
+/** 跨平台补词时的同录音判定：标题一致、歌手有交集、时长差不超过 2 秒（对齐 Qt sameRecording）。 */
+private fun sameRecordingForLyrics(track: MusicTrack, candidate: MusicTrack): Boolean {
+    fun norm(text: String): String = text.lowercase().filter { it.isLetterOrDigit() }
+    if (norm(track.title) != norm(candidate.title)) return false
+    val sourceArtists = track.artist.split('/', '&', ',', '、').map { norm(it) }.filter { it.isNotEmpty() }
+    val candidateArtists = candidate.artist.split('/', '&', ',', '、').map { norm(it) }.filter { it.isNotEmpty() }
+    if (sourceArtists.isNotEmpty() && candidateArtists.isNotEmpty() &&
+        sourceArtists.none { it in candidateArtists } && candidateArtists.none { it in sourceArtists }
+    ) {
+        return false
+    }
+    if (track.durationMs > 0L && candidate.durationMs > 0L &&
+        kotlin.math.abs(track.durationMs - candidate.durationMs) > 2000L
+    ) {
+        return false
+    }
+    return true
+}
+
+private fun stampDuration(ms: Long): String {
+    val totalSec = (ms.coerceAtLeast(0L) / 1000L).toInt()
+    return "%02d:%02d".format(totalSec / 60, totalSec % 60)
+}
 
 private fun sliceLoop(source: List<MusicTrack>, start: Int, count: Int): List<MusicTrack> {
     if (source.isEmpty()) return emptyList()

@@ -153,6 +153,8 @@ data class MusicTrack(
     val localCoverSongId: Long = -1L,
     val mediaMid: String = "",
     val albumAudioId: String = "",
+    /** 歌手 id（平台原生；平台没有歌手接口时为空，详情页据此决定是否给出「歌手作品」）。 */
+    val artistId: String = "",
 ) {
     val cacheKey: String get() = "${platform.id}:$id"
 }

@@ -44,6 +44,9 @@ class OpticalArchiveRenderer(
 
         /** 背景 CD 架只画这三只壳体部件（完整表面着色器里的 type 3 / 4 / 5）。 */
         private val RACK_SHELL_PARTS = setOf("Frosted_Polymer", "Ivory_Edges", "Optical_Diffuser")
+
+        /** 「当前曲目」标签在请求队列里的保留键：真实封面键都是 ≥ 0。 */
+        private const val ACTIVE_LABEL_ID = -1
     }
 
     @Volatile
@@ -157,6 +160,60 @@ class OpticalArchiveRenderer(
     private var pendingCoverBitmap: Bitmap? = null
     private val pendingSongCovers = ConcurrentLinkedQueue<Pair<Int, Bitmap>>()
 
+    // ---- 曲目标签（CD 盒正面的贴纸）----
+
+    private var labelPlaneVao = 0
+    private var labelPlaneVbo = 0
+    private var labelPlaneCount = 0
+
+    /** 「当前曲目」的标签纹理：选中卡片缺自己的标签时回落到它。 */
+    private var activeLabelTex = 0
+
+    /** 封面键 → 最近一次登记的标签内容；上下文重建后据此重新生成纹理。 */
+    private val labelContentBySong = LinkedHashMap<Int, LabelContent>()
+
+    /** 封面键 → 该曲目的标签纹理。超过 64 条时淘汰最久未用的，并释放对应 GL 纹理。 */
+    private val labelTexBySong = object : LinkedHashMap<Int, Int>(72, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, Int>): Boolean {
+            if (size > 64) {
+                GLES30.glDeleteTextures(1, intArrayOf(eldest.value), 0)
+                labelContentBySong.remove(eldest.key)
+                return true
+            }
+            return false
+        }
+    }
+
+    /** 最近一次登记的「当前曲目」标签内容。 */
+    private var activeLabelContent: LabelContent? = null
+
+    @Volatile
+    private var clearLabelsRequested = false
+
+    /** UI 线程投递、GL 线程消费的标签生成请求。 */
+    private val pendingLabels = ConcurrentLinkedQueue<LabelRequest>()
+
+    /** 一条标签内容：封面键 + 四段文字。 */
+    private class LabelContent(
+        val coverId: Int,
+        val title: String,
+        val artist: String,
+        val kind: String,
+        val id: String,
+    ) {
+        /** 修订号：内容没变就不重新生成位图（对应 Qt 的 labelRevision）。 */
+        val revision: String get() = "$title|$artist|$kind|$id"
+    }
+
+    /** UI 线程投递的一条标签生成请求。 */
+    private class LabelRequest(
+        val coverId: Int,
+        val title: String,
+        val artist: String,
+        val kind: String,
+        val id: String,
+    )
+
     private var fboId = 0
     private var fboColorTex = 0
     private var fboDepthRb = 0
@@ -261,6 +318,29 @@ class OpticalArchiveRenderer(
         clearCoversRequested = true
     }
 
+    /**
+     * 登记某个封面键（栏 id × 10000 + 栏内曲目序号）对应的曲目标签。
+     *
+     * 可从 UI 线程任意时刻调用（包括 GL 表面还没建好的时候）：
+     * 这里只入队，真正的位图生成与纹理上传在 GL 线程的 onDrawFrame 里做。
+     */
+    fun setLabelForId(coverId: Int, title: String, artist: String, kind: String, id: String) {
+        pendingLabels.add(LabelRequest(coverId, title, artist, kind, id))
+    }
+
+    /**
+     * 登记「当前曲目」的标签：选中卡片没有自己的标签时回落到它。
+     * 其余卡片没有自己的标签就整块不画，绝不借用别人的文字。
+     */
+    fun setActiveLabel(title: String, artist: String, kind: String, id: String) {
+        pendingLabels.add(LabelRequest(ACTIVE_LABEL_ID, title, artist, kind, id))
+    }
+
+    /** 清空全部标签纹理（换歌单 / 清缓存时调用）。 */
+    fun clearLabelTextures() {
+        clearLabelsRequested = true
+    }
+
     private fun desiredRenderDimensions(): Pair<Int, Int> {
         val base = renderScalePercent.coerceIn(50, 100) / 100f
         val aaMult = if (aaMode == AaMode.SSAA) aaScalePercent.coerceIn(100, 200) / 100f else 1f
@@ -281,6 +361,11 @@ class OpticalArchiveRenderer(
         if (loaded.slotCount > 0 && controller.trackCount <= 0) {
             controller.trackCount = 30
         }
+
+        // 标签位图要用随包字体（RhineMiSans）：先装字体。
+        LabelGlyphs.attach(context)
+        // 上下文重建后所有纹理句柄都失效，按已登记的内容重新生成一遍。
+        resetLabelTexturesForNewContext()
 
         surfaceProgram = createProgram(OpticalShaders.SURFACE_VERT, OpticalShaders.SURFACE_FRAG)
         finalProgram = createProgram(OpticalShaders.QUAD_VERT, OpticalShaders.FINAL_FRAG)
@@ -386,6 +471,7 @@ class OpticalArchiveRenderer(
         lastRenderHeight = rh
 
         uploadPendingCoverIfAny()
+        uploadPendingLabelsIfAny()
 
         val snap = controller.stepAndBuildFrame(viewWidth, viewHeight)
         lastHeroCount = snap.heroActors.size
@@ -554,6 +640,110 @@ class OpticalArchiveRenderer(
                 val existing = coverTexBySong[coverId] ?: 0
                 coverTexBySong[coverId] = uploadBitmapToGlTexture(existing, bmp)
             }
+        }
+    }
+
+    /**
+     * 消费 UI 线程投递的标签请求：修订号没变就跳过，否则重新生成位图并上传纹理。
+     * 全部在 GL 线程做，避免 UI 线程被位图生成与纹理上传卡住。
+     */
+    private fun uploadPendingLabelsIfAny() {
+        if (clearLabelsRequested) {
+            clearLabelsRequested = false
+            pendingLabels.clear()
+            if (activeLabelTex != 0) {
+                GLES30.glDeleteTextures(1, intArrayOf(activeLabelTex), 0)
+                activeLabelTex = 0
+            }
+            if (labelTexBySong.isNotEmpty()) {
+                val ids = labelTexBySong.values.toIntArray()
+                GLES30.glDeleteTextures(ids.size, ids, 0)
+                labelTexBySong.clear()
+            }
+            activeLabelContent = null
+            labelContentBySong.clear()
+        }
+        while (true) {
+            val request = pendingLabels.poll() ?: break
+            val content = LabelContent(request.coverId, request.title, request.artist, request.kind, request.id)
+            if (request.coverId == ACTIVE_LABEL_ID) {
+                val previous = activeLabelContent
+                if (previous != null && previous.revision == content.revision && activeLabelTex != 0) continue
+                activeLabelContent = content
+                activeLabelTex = renderLabelTexture(activeLabelTex, content)
+            } else {
+                val previous = labelContentBySong[request.coverId]
+                if (previous != null && previous.revision == content.revision && labelTexBySong.containsKey(request.coverId)) {
+                    continue
+                }
+                labelContentBySong[request.coverId] = content
+                val existing = labelTexBySong[request.coverId] ?: 0
+                labelTexBySong[request.coverId] = renderLabelTexture(existing, content)
+            }
+        }
+    }
+
+    /**
+     * 生成标签位图并上传成纹理（512×220，RGBA，带 mip 链）。
+     * 失败时保留原纹理，画面不因此变花。
+     */
+    private fun renderLabelTexture(existingTex: Int, content: LabelContent): Int {
+        return runCatching {
+            val bitmap = LabelGlyphs.render(content.title, content.artist, content.kind, content.id)
+            val scaled = Bitmap.createScaledBitmap(
+                bitmap,
+                LabelGlyphs.TEXTURE_WIDTH,
+                LabelGlyphs.TEXTURE_HEIGHT,
+                true,
+            )
+            if (scaled !== bitmap) bitmap.recycle()
+            val texId = if (existingTex != 0) {
+                existingTex
+            } else {
+                IntArray(1).also { GLES30.glGenTextures(1, it, 0) }[0]
+            }
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texId)
+            GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, scaled, 0)
+            GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR_MIPMAP_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+            scaled.recycle()
+            texId
+        }.getOrElse { error ->
+            Log.w(TAG, "标签纹理生成失败", error)
+            existingTex
+        }
+    }
+
+    /**
+     * 标签纹理的绑定规则（对应 Qt 的 prepare）：
+     * 自己的标签优先；选中卡片可以回落到「当前曲目」的标签；
+     * 其他卡片绝不借用别人的标签——没有就整块不画。
+     */
+    private fun labelTextureFor(actor: CardActorState): Int {
+        if (actor.coverId >= 0) {
+            val own = labelTexBySong[actor.coverId] ?: 0
+            if (own != 0) return own
+        }
+        if (actor.isSelected) return activeLabelTex
+        return 0
+    }
+
+    /**
+     * GL 上下文重建后纹理句柄全部失效：清掉句柄，
+     * 按已经登记过的内容重新入队，让标签在新的上下文里重画一遍。
+     */
+    private fun resetLabelTexturesForNewContext() {
+        activeLabelTex = 0
+        labelTexBySong.clear()
+        pendingLabels.clear()
+        labelContentBySong.values.forEach { content ->
+            pendingLabels.add(LabelRequest(content.coverId, content.title, content.artist, content.kind, content.id))
+        }
+        activeLabelContent?.let { content ->
+            pendingLabels.add(LabelRequest(ACTIVE_LABEL_ID, content.title, content.artist, content.kind, content.id))
         }
     }
 
@@ -834,6 +1024,23 @@ class OpticalArchiveRenderer(
                     1,
                 )
             }
+
+            // 曲目标签（贴纸）：盒子正面左上角那块 0.8 × 0.22 的纸面。
+            // 放在光学薄膜 / 磨砂前盖之后画，和 Qt 里 label 的绘制顺序一致。
+            // 没有标签纹理的卡片整块跳过：暗色主题下白色占位会被反相成一块空白深色板。
+            val labelTex = labelTextureFor(actor)
+            if (labelTex != 0) {
+                bindTexture(GLES30.GL_TEXTURE4, GLES30.GL_TEXTURE_2D, labelTex)
+                uploadSurface(
+                    r = 1f, g = 1f, b = 1f, a = 1f,
+                    roughness = 1f, metalness = 0f,
+                    type = 1f, side = 2f, heroFlag = heroFlag,
+                )
+                GLES30.glBindVertexArray(labelPlaneVao)
+                GLES30.glDrawArraysInstanced(GLES30.GL_TRIANGLES, 0, labelPlaneCount, 1)
+                // 纹理单元 4 还原成白占位，别让后面的部件误采到标签纹理。
+                bindTexture(GLES30.GL_TEXTURE4, GLES30.GL_TEXTURE_2D, whiteTex)
+            }
         }
         GLES30.glDepthMask(true)
     }
@@ -1036,6 +1243,10 @@ class OpticalArchiveRenderer(
         val hubMesh = DiscGeometry.annulus(DiscGeometry.HOLE_RADIUS, DiscGeometry.HUB_RADIUS, 0.112f, 0.055f, solid = true)
         val (hVao, hVbo, hCnt) = createStaticMeshVao(hubMesh)
         discHubVao = hVao; discHubVbo = hVbo; discHubCount = hCnt
+
+        // CD 盒正面的曲目标签（贴纸）：与封面圆盘一样，单实例 + 独立 VAO，自带 UV。
+        val (lVao, lVbo, lCnt) = createStaticMeshVao(DiscGeometry.musicLabelPlane())
+        labelPlaneVao = lVao; labelPlaneVbo = lVbo; labelPlaneCount = lCnt
     }
 
     private fun setupVertexAttribs() {

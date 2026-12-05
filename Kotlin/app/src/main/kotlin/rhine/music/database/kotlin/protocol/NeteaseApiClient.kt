@@ -815,6 +815,7 @@ class NeteaseApiClient(
                 } else {
                     "未知艺术家"
                 }
+                val artistId = artistsArr?.optJSONObject(0)?.optLong("id", 0L)?.takeIf { it > 0L }?.toString().orEmpty()
                 val alObj = obj.optJSONObject("al") ?: obj.optJSONObject("album")
                 val albumName = alObj?.optString("name").orEmpty()
                 val albumId = alObj?.optLong("id", 0L)?.toString().orEmpty()
@@ -829,6 +830,7 @@ class NeteaseApiClient(
                     coverUrl = coverUrl,
                     durationMs = durationMs,
                     platform = MusicPlatform.NETEASE,
+                    artistId = artistId,
                 )
             }
             return out
@@ -944,6 +946,7 @@ class NeteaseApiClient(
                 } else {
                     "网易云音乐"
                 }
+                val artistId = artistsArr?.optJSONObject(0)?.optLong("id", 0L)?.takeIf { it > 0L }?.toString().orEmpty()
                 val al = song.optJSONObject("album") ?: song.optJSONObject("al")
                 val picUrl = normalizeCoverUrl(
                     wrapper.optString("picUrl").ifBlank { al?.optString("picUrl").orEmpty() },
@@ -957,6 +960,7 @@ class NeteaseApiClient(
                     coverUrl = picUrl,
                     durationMs = song.optLong("duration", 0L),
                     platform = MusicPlatform.NETEASE,
+                    artistId = artistId,
                 )
             }
             return out

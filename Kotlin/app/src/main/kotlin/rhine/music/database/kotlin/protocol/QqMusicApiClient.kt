@@ -615,6 +615,8 @@ class QqMusicApiClient(
                 } else {
                     d.optString("singerName").ifBlank { "QQ 音乐" }
                 }
+                val singerMid = singersArr?.optJSONObject(0)?.optString("mid").orEmpty()
+                    .ifBlank { singersArr?.optJSONObject(0)?.optString("id").orEmpty() }
                 val albumObj = d.optJSONObject("album")
                 val albumName = albumObj?.optString("name").orEmpty().ifBlank { d.optString("albumname") }
                 val albumMid = albumObj?.optString("mid").orEmpty().ifBlank { d.optString("albummid") }
@@ -636,6 +638,7 @@ class QqMusicApiClient(
                     durationMs = durationMs,
                     platform = MusicPlatform.QQ,
                     mediaMid = mediaMid,
+                    artistId = singerMid,
                 )
             }
             return out

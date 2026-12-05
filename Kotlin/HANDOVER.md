@@ -1,18 +1,29 @@
 # 交接文档 · RMDKOTLIN（android-kotlin）
 
-> 更新时间：2026-12-05 23:59
+> 更新时间：2026-12-06 01:51
 > 工作区：`E:/antigravity/upstream-v1.3.25/android-kotlin`（仓库根 `E:/antigravity/upstream-v1.3.25`）
 
 ---
 
 ## 1. 当前状态一句话
 
-RMDKOTLIN V1.1.0 正式版已签名出包（V1.0.0 曾在真机验证通过；V1.1.0 尚未上机验证）；
+RMDKOTLIN V1.1.1 正式版已签名出包（V1.0.0 曾在真机验证通过；V1.1.1 已在 MuMu 模拟器验证、尚未上真机）；
 **下一步是渲染性能剖析（已定方案、尚未动代码）与 Vulkan 后端（尚未开始，有架构前提待决策）**。
 
 ---
 
 ## 2. 本轮已完成
+
+### 2.0 V1.1.1（2026-12-06）
+
+- 详情页与新增的全屏歌词页按 **Qt 安卓端**（`com.rmd4a.app` v1.3.33 窄屏版）重排；
+  歌曲操作 / 歌词操作面板内聚在各自页面里。
+- CD 盒贴纸改为动态文字（`scene3d/LabelGlyphs.kt` + `DiscGeometry.musicLabelPlane()`）。
+- 暂停键圆点：暂停时停在当前位置，不再回到原点；只有换曲目才归位（`DetailOrbitState`）。
+- 歌词请求加代数守卫（切歌 / 重取后旧结果丢弃）；「重新查找歌词」不再预删磁盘缓存；
+  本地歌曲支持按「歌名 歌手」跨平台补词。
+- 音质标签按 Qt 两套文案映射（`ui/QualityLabels.kt`）；`MusicTrack.artistId` 补齐。
+- 全量单测 86 项 0 失败；MuMu 模拟器（Adreno 640）对照 Qt 参考图验证通过；真机仍未验证。
 
 ### 2.1 开屏动画跑到左上角（已修复）
 
@@ -31,7 +42,7 @@ RMDKOTLIN V1.1.0 正式版已签名出包（V1.0.0 曾在真机验证通过；V1
 |---|---|---|
 | applicationId | `rhine.music.database` | `com.rmdkotlin.app` |
 | 应用名（label） | Rhine Music | **RMDKOTLIN** |
-| versionCode / versionName | 10331 / `1.3.31-kt` | 110 / **`V1.1.0`** |
+| versionCode / versionName | 10331 / `1.3.31-kt` | 111 / **`V1.1.1`** |
 | 签名 | `Rhine-Music-Database.key` | **`RMDKOTLIN-release.key`**（新建） |
 
 - 新密钥在仓库根：`RMDKOTLIN-release.key` + `RMDKOTLIN-release.key.password.key`
@@ -60,7 +71,7 @@ RMDKOTLIN V1.1.0 正式版已签名出包（V1.0.0 曾在真机验证通过；V1
 - `ui/TabScreens.kt`：抗锯齿下拉自动带出 TAA / FSR；TAA / FSR 各有一句说明文案；
   FSR 模式多一行「FSR 锐化」步进器（±10%）。
 - `MainActivity.kt`：下发 `fsrSharpnessPercent`、新增 `onStepFsrSharpness` 回调、
-  版本号兜底字符串改 `V1.1.0`。
+  版本号兜底字符串改 `V1.1.1`。
 
 ---
 
@@ -88,7 +99,7 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 手机上另装的是 **Qt 版**（包名 `rhine.music.database`，versionName 1.3.26，
 启动活动 `org.qtproject.qt.android.bindings.QtActivity`，后端 **Vulkan / Adreno 530**）。
 
-| | Qt 版 1.3.26 | Kotlin V1.1.0 |
+| | Qt 版 1.3.26 | Kotlin V1.1.1 |
 |---|---|---|
 | 渲染后端 | Vulkan | OpenGL ES 3.0 |
 | 空闲 | **2.0 FPS「按需休眠」**（帧间隔 973.8 ms，约 1 Hz 心跳，不是渲染速度） | 15 FPS（持续满帧渲染） |
@@ -154,7 +165,7 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 
 ### 4.4 正式包状态
 
-`output/RMDKOTLIN.V1.1.0-android-arm64-v8a-signed.apk` 已包含 TAA / FSR、渲染剖析开关与实例前向排序
+`output/RMDKOTLIN.V1.1.1-android-arm64-v8a-signed.apk` 已包含 TAA / FSR、渲染剖析开关与实例前向排序
 （签名校验通过：`CN=RMDKOTLIN`，SHA-256 `2936b1d9…e3d70a`）。
 
 ---
@@ -192,10 +203,10 @@ export MSYS_NO_PATHCONV=1
 cd E:/antigravity/upstream-v1.3.25/android-kotlin
 ./gradlew :app:assembleRelease
 cp app/build/outputs/apk/release/app-release.apk \
-   "E:/antigravity/upstream-v1.3.25/output/RMDKOTLIN.V1.1.0-android-arm64-v8a-signed.apk"
+   "E:/antigravity/upstream-v1.3.25/output/RMDKOTLIN.V1.1.1-android-arm64-v8a-signed.apk"
 
 # 安装 / 启动
-"$ADB" install -r "E:/antigravity/upstream-v1.3.25/output/RMDKOTLIN.V1.1.0-android-arm64-v8a-signed.apk"
+"$ADB" install -r "E:/antigravity/upstream-v1.3.25/output/RMDKOTLIN.V1.1.1-android-arm64-v8a-signed.apk"
 "$ADB" shell am start -W -n com.rmdkotlin.app/rhine.music.database.kotlin.MainActivity
 
 # 截图
@@ -228,7 +239,7 @@ cp app/build/outputs/apk/release/app-release.apk \
 | `.../ui/TabScreens.kt` | 抗锯齿说明文案、FSR 锐化步进器、`onStepFsrSharpness`；新增「渲染剖析」行与 `onSelectRenderProfiling` |
 
 **产物与临时文件**
-- `output/RMDKOTLIN.V1.1.0-android-arm64-v8a-signed.apk` — 正式版交付物
+- `output/RMDKOTLIN.V1.1.1-android-arm64-v8a-signed.apk` — 正式版交付物
 - `output/boot-test/` — 开屏验证截图
 - `output/aa-test/` — TAA / FSR / 帧率对比截图
 - `output/shader-check/` — 离线校验用的 GLSL 导出件（**可删**）

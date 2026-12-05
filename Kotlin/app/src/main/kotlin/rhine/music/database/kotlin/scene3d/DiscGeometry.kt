@@ -17,6 +17,13 @@ object DiscGeometry {
     const val HOLE_RADIUS = 0.085f
     const val SEGMENTS = 192
 
+    /**
+     * 曲目标签（贴纸）平面的卡片局部平移，对应 Qt SceneAppearance.cpp 里该部件的 localMatrix。
+     */
+    const val LABEL_OFFSET_X = -1.36f
+    const val LABEL_OFFSET_Y = 3.04f
+    const val LABEL_OFFSET_Z = 0.255f
+
     class Mesh(val vertices: FloatArray) {
         val vertexCount: Int get() = vertices.size / 8
     }
@@ -101,5 +108,64 @@ object DiscGeometry {
             data[cursor++] = 0f
         }
         return Mesh(data)
+    }
+
+    /**
+     * 带 UV 的平面，与 Qt/src/RhiScene.cpp 的 plane(x0, y0, x1, y1, z, ux, uy, uw, uh) 完全一致：
+     * u = (x - ux) / uw，v = (y - uy) / uh；v = 0 在下边（y0），v = 1 在上边（y1）。
+     * 顶点顺序与上面的 plane() 相同：两组三角形，法线 +Z。
+     */
+    fun planeUv(
+        x0: Float,
+        y0: Float,
+        x1: Float,
+        y1: Float,
+        z: Float,
+        ux: Float,
+        uy: Float,
+        uw: Float,
+        uh: Float,
+    ): Mesh {
+        val pts = arrayOf(
+            x0 to y0, x1 to y0, x1 to y1,
+            x0 to y0, x1 to y1, x0 to y1,
+        )
+        val data = FloatArray(pts.size * 8)
+        var cursor = 0
+        for ((vx, vy) in pts) {
+            data[cursor++] = vx
+            data[cursor++] = vy
+            data[cursor++] = z
+            data[cursor++] = 0f
+            data[cursor++] = 0f
+            data[cursor++] = 1f
+            data[cursor++] = if (uw != 0f) (vx - ux) / uw else 0f
+            data[cursor++] = if (uh != 0f) (vy - uy) / uh else 0f
+        }
+        return Mesh(data)
+    }
+
+    /**
+     * CD 盒正面的曲目标签（贴纸）平面。
+     *
+     * Qt 侧由两段拼成：
+     *  - 网格 musicLabelPlane = plane(-.83, .07, -.03, .29, 0, -.83, .07, .8, .22)（RhiScene.cpp）；
+     *  - 卡片局部平移 (-1.36, 3.04, 0.255)（SceneAppearance.cpp 里该部件的 localMatrix）。
+     *
+     * 合起来落在卡片局部坐标 x ∈ [-2.19, -1.39]、y ∈ [3.11, 3.33]、z = 0.255，
+     * 也就是盒子正面左上角那块 0.8 × 0.22 的贴纸位置（外壳正面在 z = 0.222）。
+     * 平移只改顶点位置，UV 保持 0..1 不变。
+     */
+    fun musicLabelPlane(): Mesh {
+        val mesh = planeUv(-0.83f, 0.07f, -0.03f, 0.29f, 0f, -0.83f, 0.07f, 0.8f, 0.22f)
+        val data = mesh.vertices
+        var cursor = 0
+        while (cursor < data.size) {
+            data[cursor] += LABEL_OFFSET_X
+            data[cursor + 1] += LABEL_OFFSET_Y
+            data[cursor + 2] += LABEL_OFFSET_Z
+            cursor += 8
+        }
+        return mesh
     }
 }

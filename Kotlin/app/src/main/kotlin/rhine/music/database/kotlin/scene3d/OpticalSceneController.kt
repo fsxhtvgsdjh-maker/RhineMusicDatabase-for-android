@@ -202,6 +202,10 @@ class OpticalSceneController {
     @Volatile
     var targetDetailMode: Boolean = false
 
+    /** 详情面板顶边占屏幕高度的比例（由 DetailSheet 布局回报；详情展开时 songPanelTop 收敛到该值）。 */
+    @Volatile
+    var panelTopRatio: Float = 0.51f
+
     @Volatile
     var detailScope: CdDetailScope = CdDetailScope.EXTENDED
 
@@ -1351,7 +1355,7 @@ class OpticalSceneController {
             fogFar = fogFar.toFloat(),
             theme = bgTheme.toFloat(),
             detail = detailF,
-            songPanelTop = lerp(0.58, 0.51, detail).toFloat(),
+            songPanelTop = lerp(0.58, panelTopRatio.toDouble(), detail).toFloat(),
             emitterWorld = actorModel,
             emitterInverse = actorModel.inverse(),
             lightPower = 1f,

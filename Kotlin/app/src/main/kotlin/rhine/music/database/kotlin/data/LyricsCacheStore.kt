@@ -52,6 +52,11 @@ class LyricsCacheStore(context: Context) {
         }
     }
 
+    /** 删除单曲缓存（「重新查找歌词」用：下一次读取必须回到网络）。 */
+    fun remove(key: String) {
+        runCatching { fileFor(key).delete() }
+    }
+
     fun sizeBytes(): Long = runCatching {
         if (!dir.isDirectory) 0L else dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
     }.getOrDefault(0L)

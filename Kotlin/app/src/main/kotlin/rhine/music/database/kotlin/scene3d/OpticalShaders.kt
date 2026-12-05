@@ -223,13 +223,28 @@ vec3 keyLight(vec3 base, float gloss) {
     return base * (0.55 + 0.45 * ndl) + vec3(spec);
 }
 
+// 正反面判据：不用 gl_FrontFacing。
+//
+// gl_FrontFacing 由 glFrontFace 设置与窗口空间绕序共同决定，而不同 GL 后端对同一份几何给出的
+// 结果相反（真机 Adreno 530 上 CW 正确、MuMu 模拟器上 CCW 正确），一旦猜错就会让玻璃壳整片发白。
+// 这里改用世界空间里的顶点法线与视线方向点积：结果只取决于几何与相机，与绕序约定无关。
+// 资产实测（archive-cassette.bin）里除 Frosted_Polymer 中层 156 个三角形外，绕序与顶点法线方向一致；
+// 零长度法线按正面处理，避免整片翻成背面。
+bool frontFacing() {
+    float len = length(v_normal);
+    if (len < 1e-5) {
+        return true;
+    }
+    return dot(v_normal / len, normalize(g.eye.xyz - v_world)) > 0.0;
+}
+
 void main() {
     float cardFade = clamp(1.0 - m.emission.z, 0.0, 1.0);
     vec2 surfaceUvDx = dFdx(v_surfaceUv);
     vec2 surfaceUvDy = dFdy(v_surfaceUv);
 
     if (m.flags.x == 1.0) {
-        if (!gl_FrontFacing && v_mode > 0.5) {
+        if (!frontFacing() && v_mode > 0.5) {
             vec3 paperBack = mix(vec3(0.82, 0.80, 0.76), vec3(0.15, 0.16, 0.17), v_theme);
             fragColor = vec4(linearColor(paperBack), v_quality * cardFade);
             return;
@@ -241,7 +256,7 @@ void main() {
         fragColor = vec4(rgb, ink.a * v_quality * cardFade);
         return;
     }
-    if (!gl_FrontFacing && v_mode > 0.5) {
+    if (!frontFacing() && v_mode > 0.5) {
         vec3 back = mix(m.color.rgb, m.darkColor.rgb, v_theme);
         back = mix(back, g.fogColor.xyz, smoothstep(g.fog.x, g.fog.y, v_viewZ));
         fragColor = vec4(back, m.color.a * cardFade);
@@ -297,7 +312,9 @@ void main() {
     if (m.flags.x == 3.0 && v_mode > 0.5) {
         vec3 n = normalize(v_normal);
         vec3 v = normalize(g.eye.xyz - v_world);
-        float ndv = clamp(dot(n, v), 0.0, 1.0);
+        // abs 是兜底：正常正面片元 dot > 0，abs 为恒等；万一有片元绕过判据进入这里，
+        // 也不会因为 clamp 到 0 而把 rim/fresnel 拉满成近白。
+        float ndv = clamp(abs(dot(n, v)), 0.0, 1.0);
         float fresnel = pow(1.0 - ndv, 5.0);
         float rim = pow(1.0 - ndv, 2.2);
         float edge = smoothstep(0.55, 0.98, rim);
