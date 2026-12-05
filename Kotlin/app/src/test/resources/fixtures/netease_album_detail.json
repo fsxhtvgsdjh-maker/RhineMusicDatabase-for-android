@@ -1,0 +1,55 @@
+{
+    "code":  200,
+    "album":  {
+                  "id":  18905,
+                  "name":  "叶惠美",
+                  "picUrl":  "https://p1.music.126.net/ZGffiDQZrGj5s_hnR1CNbg==/109951165566379710.jpg",
+                  "size":  11,
+                  "publishTime":  1059580800000,
+                  "type":  "专辑",
+                  "artists":  [
+                                  {
+                                      "id":  6452,
+                                      "name":  "周杰伦"
+                                  }
+                              ]
+              },
+    "songs":  [
+                  {
+                      "id":  186014,
+                      "name":  "以父之名",
+                      "dt":  342000,
+                      "ar":  [
+                                 {
+                                     "id":  6452,
+                                     "name":  "周杰伦"
+                                 }
+                             ],
+                      "al":  {
+                                 "id":  18905,
+                                 "name":  "叶惠美",
+                                 "picUrl":  "https://p1.music.126.net/ZGffiDQZrGj5s_hnR1CNbg==/109951165566379710.jpg"
+                             }
+                  },
+                  {
+                      "id":  186015,
+                      "name":  "懦夫",
+                      "dt":  218000,
+                      "ar":  [
+                                 {
+                                     "id":  6452,
+                                     "name":  "周杰伦"
+                                 },
+                                 {
+                                     "id":  0,
+                                     "name":  "余妮"
+                                 }
+                             ],
+                      "al":  {
+                                 "id":  18905,
+                                 "name":  "叶惠美",
+                                 "picUrl":  "https://p1.music.126.net/ZGffiDQZrGj5s_hnR1CNbg==/109951165566379710.jpg"
+                             }
+                  }
+              ]
+}

@@ -75,3 +75,8 @@ Thumbs.db
 /android-kotlin/local.properties
 /android-kotlin/**/build/
 
+/Kotlin/.gradle/
+/Kotlin/.cxx/
+/Kotlin/local.properties
+/Kotlin/**/build/
+

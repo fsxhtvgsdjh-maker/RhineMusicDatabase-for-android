@@ -1,0 +1,32 @@
+{
+    "code":  200,
+    "cat":  "鍏ㄩ儴",
+    "total":  500,
+    "more":  true,
+    "playlists":  [
+                      {
+                          "id":  6671216522,
+                          "name":  "捡钱的Penny祢的歌单",
+                          "coverImgUrl":  "http://p2.music.126.net/WsW5v606UdMxVzSWYWCvSw==/109951166327265012.jpg",
+                          "trackCount":  197,
+                          "playCount":  1774792,
+                          "subscribedCount":  28110,
+                          "creator":  {
+                                          "userId":  69204198,
+                                          "nickname":  "捡钱的Penny祢"
+                                      }
+                      },
+                      {
+                          "id":  5449543141,
+                          "name":  "花 影 海 夜 夏  | 荒岛自制卡带®",
+                          "coverImgUrl":  "http://p1.music.126.net/DhlmR-23waPFVFCN9eh5Sg==/109951165608963923.jpg",
+                          "trackCount":  30,
+                          "playCount":  1934254,
+                          "subscribedCount":  23843,
+                          "creator":  {
+                                          "userId":  249201615,
+                                          "nickname":  "虾米编辑部-虾小编"
+                                      }
+                      }
+                  ]
+}

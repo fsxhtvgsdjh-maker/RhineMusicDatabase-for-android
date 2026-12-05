@@ -1,0 +1,243 @@
+package rhine.music.database.kotlin.audio
+
+import android.content.ComponentName
+import android.content.Context
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
+
+/**
+ * 连接 RhineMediaService 的纯 Kotlin 播放控制器（支持锁屏/通知栏同步 + 样本级淡入淡出）。
+ */
+class RhineAudioPlayer(context: Context) {
+    private val appContext = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var mediaController: MediaController? = null
+
+    private data class PendingMedia(
+        val url: String,
+        val title: String,
+        val artist: String,
+        val album: String,
+        val coverUrl: String,
+    )
+
+    private var pendingMedia: PendingMedia? = null
+    private var pendingPause: Runnable? = null
+    private var volumeValue: Float = 1f
+
+    var onStateChanged: ((isPlaying: Boolean) -> Unit)? = null
+    var onTrackEnded: (() -> Unit)? = null
+
+    /** 系统媒体按键 / 通知栏按钮触发的「下一首」。 */
+    var onNextRequested: (() -> Unit)? = null
+
+    /** 系统媒体按键 / 通知栏按钮触发的「上一首」。 */
+    var onPrevRequested: (() -> Unit)? = null
+
+    /** 播放错误（可读文案）。 */
+    var onPlaybackError: ((message: String) -> Unit)? = null
+
+    /** 输出音量 0f..1f，作用到播放控制器。 */
+    var volume: Float
+        get() = volumeValue
+        set(value) {
+            volumeValue = value.coerceIn(0f, 1f)
+            runCatching { mediaController?.setVolume(volumeValue) }
+        }
+
+    val isPlaying: Boolean
+        get() = mediaController?.isPlaying == true
+
+    val currentPositionMs: Long
+        get() = (mediaController?.currentPosition ?: 0L).coerceAtLeast(0L)
+
+    val durationMs: Long
+        get() = (mediaController?.duration ?: 0L).let { if (it < 0L) 0L else it }
+
+    /** 最近一次派发的播放地址。 */
+    var currentUrl: String = ""
+        private set
+
+    init {
+        // 系统媒体按键的上一首 / 下一首路由到宿主回调。
+        RhineMediaService.onNextRequested = { runCatching { onNextRequested?.invoke() } }
+        RhineMediaService.onPrevRequested = { runCatching { onPrevRequested?.invoke() } }
+
+        val token = SessionToken(appContext, ComponentName(appContext, RhineMediaService::class.java))
+        val future = MediaController.Builder(appContext, token).buildAsync()
+        controllerFuture = future
+        future.addListener(
+            {
+                runCatching {
+                    val ctrl = future.get()
+                    mediaController = ctrl
+                    ctrl.addListener(object : Player.Listener {
+                        override fun onIsPlayingChanged(playing: Boolean) {
+                            runCatching { onStateChanged?.invoke(playing) }
+                        }
+
+                        override fun onPlaybackStateChanged(playbackState: Int) {
+                            if (playbackState == Player.STATE_ENDED) {
+                                runCatching { onTrackEnded?.invoke() }
+                            }
+                        }
+
+                        override fun onPlayerError(error: PlaybackException) {
+                            val message = describeError(error)
+                            runCatching { onPlaybackError?.invoke(message) }
+                        }
+                    })
+                    runCatching { ctrl.setVolume(volumeValue) }
+                    pendingMedia?.let { req ->
+                        pendingMedia = null
+                        dispatchPlay(ctrl, req)
+                    }
+                }
+            },
+            ContextCompat.getMainExecutor(appContext),
+        )
+    }
+
+    fun playTrack(
+        url: String,
+        title: String,
+        artist: String,
+        album: String = "",
+        coverUrl: String = "",
+    ) {
+        currentUrl = url
+        val req = PendingMedia(url, title, artist, album, coverUrl)
+        val ctrl = mediaController
+        if (ctrl == null) {
+            pendingMedia = req
+            return
+        }
+        dispatchPlay(ctrl, req)
+    }
+
+    fun playUrl(url: String) {
+        playTrack(url = url, title = "Rhine Lab Audio", artist = "Rhine Terminal")
+    }
+
+    private fun dispatchPlay(ctrl: MediaController, req: PendingMedia) {
+        val metaBuilder = MediaMetadata.Builder()
+            .setTitle(req.title)
+            .setArtist(req.artist)
+            .setAlbumTitle(req.album)
+        if (req.coverUrl.startsWith("http")) {
+            metaBuilder.setArtworkUri(Uri.parse(req.coverUrl))
+        }
+        val item = MediaItem.Builder()
+            .setUri(req.url)
+            .setMediaMetadata(metaBuilder.build())
+            .build()
+
+        RhineMediaService.fadeProcessor.triggerFadeIn(260L)
+        runCatching {
+            ctrl.setMediaItem(item)
+            ctrl.prepare()
+            ctrl.play()
+        }
+    }
+
+    /** 播放 / 暂停：暂停时先淡出再停，窗口内再次切换则取消暂停并淡入。 */
+    fun togglePlayPause() {
+        val ctrl = mediaController ?: return
+        val pending = pendingPause
+        if (pending != null) {
+            mainHandler.removeCallbacks(pending)
+            pendingPause = null
+            RhineMediaService.fadeProcessor.triggerFadeIn(180L)
+            if (!ctrl.isPlaying) {
+                runCatching { ctrl.play() }
+            }
+            return
+        }
+        if (ctrl.isPlaying) {
+            RhineMediaService.fadeProcessor.triggerFadeOut(160L)
+            val pauseTask = Runnable {
+                pendingPause = null
+                runCatching { mediaController?.pause() }
+            }
+            pendingPause = pauseTask
+            mainHandler.postDelayed(pauseTask, PAUSE_FADE_DELAY_MS)
+        } else if (ctrl.mediaItemCount > 0) {
+            RhineMediaService.fadeProcessor.triggerFadeIn(180L)
+            runCatching { ctrl.play() }
+        }
+    }
+
+    fun seekTo(positionMs: Long) {
+        val ctrl = mediaController ?: return
+        if (ctrl.mediaItemCount > 0) {
+            runCatching { ctrl.seekTo(positionMs.coerceAtLeast(0L)) }
+        }
+    }
+
+    /** 从头重播当前曲目（单曲循环使用）。 */
+    fun replayCurrent() {
+        val ctrl = mediaController ?: return
+        if (ctrl.mediaItemCount == 0) return
+        runCatching { ctrl.seekTo(0L) }
+        runCatching { ctrl.play() }
+    }
+
+    /** 停止播放并清空当前曲目。 */
+    fun stop() {
+        val ctrl = mediaController ?: return
+        runCatching { ctrl.stop() }
+        runCatching { ctrl.clearMediaItems() }
+        currentUrl = ""
+    }
+
+    /** 配置音频流缓存上限（MiB）；0 表示关闭缓存。 */
+    fun configureAudioCache(limitMb: Int) {
+        runCatching { RhineMediaService.applyCacheLimit(appContext, limitMb) }
+    }
+
+    /** 缓存占用字节数。 */
+    fun audioCacheBytes(): Long {
+        return runCatching { RhineMediaService.cacheSizeBytes() }.getOrDefault(0L)
+    }
+
+    /** 清空音频流缓存。 */
+    fun clearAudioCache() {
+        runCatching { RhineMediaService.clearCache() }
+    }
+
+    /** 当前曲目是否已完整缓存。 */
+    fun isCurrentCached(): Boolean {
+        return runCatching { RhineMediaService.isCached(currentUrl) }.getOrDefault(false)
+    }
+
+    fun release() {
+        pendingPause?.let { mainHandler.removeCallbacks(it) }
+        pendingPause = null
+        pendingMedia = null
+        RhineMediaService.onNextRequested = null
+        RhineMediaService.onPrevRequested = null
+        controllerFuture?.let { MediaController.releaseFuture(it) }
+        controllerFuture = null
+        mediaController = null
+    }
+
+    private fun describeError(error: PlaybackException): String {
+        val code = runCatching { error.errorCodeName }.getOrNull().orEmpty().ifBlank { "PLAYBACK_ERROR" }
+        val cause = error.cause?.message?.trim().orEmpty()
+        return if (cause.isEmpty()) code else "$code: $cause"
+    }
+
+    private companion object {
+        const val PAUSE_FADE_DELAY_MS = 180L
+    }
+}

@@ -1,0 +1,244 @@
+# 交接文档 · RMDKOTLIN（android-kotlin）
+
+> 更新时间：2026-12-05 23:59
+> 工作区：`E:/antigravity/upstream-v1.3.25/android-kotlin`（仓库根 `E:/antigravity/upstream-v1.3.25`）
+
+---
+
+## 1. 当前状态一句话
+
+RMDKOTLIN V1.1.0 正式版已签名出包（V1.0.0 曾在真机验证通过；V1.1.0 尚未上机验证）；
+**下一步是渲染性能剖析（已定方案、尚未动代码）与 Vulkan 后端（尚未开始，有架构前提待决策）**。
+
+---
+
+## 2. 本轮已完成
+
+### 2.1 开屏动画跑到左上角（已修复）
+
+- **根因**：`ui/BootOverlay.kt` 里 5 处 `withTransform { scale(...) }` 没传 pivot。
+  Compose 的 `DrawTransform.scale(scaleX, scaleY, pivot = center)` 默认绕**画布中心**缩放，
+  而开屏层是以左上角 (0,0) 为原点、按「舞台高度 = 1080」换算铺满全屏绘制的；手机端
+  `unit`（1 舞台单位对应的像素）> 1，于是整层被甩到屏幕左上方之外。
+- **修法**：5 处 `scale(...)` 全部显式传 `pivot = Offset.Zero`（外层舞台缩放、品牌三行 0.76、
+  scan 的 sceneScale、ringScale、PERMISSION 字形缩放）。
+- **验证**：真机抓 4 帧截图，圆圈扫描 / PERMISSION AUTHORIZED / 品牌三行 / 底部
+  POWERED BY / ENTER SYSTEM 全部归位；点 ENTER SYSTEM 热区（屏幕约 870,1713）可正常跳过。
+
+### 2.2 包名 / 版本 / 正式版签名
+
+| 项 | 旧值 | 新值 |
+|---|---|---|
+| applicationId | `rhine.music.database` | `com.rmdkotlin.app` |
+| 应用名（label） | Rhine Music | **RMDKOTLIN** |
+| versionCode / versionName | 10331 / `1.3.31-kt` | 110 / **`V1.1.0`** |
+| 签名 | `Rhine-Music-Database.key` | **`RMDKOTLIN-release.key`**（新建） |
+
+- 新密钥在仓库根：`RMDKOTLIN-release.key` + `RMDKOTLIN-release.key.password.key`
+  （PKCS12，alias `rmdkotlin-release`，RSA 4096，有效期至 2056-11-27，
+  SHA-256 `29:36:B1:D9:07:9B:75:1E:15:7C:83:8B:AA:A3:76:99:7A:10:16:4B:FE:88:75:26:96:85:0B:2E:AB:E3:D7:0A`）
+- ⚠️ 签名与旧正式版不同，**无法覆盖升级旧版**，需卸载后安装。
+- ⚠️ `.gitignore` 只忽略 `*.key`，**口令文件 `*.password.key` 不会被忽略，不要提交**。
+
+### 2.3 抗锯齿新增 TAA / FSR
+
+- `protocol/MusicModels.kt`：`AaMode` 追加 `TAA("taa")`、`FSR("fsr")`（追加在末尾，不影响已有 ordinal）。
+- `data/RhineSettingsStore.kt`：新增 `fsrSharpnessPercent`（默认 50，键 `fsr_sharpness_percent`）。
+- `scene3d/OpticalShaders.kt`：
+  - `FINAL_FRAG` 增加 `aaColor` / `useAa` / `skipAcrylic` 三个 uniform，一个着色器兼作
+    「LDR 中间结果」与「呈现」；
+  - 新增 `TAA_FRAG`、`EASU_FRAG`、`RCAS_FRAG`，移植自 `Qt/shaders/{taa,fsr1_easu,fsr1_rcas}.frag`。
+- `scene3d/OpticalArchiveRenderer.kt`：
+  - **TAA**：Halton(2,3) 8 相位抖动投影 + LDR 中间目标 + 历史双缓冲；历史按**深度 + 上一帧
+    viewProj** 做相机重投影（**没有**桌面版的 velocity 几何通道——那要多画一遍全部几何），
+    3×3 邻域夹紧，历史权重 0.9。深度用 `glBlitFramebuffer` 从场景 FBO 拷到深度纹理，
+    不改动原 FBO 的深度附件。
+  - **FSR**：LDR（渲染分辨率）→ EASU → 显示分辨率 → RCAS；锐度按 `Qt/src/fsr/FsrSharpness.h`
+    的 1/√放大倍数 衰减。
+  - 后处理着色器**按需创建**（`ensurePostPrograms()` + `runCatching`），失败只让 TAA / FSR
+    退回「关闭」，不影响启动。
+- `ui/TabScreens.kt`：抗锯齿下拉自动带出 TAA / FSR；TAA / FSR 各有一句说明文案；
+  FSR 模式多一行「FSR 锐化」步进器（±10%）。
+- `MainActivity.kt`：下发 `fsrSharpnessPercent`、新增 `onStepFsrSharpness` 回调、
+  版本号兜底字符串改 `V1.1.0`。
+
+---
+
+## 3. 真机验证结论
+
+**设备**：小米 MI 5s Plus（`lineage_natrium`），Android 15，1080×1920，density 420，
+adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
+
+- 安装、冷启动 848 ms，无 FATAL，进程常驻，logcat 无着色器编译/链接报错。
+- TAA / FSR 场景均正常渲染，无花屏 / 黑屏 / 错位；FSR 边缘比 TAA 更干净。
+
+### 帧率（渲染分辨率 60% → FBO 648×1152）
+
+| 抗锯齿模式 | FPS |
+|---|---|
+| 关闭 | 15 |
+| FXAA | 15 |
+| **TAA** | **15** |
+| **FSR** | **11** |
+
+→ TAA 在这台机器上几乎零开销；FSR 因 EASU + RCAS 跑在 1080×1920 全屏分辨率，约掉 27%。
+
+### 与手机上另一个版本对比
+
+手机上另装的是 **Qt 版**（包名 `rhine.music.database`，versionName 1.3.26，
+启动活动 `org.qtproject.qt.android.bindings.QtActivity`，后端 **Vulkan / Adreno 530**）。
+
+| | Qt 版 1.3.26 | Kotlin V1.1.0 |
+|---|---|---|
+| 渲染后端 | Vulkan | OpenGL ES 3.0 |
+| 空闲 | **2.0 FPS「按需休眠」**（帧间隔 973.8 ms，约 1 Hz 心跳，不是渲染速度） | 15 FPS（持续满帧渲染） |
+| 持续滚动列表 | **18.6 FPS**（渲染 75%，画质模式关闭，Draw calls 21，常驻内存 303.3 MiB，主进程 CPU 4.0%） | 15 FPS @60%（Hero 3 / Rack 244）<br>**11 FPS @75%**（810×1440，空闲 10 FPS，Hero 6 / Rack 238） |
+
+- **同为 810×1440 时，Kotlin 版比 Qt 版慢约 40%（11 vs 18.6 FPS）**。
+- Kotlin 版用 GLSurfaceView 持续渲染，空闲也满帧跑（费电）；Qt 版空闲几乎不画。
+- 非完全等价对比：后端不同（GLES 3.0 vs Vulkan）、场景实例数不同、Qt 侧「画质模式」为关闭。
+- 帧率随分辨率近似线性下降（60%→75% 像素 ×1.56，FPS 15→11）→ **主要是填充率瓶颈**。
+
+---
+
+## 4. 待办
+
+### 4.1 渲染性能剖析（**已完成**，工具已内置）
+
+**做法**：`OpticalArchiveRenderer` 增加 `profilingEnabled` 开关；开启后每段绘制后调 `glFinish()`，
+把每段的「CPU 提交」与「等待 GPU 完成」拆开计时，每 30 帧往 logcat 输出汇总（tag `RhineOpticalGLES3`）。
+开关入口：设置 → 09 性能与诊断 → **渲染剖析**（`renderProfiling` 设置项，键 `render_profiling`）。
+
+**实测结果**（648×1152，抗锯齿关闭，滚动列表时）：
+
+| 段 | CPU 提交 | GPU（排序前） | GPU（排序后） |
+|---|---|---|---|
+| prep | 0.01 ms | ~1 ms | ~0.03 ms |
+| floor | ~0.8 ms | ~5.9 ms | ~5.9 ms |
+| **rack（背景 CD 架）** | ~1.1 ms | **~47.5 ms** | **~31.6 ms** |
+| hero（精模 CD） | ~2.2 ms | ~3.9 ms | ~4.0 ms |
+| post（色调映射 + 亚克力） | ~0.7 ms | ~8.5 ms | ~8.6 ms |
+| **合计** | **~4.6 ms** | **~67 ms** | **~50 ms** |
+
+**结论**
+- **GPU 占 ~93%，CPU 只占 ~5 ms** —— 每帧 CPU 提交完全不是瓶颈，Vulkan 对此帮助有限。
+- **背景 CD 架一段独占 70% 的 GPU 时间**：244 个实例 × 3 个部件（Frosted / Ivory / Diffuser），
+  用的是最贵的表面着色器（3D 光场 + 法线图集），且实例按格子遍历顺序提交、没有深度排序，
+  远处卡片先画、近处再整片盖掉，等于白算。
+- **已落地的优化**：`drawRackInstances` 按到相机距离**从近到远排序**后提交，利用 early-z。
+  rack 段 GPU 47.5 → 31.6 ms（−33%），整帧 78 → 61 ms，滚动帧率 15 → 16 FPS。
+- 排序后 rack 仍占 GPU 的 63%，**下一笔大优化是给背景架做降级着色**（见 4.3）。
+
+### 4.2 Vulkan 后端（尚未开始 · 有架构前提待决策）
+
+⚠️ **关键前提：Kotlin 无法直接调用 Vulkan**——它是 `libvulkan.so` 的 C API，JVM 侧必须经 JNI。
+可选路线：
+
+| 路线 | 说明 | 代价 |
+|---|---|---|
+| A. JNI + C++/NDK | 常规做法；工程需新增 CMake + NDK 构建链 | **打破本工程「纯 Kotlin 架构重写」的定位**；工作量最大（管线/描述符/SPIR-V/纹理上传/实例化绘制/深度/混合全量移植） |
+| B. JNA 映射 `libvulkan.so` | 不写 C++ | 需手工映射上百个 Vulkan 结构体，Android 上有兼容与性能风险 |
+| C. 不上 Vulkan，改为优化 GLES | 剖析后针对热点优化 | 可能追不平 Vulkan 的 40% 差距，但不破坏架构 |
+
+**建议先做完 4.1 的剖析再定**：如果瓶颈在着色器/填充率，GLES 侧优化可能就能追回大部分差距；
+如果瓶颈在每帧 CPU 提交或驱动路径，Vulkan 的收益才确定。
+
+### 4.3 其它可选优化（按剖析结论排序）
+
+1. **背景架降级着色**（最大剩余项，rack 仍占 GPU 63%）：背景实例当前与精模共用最贵的表面着色器，
+   可为背景架出一个精简变体（省掉 3D 光场采样 / 法线图集 / 透射分支），预计再砍 10~20 ms；
+   需保证观感与桌面版一致。
+2. **post 段精简**（8.5 ms）：`FINAL_FRAG` 的 soften 是 4~8 次采样，底部亚克力 frosted 是 5 次采样。
+3. **空闲按需渲染**（省电降温，不提升滚动帧率）。
+4. **削减每帧实例数**（背景 Rack 约 238~244 个）。
+
+### 4.4 正式包状态
+
+`output/RMDKOTLIN.V1.1.0-android-arm64-v8a-signed.apk` 已包含 TAA / FSR、渲染剖析开关与实例前向排序
+（签名校验通过：`CN=RMDKOTLIN`，SHA-256 `2936b1d9…e3d70a`）。
+
+---
+
+## 5. 关键坑（踩过的，别再踩）
+
+1. **GLSL ES 3.00 不做 int→float 隐式转换**。从桌面 GLSL 440 直接搬过来的 `(1 - pp.x)`、
+   `float len = 0;` 在设备上**编译失败**。必须写 `1.0` / `0.0`。
+2. **可选渲染路径不要在启动路径上硬失败**。后处理着色器曾被写成启动时无条件创建，
+   `createProgram` 失败直接抛异常 → 应用启动即崩（与当前选的抗锯齿模式无关）。
+   现已改为按需创建 + `runCatching` 降级。
+3. **新增着色器先离线校验再装机**。用 NDK 自带
+   `ndk/27.2.12479018/shader-tools/windows-x86_64/glslc.exe`；
+   它固定输出 SPIR-V，所以 `#version 310`、`location`、`binding` 这几类报错是**噪声**
+   （原有的 SURFACE / QUAD 着色器同样会报），要过滤后只看真实语法错误。
+4. **`adb root` 会让这台手机从 USB 设备列表彻底掉线**，需要重插数据线并重新授权。
+   改设置项一律用 `adb shell input tap / swipe`。
+5. **Qt 版列表滑动带惯性**，一次快速 swipe 会甩到页面底部；定位要用慢速 swipe（duration ≥ 500 ms）。
+6. **Git Bash 路径转换**：`/sdcard/x.png` 会被当本地路径改写，必须 `export MSYS_NO_PATHCONV=1`；
+   `adb pull` 的本地路径要用 Windows 绝对路径（`E:/...`），不要用 `/tmp`。
+7. **共享资源依赖**：`app/build.gradle.kts` 的 `syncRhineAssets` 要求
+   `repoRoot/output/android-resources` 存在，否则构建失败。
+
+---
+
+## 6. 环境与常用命令
+
+```bash
+# 环境
+SDK="C:/Users/92990/Documents/kimi/tasks/2026-10-28/14-45-10-fd450ae6/tools/android-sdk"
+ADB="$SDK/platform-tools/adb.exe"
+export MSYS_NO_PATHCONV=1
+
+# 构建正式版并出包
+cd E:/antigravity/upstream-v1.3.25/android-kotlin
+./gradlew :app:assembleRelease
+cp app/build/outputs/apk/release/app-release.apk \
+   "E:/antigravity/upstream-v1.3.25/output/RMDKOTLIN.V1.1.0-android-arm64-v8a-signed.apk"
+
+# 安装 / 启动
+"$ADB" install -r "E:/antigravity/upstream-v1.3.25/output/RMDKOTLIN.V1.1.0-android-arm64-v8a-signed.apk"
+"$ADB" shell am start -W -n com.rmdkotlin.app/rhine.music.database.kotlin.MainActivity
+
+# 截图
+"$ADB" shell screencap -p /sdcard/x.png
+"$ADB" pull /sdcard/x.png "E:/antigravity/upstream-v1.3.25/output/aa-test/x.png"
+
+# 抓崩溃 / 着色器报错
+"$ADB" logcat -d -t 400 | grep -i -E "FATAL|AndroidRuntime|Shader compile|Program link|RhineOptical"
+
+# 着色器离线校验：从 OpticalShaders.kt 提取 const val 原始字符串（替换 $COMMON_BLOCK）后
+#   glslc -fshader-stage=fragment --target-env=opengl X.frag -o /dev/null
+```
+
+**JDK**：`C:/Program Files/Java/jdk-21.0.11`（keytool / javap 在此，`javapath` 里没有 keytool）。
+
+---
+
+## 7. 本轮改动文件清单
+
+| 文件 | 改动 |
+|---|---|
+| `app/src/main/kotlin/.../ui/BootOverlay.kt` | 5 处 `scale` 传 `pivot = Offset.Zero` |
+| `app/build.gradle.kts` | applicationId / versionCode / versionName / signingConfig（`rmdKotlinRelease`） |
+| `app/src/main/AndroidManifest.xml` | `android:label="RMDKOTLIN"` |
+| `.../MainActivity.kt` | 版本号兜底、FSR 锐化下发与回调 |
+| `.../protocol/MusicModels.kt` | `AaMode` 增加 TAA / FSR |
+| `.../data/RhineSettingsStore.kt` | `fsrSharpnessPercent` 读写；新增 `renderProfiling` |
+| `.../scene3d/OpticalShaders.kt` | `FINAL_FRAG` 三 uniform；新增 `TAA_FRAG` / `EASU_FRAG` / `RCAS_FRAG` |
+| `.../scene3d/OpticalArchiveRenderer.kt` | 深度拷贝、抖动、LDR / TAA 历史 / FSR 目标与各 pass、按需创建着色器；**渲染剖析埋点**；**背景实例前向排序** |
+| `.../ui/TabScreens.kt` | 抗锯齿说明文案、FSR 锐化步进器、`onStepFsrSharpness`；新增「渲染剖析」行与 `onSelectRenderProfiling` |
+
+**产物与临时文件**
+- `output/RMDKOTLIN.V1.1.0-android-arm64-v8a-signed.apk` — 正式版交付物
+- `output/boot-test/` — 开屏验证截图
+- `output/aa-test/` — TAA / FSR / 帧率对比截图
+- `output/shader-check/` — 离线校验用的 GLSL 导出件（**可删**）
+
+**会话记忆**：`.workbuddy/memory/2026-12-05.md`
+
+---
+
+## 8. 手机上的当前状态
+
+- `com.rmdkotlin.app`（RMDKOTLIN V1.0.0）：抗锯齿 = 关闭，渲染分辨率 = 60%，
+  **实时性能诊断面板 = 显示**（剖析/对比时打开的，不需要可关）。
+- `rhine.music.database`（Qt 版 1.3.26）：它的性能面板已关闭。

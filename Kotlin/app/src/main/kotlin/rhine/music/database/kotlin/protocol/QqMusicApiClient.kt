@@ -1,0 +1,746 @@
+package rhine.music.database.kotlin.protocol
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import java.util.Base64
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.FormBody
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+/**
+ * 纯 Kotlin QQ 音乐协议客户端（对标 Rhine-Plugin-Market plugins/qq/plugin.cjs）。
+ * 基于 https://u.y.qq.com/cgi-bin/musicu.fcg + c.y.qq.com 歌词 + ssl.ptlogin2.qq.com 扫码体系。
+ */
+class QqMusicApiClient(
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .build(),
+) : MusicSource {
+    override val platform: MusicPlatform = MusicPlatform.QQ
+
+    private val musicuUrl = "https://u.y.qq.com/cgi-bin/musicu.fcg"
+    private val lyricUrl = "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg"
+    private val ptloginHost = "https://ssl.ptlogin2.qq.com"
+    private val connectClientId = "100497308"
+    private val ptloginAppId = "716027609"
+
+    private var uin: String = ""
+    private var musicKey: String = ""
+    private var rawCookie: String = ""
+
+    data class QqQrChallenge(
+        val qrSig: String,
+        val bitmap: Bitmap?,
+    )
+
+    @Synchronized
+    fun setCredentialCookie(cookie: String) {
+        rawCookie = cookie.trim()
+        val parsed = parseCookieString(rawCookie)
+        uin = parsed["uin"].orEmpty().ifBlank { parsed["musicid"].orEmpty() }.removePrefix("o").trimStart('0')
+        musicKey = parsed["qm_keyst"].orEmpty()
+            .ifBlank { parsed["qqmusic_key"].orEmpty() }
+            .ifBlank { parsed["musickey"].orEmpty() }
+    }
+
+    @Synchronized
+    fun getCredentialSummary(): PlatformAuthSession {
+        return if (hasCredential()) {
+            PlatformAuthSession(
+                cookieOrToken = rawCookie,
+                accountLabel = "QQ 音乐 (${uin})",
+            )
+        } else {
+            PlatformAuthSession()
+        }
+    }
+
+    @Synchronized
+    fun hasCredential(): Boolean = uin.isNotBlank() && musicKey.isNotBlank()
+
+    suspend fun fetchToplists(): List<MusicPlaylistSummary> = withContext(Dispatchers.IO) {
+        val resp = callMusicu(
+            module = "musicToplist.ToplistInfoServer",
+            method = "GetAll",
+            param = JSONObject(),
+        )
+        val groups = resp.optJSONArray("group") ?: return@withContext emptyList()
+        val out = ArrayList<MusicPlaylistSummary>()
+        for (g in 0 until groups.length()) {
+            val group = groups.optJSONObject(g) ?: continue
+            val list = group.optJSONArray("toplist") ?: continue
+            for (t in 0 until list.length()) {
+                val item = list.optJSONObject(t) ?: continue
+                val topId = item.optInt("topId", 0)
+                if (topId <= 0) continue
+                val title = item.optString("title")
+                val cover = item.optString("headPicUrl")
+                    .ifBlank { item.optString("frontPicUrl") }
+                    .ifBlank { item.optString("musichallPicUrl") }
+                    .replace("http://", "https://")
+                val totalNum = item.optInt("totalNum", 20)
+                val updateTime = item.optString("updateTime")
+                out += MusicPlaylistSummary(
+                    id = topId.toString(),
+                    title = title,
+                    creator = if (updateTime.isNotBlank()) "巅峰榜单 · 更新于 $updateTime" else "QQ 音乐巅峰榜",
+                    coverUrl = cover,
+                    trackCount = totalNum,
+                    platform = MusicPlatform.QQ,
+                )
+            }
+        }
+        out
+    }
+
+    suspend fun fetchToplistTracks(topId: Int = 26, limit: Int = 30): List<MusicTrack> = withContext(Dispatchers.IO) {
+        val resp = callMusicu(
+            module = "musicToplist.ToplistInfoServer",
+            method = "GetDetail",
+            param = JSONObject()
+                .put("topid", topId)
+                .put("offset", 0)
+                .put("num", limit)
+                .put("period", ""),
+        )
+        val songList = resp.optJSONArray("songInfoList") ?: return@withContext emptyList()
+        parseMusicuSongs(songList)
+    }
+
+    /**
+     * 单曲搜索（兼容旧接口，内部走 [search]）。
+     */
+    suspend fun searchSongs(keyword: String, limit: Int = 30): List<MusicTrack> =
+        search(keyword, SearchType.SONG, 1, limit).tracks
+
+    /**
+     * 多类型分页搜索：单曲走 Lite 接口，专辑 / 歌手 / 歌单走桌面端检索接口。
+     * 桌面端接口在未登录或被风控时会返回空列表，此时返回空的 [SearchResult]。
+     */
+    override suspend fun search(
+        query: String,
+        type: SearchType,
+        page: Int,
+        pageSize: Int,
+    ): SearchResult = withContext(Dispatchers.IO) {
+        val q = query.trim()
+        if (q.isEmpty()) return@withContext SearchResult(type = type, page = page, pageSize = pageSize)
+        if (type == SearchType.SONG) {
+            val tracks = searchSongsInternal(q, pageSize, page)
+            return@withContext SearchResult(
+                type = type,
+                tracks = tracks,
+                page = page,
+                pageSize = pageSize,
+                total = tracks.size,
+            )
+        }
+        val data = runCatching {
+            callMusicu(
+                module = "music.search.SearchCgiService",
+                method = "DoSearchForQQMusicDesktop",
+                param = JSONObject()
+                    .put("search_id", newSearchId())
+                    .put("remoteplace", "txt.yqq.top")
+                    .put("query", q)
+                    .put("search_type", desktopSearchType(type))
+                    .put("num_per_page", pageSize)
+                    .put("page_num", page)
+                    .put("highlight", 0)
+                    .put("nqc_flag", 0)
+                    .put("page_id", 1)
+                    .put("grp", 1)
+                    .put("grp2", 1),
+            )
+        }.getOrNull() ?: return@withContext SearchResult(type = type, page = page, pageSize = pageSize)
+        val body = data.optJSONObject("body")
+        when (type) {
+            SearchType.ALBUM -> {
+                val albums = parseDesktopAlbums(body?.optJSONObject("album")?.optJSONArray("list"))
+                SearchResult(type = type, albums = albums, page = page, pageSize = pageSize, total = albums.size)
+            }
+            SearchType.ARTIST -> {
+                val artists = parseDesktopArtists(body?.optJSONObject("singer")?.optJSONArray("list"))
+                SearchResult(type = type, artists = artists, page = page, pageSize = pageSize, total = artists.size)
+            }
+            SearchType.PLAYLIST -> {
+                val playlists = parseDesktopPlaylists(body?.optJSONObject("songlist")?.optJSONArray("list"))
+                SearchResult(type = type, playlists = playlists, page = page, pageSize = pageSize, total = playlists.size)
+            }
+            else -> SearchResult(type = type, page = page, pageSize = pageSize)
+        }
+    }
+
+    /**
+     * 歌单曲目（legacy fcg_v8_playlist_read 接口，失败时返回空列表）。
+     */
+    override suspend fun fetchPlaylistTracks(playlistId: String): List<MusicTrack> = withContext(Dispatchers.IO) {
+        val id = playlistId.trim()
+        if (id.isEmpty()) return@withContext emptyList()
+        val url = "https://c.y.qq.com/q/base/fcgi-bin/fcg_v8_playlist_read.fcg" +
+            "?disstid=$id&format=json&inCharset=utf8&outCharset=utf-8"
+        val body = runCatching { getJsonText(url) }.getOrDefault("")
+        if (body.isBlank()) return@withContext emptyList()
+        val data = runCatching { JSONObject(body).optJSONObject("data") }.getOrNull()
+            ?: return@withContext emptyList()
+        val arr = data.optJSONArray("songlist") ?: return@withContext emptyList()
+        parseMusicuSongs(arr)
+    }
+
+    /**
+     * 专辑曲目（fcg_v8_album_info_cp 接口）。
+     */
+    override suspend fun fetchAlbumTracks(albumId: String): List<MusicTrack> = withContext(Dispatchers.IO) {
+        val id = albumId.trim()
+        if (id.isEmpty()) return@withContext emptyList()
+        val url = "https://c.y.qq.com/v8/fcg-bin/fcg_v8_album_info_cp.fcg?albummid=$id&format=json"
+        val body = runCatching { getJsonText(url) }.getOrDefault("")
+        if (body.isBlank()) return@withContext emptyList()
+        val data = runCatching { JSONObject(body).optJSONObject("data") }.getOrNull()
+            ?: return@withContext emptyList()
+        val arr = data.optJSONArray("list") ?: return@withContext emptyList()
+        parseMusicuSongs(arr)
+    }
+
+    /**
+     * 歌手歌曲（musicu SingerSongList 接口，未登录或被风控时返回空结果）。
+     */
+    override suspend fun fetchArtistSongs(
+        artistId: String,
+        page: Int,
+        pageSize: Int,
+    ): SearchResult = withContext(Dispatchers.IO) {
+        val id = artistId.trim()
+        if (id.isEmpty()) return@withContext SearchResult(type = SearchType.SONG, page = page, pageSize = pageSize)
+        val data = runCatching {
+            callMusicu(
+                module = "music.singer.SingerSongList",
+                method = "GetSingerSongList",
+                param = JSONObject()
+                    .put("singerMid", id)
+                    .put("begin", (page - 1).coerceAtLeast(0) * pageSize)
+                    .put("num", pageSize)
+                    .put("order", 1)
+                    .put("search", 0)
+                    .put("song_begin", (page - 1).coerceAtLeast(0) * pageSize)
+                    .put("song_num", pageSize),
+            )
+        }.getOrNull() ?: return@withContext SearchResult(type = SearchType.SONG, page = page, pageSize = pageSize)
+        val arr = data.optJSONArray("songList")
+            ?: data.optJSONArray("songlist")
+            ?: data.optJSONArray("list")
+        val tracks = arr?.let { parseMusicuSongs(it) }.orEmpty()
+        SearchResult(type = SearchType.SONG, tracks = tracks, page = page, pageSize = pageSize, total = tracks.size)
+    }
+
+    /**
+     * QQ 暂未提供稳定的歌手专辑接口，返回空结果。
+     */
+    override suspend fun fetchArtistAlbums(
+        artistId: String,
+        page: Int,
+        pageSize: Int,
+    ): SearchResult = withContext(Dispatchers.IO) {
+        SearchResult(type = SearchType.ALBUM, page = page, pageSize = pageSize)
+    }
+
+    /**
+     * QQ 评论接口需要登录态与风控参数，当前返回空列表。
+     */
+    override suspend fun fetchComments(
+        trackId: String,
+        hot: Boolean,
+        page: Int,
+        pageSize: Int,
+    ): List<MusicComment> = withContext(Dispatchers.IO) {
+        emptyList()
+    }
+
+    private suspend fun searchSongsInternal(keyword: String, limit: Int, page: Int): List<MusicTrack> {
+        val q = keyword.trim()
+        if (q.isEmpty()) return emptyList()
+        val searchType = if (hasCredential()) 0 else 7
+        val data = runCatching {
+            callMusicu(
+                module = "music.search.SearchCgiService",
+                method = "DoSearchForQQMusicLite",
+                param = JSONObject()
+                    .put("search_id", newSearchId())
+                    .put("remoteplace", "search.android.keyboard")
+                    .put("query", q)
+                    .put("search_type", searchType)
+                    .put("num_per_page", limit)
+                    .put("page_num", page.coerceAtLeast(1))
+                    .put("highlight", 0)
+                    .put("nqc_flag", 0)
+                    .put("page_id", 1)
+                    .put("grp", 1),
+            )
+        }.getOrNull() ?: return emptyList()
+        val arr = data.optJSONObject("body")?.optJSONArray("item_song") ?: return emptyList()
+        return parseMusicuSongs(arr)
+    }
+
+    private fun newSearchId(): String =
+        "${(1..9).random()}${(1..17).map { (0..9).random() }.joinToString("")}"
+
+    private fun desktopSearchType(type: SearchType): Int = when (type) {
+        SearchType.SONG -> 0
+        SearchType.ARTIST -> 2
+        SearchType.PLAYLIST -> 3
+        SearchType.ALBUM -> 8
+    }
+
+    suspend fun resolvePlayback(track: MusicTrack, quality: SoundQuality): ResolvedPlaybackSource =
+        withContext(Dispatchers.IO) {
+            val mid = track.id
+            val mediaMid = track.mediaMid.ifBlank { mid }
+            val guid = UUID.randomUUID().toString().replace("-", "")
+
+            val candidates = when (quality) {
+                SoundQuality.HIRES, SoundQuality.LOSSLESS -> listOf("F000" to ".flac", "M800" to ".mp3", "M500" to ".mp3", "C400" to ".m4a")
+                SoundQuality.EXHIGH -> listOf("M800" to ".mp3", "M500" to ".mp3", "C400" to ".m4a")
+                SoundQuality.STANDARD -> listOf("M500" to ".mp3", "C400" to ".m4a")
+            }
+
+            var resolvedUrl = ""
+            var tag = "QQ · 128K"
+
+            // 1. 尝试正式品质 VKey
+            for ((prefix, ext) in candidates) {
+                val url = queryVkeyUrl(mid, "$prefix$mid$mediaMid$ext", guid)
+                if (url.isNotEmpty()) {
+                    resolvedUrl = url
+                    tag = when (prefix) {
+                        "F000" -> "QQ · FLAC"
+                        "M800" -> "QQ · 320K"
+                        "C400" -> "QQ · M4A"
+                        else -> "QQ · 128K"
+                    }
+                    break
+                }
+            }
+
+            // 2. 若未登录或受限，回退试听片段 RS02
+            if (resolvedUrl.isEmpty()) {
+                val preview = queryVkeyUrl(mid, "RS02$mediaMid.mp3", guid)
+                if (preview.isNotEmpty()) {
+                    resolvedUrl = preview
+                    tag = "QQ · 试听"
+                }
+            }
+
+            val document = runCatching { fetchLyricDocument(mid) }.getOrDefault(LyricDocument.EMPTY)
+            ResolvedPlaybackSource(
+                streamUrl = resolvedUrl,
+                coverUrl = track.coverUrl,
+                albumName = track.album,
+                lrcText = document.raw,
+                qualityTag = tag,
+                lyrics = document,
+            )
+        }
+
+    private fun queryVkeyUrl(songmid: String, filename: String, guid: String): String {
+        val resp = runCatching {
+            callMusicu(
+                module = "music.vkey.GetVkey",
+                method = "UrlGetVkey",
+                param = JSONObject()
+                    .put("filename", JSONArray().put(filename))
+                    .put("guid", guid)
+                    .put("songmid", JSONArray().put(songmid))
+                    .put("songtype", JSONArray().put(0))
+                    .put("uin", uin.ifBlank { "0" })
+                    .put("ctx", 0),
+            )
+        }.getOrNull() ?: return ""
+
+        val info = resp.optJSONArray("midurlinfo")?.optJSONObject(0) ?: return ""
+        val purl = info.optString("purl")
+        if (purl.isBlank()) return ""
+
+        val sipArr = resp.optJSONArray("sip")
+        var domain = "https://dl.stream.qqmusic.qq.com/"
+        if (sipArr != null && sipArr.length() > 0) {
+            val cand = (0 until sipArr.length())
+                .map { sipArr.optString(it) }
+                .firstOrNull { it.startsWith("http") && !it.startsWith("http://ws") }
+                ?: sipArr.optString(0)
+            if (cand.startsWith("http")) {
+                domain = if (cand.endsWith("/")) cand else "$cand/"
+            }
+        }
+        return "$domain$purl"
+    }
+
+    /**
+     * 拉取歌曲歌词（base64 编码的主 LRC）。
+     */
+    suspend fun fetchLyrics(songmid: String): String = withContext(Dispatchers.IO) {
+        val obj = runCatching { fetchLyricResponse(songmid) }.getOrNull() ?: return@withContext ""
+        decodeBase64Text(obj.optString("lyric"))
+    }
+
+    /**
+     * 拉取歌曲歌词文档：主 LRC（lyric）+ 翻译（trans）。
+     */
+    suspend fun fetchLyricDocument(songmid: String): LyricDocument = withContext(Dispatchers.IO) {
+        val obj = runCatching { fetchLyricResponse(songmid) }.getOrNull()
+            ?: return@withContext LyricDocument.EMPTY
+        val lyric = decodeBase64Text(obj.optString("lyric"))
+        val translation = decodeBase64Text(obj.optString("trans"))
+        LyricsParser.parse(raw = lyric, translationRaw = translation)
+    }
+
+    private suspend fun fetchLyricResponse(songmid: String): JSONObject {
+        val url = "$lyricUrl?songmid=${urlEnc(songmid)}&format=json&outCharset=utf-8&pcachetime=${System.currentTimeMillis()}"
+        val req = Request.Builder()
+            .url(url)
+            .header("Referer", "https://y.qq.com/")
+            .header("User-Agent", "okhttp/3.14.9")
+            .build()
+        client.newCall(req).execute().use { res ->
+            val body = res.body?.string().orEmpty()
+            if (!body.trimStart().startsWith("{")) return JSONObject()
+            return JSONObject(body)
+        }
+    }
+
+    private suspend fun getJsonText(url: String): String {
+        val req = Request.Builder()
+            .url(url)
+            .header("Referer", "https://y.qq.com/")
+            .header("User-Agent", "Mozilla/5.0")
+            .build()
+        return client.newCall(req).execute().use { res -> res.body?.string().orEmpty() }
+    }
+
+    private fun decodeBase64Text(raw: String): String {
+        if (raw.isBlank()) return ""
+        return runCatching {
+            val clean = raw.replace("\r", "").replace("\n", "").trim()
+            String(Base64.getDecoder().decode(clean), Charsets.UTF_8)
+        }.getOrDefault("")
+    }
+
+    suspend fun createPtloginQr(): QqQrChallenge = withContext(Dispatchers.IO) {
+        val url = "$ptloginHost/ssl/ptqrshow?appid=$ptloginAppId&e=2&l=M&s=3&d=72&v=4" +
+            "&t=${Math.random()}&daid=383&pt_3rd_aid=$connectClientId" +
+            "&u1=${urlEnc("https://graph.qq.com/oauth2.0/login_jump")}"
+        val req = Request.Builder().url(url).build()
+        client.newCall(req).execute().use { res ->
+            val qrSig = res.headers("Set-Cookie")
+                .firstNotNullOfOrNull { line ->
+                    val pair = line.substringBefore(';').trim()
+                    if (pair.startsWith("qrsig=")) pair.substringAfter("qrsig=") else null
+                }.orEmpty()
+            val bytes = res.body?.bytes()
+            val bmp = bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+            QqQrChallenge(qrSig = qrSig, bitmap = bmp)
+        }
+    }
+
+    suspend fun checkPtloginQr(qrSig: String): NeteaseQrCheckResult = withContext(Dispatchers.IO) {
+        if (qrSig.isBlank()) return@withContext NeteaseQrCheckResult(800, "二维码参数无效")
+        val url = "$ptloginHost/ssl/ptqrlogin?u1=${urlEnc("https://graph.qq.com/oauth2.0/login_jump")}" +
+            "&from_ui=1&aid=$ptloginAppId&daid=383&pt_3rd_aid=$connectClientId&ptqrtoken=${hash33(qrSig, 0)}"
+        val req = Request.Builder()
+            .url(url)
+            .header("Cookie", "qrsig=$qrSig")
+            .build()
+        val rawText = client.newCall(req).execute().use { res -> res.body?.string().orEmpty() }
+        val inner = Regex("""ptuiCB\((.*)\)""", RegexOption.DOT_MATCHES_ALL).find(rawText)?.groupValues?.get(1)
+            ?: return@withContext NeteaseQrCheckResult(801, "等待扫码中...")
+        val args = Regex("""'([^']*)'""").findAll(inner).map { it.groupValues[1] }.toList()
+        val code = args.getOrNull(0)?.toIntOrNull() ?: 66
+        when (code) {
+            66 -> NeteaseQrCheckResult(801, "请使用手机 QQ 扫码确认")
+            67 -> NeteaseQrCheckResult(802, "已扫码，请在手机端确认登录")
+            65 -> NeteaseQrCheckResult(800, "二维码已过期，点击刷新")
+            0 -> {
+                val sigUrl = args.getOrNull(2).orEmpty()
+                val cookie = runCatching { exchangeCredential(sigUrl) }.getOrDefault("")
+                if (cookie.isNotBlank()) {
+                    setCredentialCookie(cookie)
+                    NeteaseQrCheckResult(803, "QQ 登录成功", cookie)
+                } else {
+                    NeteaseQrCheckResult(800, "换取凭据失败，可改用 Cookie 导入")
+                }
+            }
+            else -> NeteaseQrCheckResult(801, args.getOrNull(4).orEmpty().ifBlank { "扫码状态: $code" })
+        }
+    }
+
+    private fun exchangeCredential(checkSigUrl: String): String {
+        if (!checkSigUrl.startsWith("https://")) return ""
+        val checked = client.newCall(Request.Builder().url(checkSigUrl).build()).execute()
+        val graphCookies = checked.headers("Set-Cookie").map { it.substringBefore(';').trim() }
+        val pUin = graphCookies.firstOrNull { it.startsWith("p_uin=") }?.substringAfter("=").orEmpty()
+        val pSkey = graphCookies.firstOrNull { it.startsWith("p_skey=") }?.substringAfter("=").orEmpty()
+        val oauthTok = graphCookies.firstOrNull { it.startsWith("pt_oauth_token=") }?.substringAfter("=").orEmpty()
+        checked.close()
+        if (pSkey.isBlank()) return ""
+
+        val graphCookieHeader = "p_uin=$pUin; p_skey=$pSkey; pt_oauth_token=$oauthTok"
+        val state = UUID.randomUUID().toString().replace("-", "")
+        val redirectUri = "https://y.qq.com/portal/wx_redirect.html?login_type=1&surl=${urlEnc("https://y.qq.com/")}"
+        val authForm = FormBody.Builder()
+            .add("response_type", "code")
+            .add("client_id", connectClientId)
+            .add("redirect_uri", redirectUri)
+            .add("scope", "get_user_info,get_app_friends")
+            .add("state", state)
+            .add("switch", "")
+            .add("from_ptlogin", "1")
+            .add("src", "1")
+            .add("update_auth", "1")
+            .add("openapi", "1010_1030")
+            .add("g_tk", hash33(pSkey, 5381).toString())
+            .add("auth_time", System.currentTimeMillis().toString())
+            .add("ui", UUID.randomUUID().toString())
+            .build()
+        val authRes = client.newCall(
+            Request.Builder()
+                .url("https://graph.qq.com/oauth2.0/authorize")
+                .header("Cookie", graphCookieHeader)
+                .post(authForm)
+                .build(),
+        ).execute()
+        val location = authRes.header("Location").orEmpty()
+        authRes.close()
+        val authCode = Regex("""[?&]code=([A-F0-9]+)""").find(location)?.groupValues?.get(1).orEmpty()
+        if (authCode.isBlank()) return ""
+
+        val exchangeBody = JSONObject()
+            .put("comm", JSONObject().put("g_tk", 5381).put("platform", "yqq").put("ct", 24).put("cv", 0))
+            .put(
+                "req",
+                JSONObject()
+                    .put("module", "QQConnectLogin.LoginServer")
+                    .put("method", "QQLogin")
+                    .put("param", JSONObject().put("code", authCode)),
+            )
+        val loginRes = client.newCall(
+            Request.Builder()
+                .url(musicuUrl)
+                .post(exchangeBody.toString().toRequestBody("application/x-www-form-urlencoded".toMediaType()))
+                .build(),
+        ).execute()
+        val txt = loginRes.body?.string().orEmpty()
+        loginRes.close()
+        val data = JSONObject(txt).optJSONObject("req")?.optJSONObject("data") ?: return ""
+        val mid = data.optLong("musicid", 0L)
+        val mkey = data.optString("musickey")
+        if (mid <= 0L || mkey.isBlank()) return ""
+        return "uin=$mid; qm_keyst=$mkey"
+    }
+
+    private fun callMusicu(module: String, method: String, param: JSONObject): JSONObject {
+        val comm = if (hasCredential()) {
+            JSONObject()
+                .put("ct", 20)
+                .put("cv", 1803)
+                .put("format", "json")
+                .put("uin", uin)
+                .put("tmeLoginType", 2)
+                .put("authst", musicKey)
+        } else {
+            JSONObject()
+                .put("ct", 11)
+                .put("cv", "1003006")
+                .put("v", "1003006")
+                .put("tmeAppID", "qqmusiclight")
+                .put("nettype", "NETWORK_WIFI")
+                .put("udid", "0")
+                .put("uid", "0")
+        }
+
+        val payload = JSONObject()
+            .put("comm", comm)
+            .put(
+                "req_0",
+                JSONObject()
+                    .put("module", module)
+                    .put("method", method)
+                    .put("param", param),
+            )
+
+        val cookieHeader = if (hasCredential()) {
+            "uin=o$uin; qm_keyst=$musicKey; qqmusic_key=$musicKey"
+        } else {
+            "tmeLoginType=-1"
+        }
+
+        val req = Request.Builder()
+            .url(musicuUrl)
+            .header("Cookie", cookieHeader)
+            .header("Referer", "https://y.qq.com/")
+            .header("User-Agent", "okhttp/3.14.9")
+            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+
+        client.newCall(req).execute().use { res ->
+            val raw = res.body?.string().orEmpty()
+            if (!raw.trimStart().startsWith("{")) return JSONObject()
+            val root = JSONObject(raw)
+            return root.optJSONObject("req_0")?.optJSONObject("data") ?: JSONObject()
+        }
+    }
+
+    companion object {
+        fun parseMusicuSongs(arr: JSONArray): List<MusicTrack> {
+            val out = ArrayList<MusicTrack>(arr.length())
+            for (i in 0 until arr.length()) {
+                val d = arr.optJSONObject(i) ?: continue
+                val mid = d.optString("mid").ifBlank { d.optString("songmid") }
+                if (mid.isBlank()) continue
+                val title = d.optString("title").ifBlank { d.optString("name") }.ifBlank { d.optString("songname") }
+                val singersArr = d.optJSONArray("singer")
+                val artist = if (singersArr != null && singersArr.length() > 0) {
+                    (0 until singersArr.length()).mapNotNull {
+                        singersArr.optJSONObject(it)?.optString("name")?.takeIf { n -> n.isNotBlank() }
+                    }.joinToString(" / ")
+                } else {
+                    d.optString("singerName").ifBlank { "QQ 音乐" }
+                }
+                val albumObj = d.optJSONObject("album")
+                val albumName = albumObj?.optString("name").orEmpty().ifBlank { d.optString("albumname") }
+                val albumMid = albumObj?.optString("mid").orEmpty().ifBlank { d.optString("albummid") }
+                val mediaMid = d.optJSONObject("file")?.optString("media_mid").orEmpty()
+                    .ifBlank { d.optString("media_mid") }
+                    .ifBlank { mid }
+                val cover = d.optString("albumPicUrl").ifBlank {
+                    if (albumMid.isNotBlank()) "https://y.gtimg.cn/music/photo_new/T002R500x500M000$albumMid.jpg" else ""
+                }.replace("http://", "https://")
+                val durationMs = d.optLong("interval", d.optLong("duration", 0L)) * 1000L
+
+                out += MusicTrack(
+                    id = mid,
+                    title = title.ifBlank { "未命名曲目" },
+                    artist = artist.ifBlank { "QQ 音乐" },
+                    album = albumName,
+                    albumId = albumMid,
+                    coverUrl = cover,
+                    durationMs = durationMs,
+                    platform = MusicPlatform.QQ,
+                    mediaMid = mediaMid,
+                )
+            }
+            return out
+        }
+
+        /**
+         * 解析桌面端检索返回的专辑数组。
+         */
+        fun parseDesktopAlbums(arr: JSONArray?): List<MusicAlbum> {
+            if (arr == null) return emptyList()
+            val out = ArrayList<MusicAlbum>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("albumMid").ifBlank { obj.optString("mid") }.ifBlank { obj.optString("albumid") }
+                if (id.isBlank()) continue
+                val artist = obj.optString("singerName")
+                    .ifBlank { obj.optJSONArray("singer")?.optJSONObject(0)?.optString("name").orEmpty() }
+                    .ifBlank { obj.optString("artistName") }
+                val cover = obj.optString("picUrl")
+                    .ifBlank { obj.optString("albumPic") }
+                    .ifBlank { obj.optString("pic") }
+                    .replace("http://", "https://")
+                out += MusicAlbum(
+                    id = id,
+                    title = obj.optString("albumName").ifBlank { obj.optString("name") }.ifBlank { "未命名专辑" },
+                    artist = artist.ifBlank { "未知艺术家" },
+                    coverUrl = cover,
+                    platform = MusicPlatform.QQ,
+                    trackCount = obj.optInt("songNum", obj.optInt("songnum", 0)),
+                )
+            }
+            return out
+        }
+
+        /**
+         * 解析桌面端检索返回的歌手数组。
+         */
+        fun parseDesktopArtists(arr: JSONArray?): List<MusicArtist> {
+            if (arr == null) return emptyList()
+            val out = ArrayList<MusicArtist>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("singerMid").ifBlank { obj.optString("mid") }.ifBlank { obj.optString("singerid") }
+                if (id.isBlank()) continue
+                val cover = obj.optString("picUrl")
+                    .ifBlank { obj.optString("singerPic") }
+                    .ifBlank { obj.optString("pic") }
+                    .replace("http://", "https://")
+                out += MusicArtist(
+                    id = id,
+                    name = obj.optString("singerName").ifBlank { obj.optString("name") }.ifBlank { "未知歌手" },
+                    coverUrl = cover,
+                    platform = MusicPlatform.QQ,
+                    songCount = obj.optInt("songNum", obj.optInt("songnum", 0)),
+                    albumCount = obj.optInt("albumNum", obj.optInt("albumnum", 0)),
+                )
+            }
+            return out
+        }
+
+        /**
+         * 解析桌面端检索返回的歌单数组。
+         */
+        fun parseDesktopPlaylists(arr: JSONArray?): List<MusicPlaylistSummary> {
+            if (arr == null) return emptyList()
+            val out = ArrayList<MusicPlaylistSummary>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("dissid").ifBlank { obj.optString("disstid") }.ifBlank { obj.optString("id") }
+                if (id.isBlank()) continue
+                val cover = obj.optString("pic")
+                    .ifBlank { obj.optString("picUrl") }
+                    .ifBlank { obj.optString("logo") }
+                    .replace("http://", "https://")
+                out += MusicPlaylistSummary(
+                    id = id,
+                    title = obj.optString("dissname").ifBlank { obj.optString("name") }.ifBlank { "未命名歌单" },
+                    creator = obj.optString("creator_name").ifBlank { obj.optString("nickname") }.ifBlank { "QQ 音乐" },
+                    coverUrl = cover,
+                    trackCount = obj.optInt("song_num", obj.optInt("songnum", 0)),
+                    platform = MusicPlatform.QQ,
+                )
+            }
+            return out
+        }
+
+        fun hash33(value: String, initial: Int): Int {
+            var res = initial.toLong()
+            for (ch in value) {
+                res += (res shl 5) + ch.code.toLong()
+            }
+            return (res and 0x7FFFFFFFL).toInt()
+        }
+
+        private fun parseCookieString(raw: String): Map<String, String> {
+            val map = linkedMapOf<String, String>()
+            raw.split(';').forEach { part ->
+                val idx = part.indexOf('=')
+                if (idx > 0) {
+                    map[part.substring(0, idx).trim()] = part.substring(idx + 1).trim()
+                }
+            }
+            return map
+        }
+
+        private fun urlEnc(s: String): String = URLEncoder.encode(s, "UTF-8")
+    }
+}

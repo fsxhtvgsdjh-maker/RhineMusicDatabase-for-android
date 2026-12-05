@@ -1,0 +1,2580 @@
+package rhine.music.database.kotlin.ui
+
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import rhine.music.database.kotlin.data.RhineAppSettings
+import rhine.music.database.kotlin.protocol.AaMode
+import rhine.music.database.kotlin.protocol.AnimationSpeed
+import rhine.music.database.kotlin.protocol.ArchiveLane2Mode
+import rhine.music.database.kotlin.protocol.ArchiveLane3Mode
+import rhine.music.database.kotlin.protocol.AudioOutputPolicy
+import rhine.music.database.kotlin.protocol.CdDetailScope
+import rhine.music.database.kotlin.protocol.MotionMode
+import rhine.music.database.kotlin.protocol.SinglePlayMode
+import rhine.music.database.kotlin.protocol.SoundQuality
+import rhine.music.database.kotlin.protocol.ThemeMode
+import rhine.music.database.kotlin.protocol.MusicAlbum
+import rhine.music.database.kotlin.protocol.MusicArtist
+import rhine.music.database.kotlin.protocol.MusicPlatform
+import rhine.music.database.kotlin.protocol.MusicPlaylistSummary
+import rhine.music.database.kotlin.protocol.MusicTrack
+import rhine.music.database.kotlin.protocol.SearchResult
+import rhine.music.database.kotlin.protocol.SearchType
+
+@Composable
+fun BottomPlayerAndNav(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    currentTitle: String,
+    currentSubtitle: String,
+    currentCover: Bitmap?,
+    isPlaying: Boolean,
+    activeNavTab: MainNavTab,
+    onOpenDetail: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onNext: () -> Unit,
+    onOpenQueue: () -> Unit,
+    onSelectNavTab: (MainNavTab) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(colors.paper)
+            .navigationBarsPadding(),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.7.dp)
+                .background(colors.line),
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(68.dp)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onOpenDetail,
+                )
+                .padding(horizontal = 20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .background(colors.surface)
+                    .border(0.8.dp, colors.line),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (currentCover != null && !currentCover.isRecycled) {
+                    Image(
+                        bitmap = currentCover.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+
+            Spacer(Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = currentTitle,
+                    color = colors.ink,
+                    fontFamily = fonts.bold,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (currentSubtitle.isNotBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = currentSubtitle,
+                        color = colors.muted,
+                        fontFamily = fonts.regular,
+                        fontSize = 10.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onTogglePlay,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (isPlaying) {
+                    RhinePauseIcon(color = colors.ink, size = 16.dp)
+                } else {
+                    RhineTriangleIcon(color = colors.ink, filled = false, size = 16.dp)
+                }
+            }
+
+            Spacer(Modifier.width(6.dp))
+
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onNext,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                RhineSkipIcon(color = colors.ink, isNext = true, size = 18.dp)
+            }
+
+            Spacer(Modifier.width(6.dp))
+
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onOpenQueue,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                RhineQueueIcon(color = colors.ink, size = 18.dp)
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.7.dp)
+                .background(colors.line),
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(58.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MainNavTab.entries.forEachIndexed { idx, tab ->
+                val selected = tab == activeNavTab
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { onSelectNavTab(tab) },
+                        ),
+                ) {
+                    if (selected) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(2.5.dp)
+                                .background(colors.amber)
+                                .align(Alignment.TopCenter),
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = tab.zh,
+                            color = if (selected) colors.ink else colors.muted,
+                            fontFamily = if (selected) fonts.bold else fonts.regular,
+                            fontSize = 13.5.sp,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = tab.en,
+                            color = colors.muted,
+                            fontFamily = fonts.regular,
+                            fontSize = 8.sp,
+                            letterSpacing = 0.5.sp,
+                        )
+                    }
+                }
+                if (idx < MainNavTab.entries.lastIndex) {
+                    Box(
+                        modifier = Modifier
+                            .width(0.7.dp)
+                            .height(22.dp)
+                            .background(colors.line),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TerminalPageHeader(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    pageTitle: String,
+    badgeIndex: String,
+    badgeSubtitle: String,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.paper)
+            .statusBarsPadding()
+            .padding(horizontal = 20.dp),
+    ) {
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column {
+                Text(
+                    text = "RHINE LAB",
+                    color = colors.ink,
+                    fontFamily = fonts.bold,
+                    fontSize = 20.sp,
+                    letterSpacing = 0.8.sp,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "AUDIO TERMINAL",
+                    color = colors.muted,
+                    fontFamily = fonts.regular,
+                    fontSize = 9.sp,
+                    letterSpacing = 0.5.sp,
+                )
+            }
+            Text(
+                text = "RL–004",
+                color = colors.muted,
+                fontFamily = fonts.regular,
+                fontSize = 9.sp,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = pageTitle,
+            color = colors.ink,
+            fontFamily = fonts.bold,
+            fontSize = 23.sp,
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .background(colors.amber)
+                    .padding(horizontal = 10.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = badgeIndex,
+                    color = colors.paper,
+                    fontFamily = fonts.bold,
+                    fontSize = 10.sp,
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = badgeSubtitle,
+                color = colors.muted,
+                fontFamily = fonts.regular,
+                fontSize = 10.sp,
+                letterSpacing = 0.5.sp,
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.8.dp)
+                .background(colors.ink.copy(alpha = 0.8f)),
+        )
+    }
+}
+
+@Composable
+private fun TerminalSectionHeader(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    num: String,
+    zhTitle: String,
+    enTitle: String,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 18.dp, bottom = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .background(colors.ink)
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = num,
+                    color = colors.paper,
+                    fontFamily = fonts.bold,
+                    fontSize = 10.sp,
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = zhTitle,
+                color = colors.ink,
+                fontFamily = fonts.bold,
+                fontSize = 15.sp,
+            )
+        }
+        Text(
+            text = enTitle,
+            color = colors.muted,
+            fontFamily = fonts.regular,
+            fontSize = 9.5.sp,
+            letterSpacing = 0.5.sp,
+        )
+    }
+}
+
+@Composable
+private fun SettingChoiceRow(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    title: String,
+    valueLabel: String,
+    subtitle: String? = null,
+    onClick: (() -> Unit)? = null,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = colors.ink,
+                    fontFamily = fonts.regular,
+                    fontSize = 13.sp,
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = subtitle,
+                        color = colors.muted,
+                        fontFamily = fonts.regular,
+                        fontSize = 10.sp,
+                    )
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Row(
+                modifier = Modifier
+                    .width(174.dp)
+                    .background(colors.surface)
+                    .let { base ->
+                        if (onClick != null) base.clickable(onClick = onClick) else base
+                    }
+                    .padding(horizontal = 12.dp, vertical = 11.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = valueLabel,
+                    color = colors.ink,
+                    fontFamily = fonts.regular,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (onClick != null) {
+                    Text(
+                        text = "⌄",
+                        color = colors.muted,
+                        fontSize = 13.sp,
+                    )
+                }
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.6.dp)
+                .background(colors.line),
+        )
+    }
+}
+
+@Composable
+private fun SettingDropdownRow(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    title: String,
+    valueLabel: String,
+    options: List<String>,
+    selectedIndex: Int,
+    subtitle: String? = null,
+    onSelect: (Int) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = colors.ink,
+                    fontFamily = fonts.regular,
+                    fontSize = 13.sp,
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = subtitle,
+                        color = colors.muted,
+                        fontFamily = fonts.regular,
+                        fontSize = 10.sp,
+                    )
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Box {
+                Row(
+                    modifier = Modifier
+                        .width(174.dp)
+                        .background(colors.surface)
+                        .clickable { expanded = true }
+                        .padding(horizontal = 12.dp, vertical = 11.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = valueLabel,
+                        color = colors.ink,
+                        fontFamily = fonts.regular,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "⌄",
+                        color = colors.muted,
+                        fontSize = 13.sp,
+                    )
+                }
+                DropdownMenu(
+                    expanded = expanded,
+                    onDismissRequest = { expanded = false },
+                    modifier = Modifier.background(colors.raised),
+                ) {
+                    options.forEachIndexed { index, label ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = label,
+                                    color = if (index == selectedIndex) colors.amber else colors.ink,
+                                    fontFamily = if (index == selectedIndex) fonts.bold else fonts.regular,
+                                    fontSize = 12.sp,
+                                )
+                            },
+                            onClick = {
+                                expanded = false
+                                if (index != selectedIndex) onSelect(index)
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.6.dp)
+                .background(colors.line),
+        )
+    }
+}
+
+@Composable
+private fun SettingStepperRow(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    title: String,
+    valueLabel: String,
+    subtitle: String? = null,
+    onDecrement: () -> Unit,
+    onIncrement: () -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = colors.ink,
+                    fontFamily = fonts.regular,
+                    fontSize = 13.sp,
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = subtitle,
+                        color = colors.muted,
+                        fontFamily = fonts.regular,
+                        fontSize = 10.sp,
+                    )
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Row(
+                modifier = Modifier.width(174.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = valueLabel,
+                    color = colors.muted,
+                    fontFamily = fonts.regular,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    modifier = Modifier.width(72.dp),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp, 38.dp)
+                            .background(colors.surface)
+                            .border(0.6.dp, colors.line)
+                            .clickable(onClick = onDecrement),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "−",
+                            color = colors.ink,
+                            fontFamily = fonts.regular,
+                            fontSize = 16.sp,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp, 38.dp)
+                            .background(colors.surface)
+                            .border(0.6.dp, colors.line)
+                            .clickable(onClick = onIncrement),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "+",
+                            color = colors.ink,
+                            fontFamily = fonts.regular,
+                            fontSize = 16.sp,
+                        )
+                    }
+                }
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.6.dp)
+                .background(colors.line),
+        )
+    }
+}
+
+@Composable
+private fun SettingActionRow(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    title: String,
+    actionLabel: String,
+    subtitle: String? = null,
+    highlight: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = colors.ink,
+                    fontFamily = fonts.regular,
+                    fontSize = 13.sp,
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = subtitle,
+                        color = colors.muted,
+                        fontFamily = fonts.regular,
+                        fontSize = 10.sp,
+                    )
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Row(
+                modifier = Modifier
+                    .width(174.dp)
+                    .background(if (highlight) colors.amber.copy(alpha = 0.14f) else colors.surface)
+                    .border(0.6.dp, if (highlight) colors.amber else colors.line)
+                    .clickable(onClick = onClick)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = actionLabel,
+                    color = if (highlight) colors.amber else colors.ink,
+                    fontFamily = fonts.regular,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "→",
+                    color = if (highlight) colors.amber else colors.muted,
+                    fontSize = 12.sp,
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.6.dp)
+                .background(colors.line),
+        )
+    }
+}
+
+@Composable
+private fun SettingLinkRow(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    label: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .background(colors.surface)
+            .border(0.6.dp, colors.line)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            color = colors.ink,
+            fontFamily = fonts.regular,
+            fontSize = 12.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = "↗",
+            color = colors.muted,
+            fontSize = 12.sp,
+        )
+    }
+}
+
+data class SettingsCallbacks(
+    val onOpenPlatformPicker: () -> Unit,
+    val onOpenLogin: () -> Unit,
+    val onLogout: () -> Unit,
+    val onOpenPlaylistManager: () -> Unit,
+    val onSelectQuality: (SoundQuality) -> Unit,
+    val onSelectAudioOutputPolicy: (AudioOutputPolicy) -> Unit,
+    val onSelectAlternateSource: (Boolean) -> Unit,
+    val onSelectSinglePlayMode: (SinglePlayMode) -> Unit,
+    val onSelectDetailAutoplay: (Boolean) -> Unit,
+    val onSelectKeepListOnSwitch: (Boolean) -> Unit,
+    val onStepVolume: (Int) -> Unit,
+    val onSelectLyricsTranslation: (Boolean) -> Unit,
+    val onSelectLyricsWordHighlight: (Boolean) -> Unit,
+    val onSelectShowLiked: (Boolean) -> Unit,
+    val onSelectLane2: (ArchiveLane2Mode) -> Unit,
+    val onSelectLane3: (ArchiveLane3Mode) -> Unit,
+    val onSelectShowAlbums: (Boolean) -> Unit,
+    val onSelectShowSearch: (Boolean) -> Unit,
+    val onSelectThemeMode: (ThemeMode) -> Unit,
+    val onStepArchiveMask: (Int) -> Unit,
+    val onSelectStartupAnimation: (Boolean) -> Unit,
+    val onReplayInit: () -> Unit,
+    val onSelectUiSounds: (Boolean) -> Unit,
+    val onSelectVsync: (Boolean) -> Unit,
+    val onStepRenderScale: (Int) -> Unit,
+    val onSelectAaMode: (AaMode) -> Unit,
+    val onStepAaScale: (Int) -> Unit,
+    val onStepFsrSharpness: (Int) -> Unit,
+    val onSelectCdDetailScope: (CdDetailScope) -> Unit,
+    val onSelectMotionMode: (MotionMode) -> Unit,
+    val onSelectAnimationSpeed: (AnimationSpeed) -> Unit,
+    val onSelectCdRotationSpeed: (AnimationSpeed) -> Unit,
+    val onSelectDiscRotation: (Boolean) -> Unit,
+    val onSelectAudioCacheLimit: (Int) -> Unit,
+    val onClearAudioCache: () -> Unit,
+    val onClearCache: () -> Unit,
+    val onClearSearchHistory: () -> Unit,
+    val onClearPlayHistory: () -> Unit,
+    val onSelectPerformanceHud: (Boolean) -> Unit,
+    val onSelectRenderProfiling: (Boolean) -> Unit,
+    val onRestoreDefaults: () -> Unit,
+    val onSelectCheckUpdate: (Boolean) -> Unit,
+    val onCheckUpdateNow: () -> Unit,
+)
+
+@Composable
+fun DiscoverScreen(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    platform: MusicPlatform,
+    playlists: List<MusicPlaylistSummary>,
+    catalogTracks: List<MusicTrack>,
+    onSelectPlaylist: (MusicPlaylistSummary) -> Unit,
+    onPlayTrack: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.paper),
+    ) {
+        TerminalPageHeader(
+            colors = colors,
+            fonts = fonts,
+            pageTitle = "发现",
+            badgeIndex = "01",
+            badgeSubtitle = "DISCOVER / ${platform.displayName}",
+        )
+
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp),
+        ) {
+            if (platform.supportsLogin && playlists.isNotEmpty()) {
+                item {
+                    Spacer(Modifier.height(14.dp))
+                    val hero = playlists.first()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.surface)
+                            .clickable { onSelectPlaylist(hero) },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(2.5.dp)
+                                .height(100.dp)
+                                .background(colors.amber),
+                        )
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 14.dp, vertical = 14.dp),
+                        ) {
+                            Text(
+                                text = "FEATURED / 推荐档案",
+                                color = colors.muted,
+                                fontFamily = fonts.regular,
+                                fontSize = 8.5.sp,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = hero.title,
+                                color = colors.ink,
+                                fontFamily = fonts.bold,
+                                fontSize = 17.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = hero.creator.ifBlank { platform.displayName },
+                                color = colors.muted,
+                                fontFamily = fonts.regular,
+                                fontSize = 10.5.sp,
+                            )
+                        }
+                        Text(
+                            text = "▶ 载入",
+                            color = colors.amber,
+                            fontFamily = fonts.bold,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(end = 16.dp),
+                        )
+                    }
+
+                    TerminalSectionHeader(
+                        colors = colors,
+                        fonts = fonts,
+                        num = "01",
+                        zhTitle = "榜单与歌单档案",
+                        enTitle = "CHARTS / ${playlists.size}",
+                    )
+                }
+
+                itemsIndexed(playlists) { index, pl ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelectPlaylist(pl) },
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "%02d".format(index + 1),
+                                color = colors.muted,
+                                fontFamily = fonts.regular,
+                                fontSize = 11.sp,
+                                modifier = Modifier.width(34.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = pl.title,
+                                    color = colors.ink,
+                                    fontFamily = fonts.bold,
+                                    fontSize = 14.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = pl.creator,
+                                    color = colors.muted,
+                                    fontFamily = fonts.regular,
+                                    fontSize = 10.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            RhineArrowRightIcon(color = colors.muted, size = 14.dp)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(0.6.dp)
+                                .background(colors.line),
+                        )
+                    }
+                }
+            } else {
+                item {
+                    TerminalSectionHeader(
+                        colors = colors,
+                        fonts = fonts,
+                        num = "01",
+                        zhTitle = "${platform.displayName} 全部档案",
+                        enTitle = "CATALOG / ${catalogTracks.size}",
+                    )
+                }
+                itemsIndexed(catalogTracks.take(120)) { index, track ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onPlayTrack(index) },
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "%02d".format(index + 1),
+                                color = colors.muted,
+                                fontFamily = fonts.regular,
+                                fontSize = 11.sp,
+                                modifier = Modifier.width(34.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = track.title,
+                                    color = colors.ink,
+                                    fontFamily = fonts.bold,
+                                    fontSize = 14.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = track.artist,
+                                    color = colors.muted,
+                                    fontFamily = fonts.regular,
+                                    fontSize = 10.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            RhineArrowRightIcon(color = colors.muted, size = 14.dp)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(0.6.dp)
+                                .background(colors.line),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SearchScreen(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    platform: MusicPlatform,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    searchType: SearchType,
+    onSelectType: (SearchType) -> Unit,
+    result: SearchResult?,
+    isSearching: Boolean,
+    history: List<String>,
+    onApplyHistory: (String) -> Unit,
+    onClearHistory: () -> Unit,
+    fallbackTracks: List<MusicTrack>,
+    likedKeys: Set<String>,
+    supportsLibraryActions: Boolean,
+    supportsComments: Boolean,
+    onRunSearch: (String, SearchType) -> Unit,
+    onLoadMore: () -> Unit,
+    onPlayTrack: (MusicTrack) -> Unit,
+    onOpenAlbum: (MusicAlbum) -> Unit,
+    onOpenPlaylist: (MusicPlaylistSummary) -> Unit,
+    onOpenArtist: (MusicArtist) -> Unit,
+    onToggleLike: (MusicTrack) -> Unit,
+    onAddToPlaylist: (MusicTrack) -> Unit,
+    onOpenComments: (MusicTrack) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val multiType = platform.supportsLogin
+    val searchFocusRequester = remember { FocusRequester() }
+    val showResults = query.trim().isNotEmpty()
+    val current = result?.takeIf { it.type == searchType }
+
+    LaunchedEffect(query, searchType, platform) {
+        val trimmed = query.trim()
+        if (trimmed.isNotEmpty()) {
+            delay(380L)
+            onRunSearch(trimmed, searchType)
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.paper),
+    ) {
+        TerminalPageHeader(
+            colors = colors,
+            fonts = fonts,
+            pageTitle = "搜索",
+            badgeIndex = "02",
+            badgeSubtitle = "SEARCH / ${platform.displayName}",
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.surface)
+                    .border(0.8.dp, colors.line)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { searchFocusRequester.requestFocus() },
+                    )
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+            ) {
+                if (query.isEmpty()) {
+                    Text(
+                        text = if (multiType) {
+                            "输入歌名、专辑、歌单或歌手检索 ${platform.displayName}..."
+                        } else {
+                            "输入关键词筛选（当前 ${fallbackTracks.size} 首）..."
+                        },
+                        color = colors.muted,
+                        fontFamily = fonts.regular,
+                        fontSize = 12.5.sp,
+                    )
+                }
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = TextStyle(
+                        color = colors.ink,
+                        fontFamily = fonts.regular,
+                        fontSize = 13.sp,
+                    ),
+                    cursorBrush = SolidColor(colors.amber),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(searchFocusRequester),
+                )
+            }
+            if (multiType) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SearchType.entries.forEach { type ->
+                        val active = type == searchType
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = { onSelectType(type) },
+                                ),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = type.label,
+                                color = if (active) colors.ink else colors.muted,
+                                fontFamily = if (active) fonts.bold else fonts.regular,
+                                fontSize = 11.5.sp,
+                                modifier = Modifier.padding(vertical = 6.dp),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(if (active) 2.5.dp else 0.7.dp)
+                                    .background(if (active) colors.amber else colors.line),
+                            )
+                        }
+                    }
+                }
+            }
+            if (isSearching) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "正在检索 ${platform.displayName} ...",
+                    color = colors.amber,
+                    fontFamily = fonts.regular,
+                    fontSize = 10.sp,
+                )
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp),
+        ) {
+            if (!showResults) {
+                if (history.isNotEmpty()) {
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp, bottom = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "搜索历史 / HISTORY",
+                                color = colors.muted,
+                                fontFamily = fonts.regular,
+                                fontSize = 9.sp,
+                            )
+                            Text(
+                                text = "清空",
+                                color = colors.amber,
+                                fontFamily = fonts.regular,
+                                fontSize = 10.sp,
+                                modifier = Modifier
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = onClearHistory,
+                                    )
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                    item {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(history) { keyword ->
+                                Box(
+                                    modifier = Modifier
+                                        .background(colors.surface)
+                                        .border(0.7.dp, colors.line)
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            onClick = { onApplyHistory(keyword) },
+                                        )
+                                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                                ) {
+                                    Text(
+                                        text = keyword,
+                                        color = colors.ink,
+                                        fontFamily = fonts.regular,
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                item {
+                    TerminalSectionHeader(
+                        colors = colors,
+                        fonts = fonts,
+                        num = "01",
+                        zhTitle = if (multiType) "当前曲库" else "${platform.displayName} 全部档案",
+                        enTitle = "CATALOG / ${fallbackTracks.size}",
+                    )
+                }
+                itemsIndexed(fallbackTracks.take(40)) { index, track ->
+                    SearchResultRow(
+                        colors = colors,
+                        fonts = fonts,
+                        index = index + 1,
+                        title = track.title,
+                        subtitle = "${track.artist} · ${track.album.ifBlank { platform.displayName }}",
+                        onClick = { onPlayTrack(track) },
+                    )
+                }
+            } else if (current == null || current.itemCount == 0) {
+                item {
+                    Spacer(Modifier.height(18.dp))
+                    Text(
+                        text = if (isSearching) "正在检索…" else "未找到与「$query」相关的${searchType.label}",
+                        color = colors.muted,
+                        fontFamily = fonts.regular,
+                        fontSize = 12.sp,
+                    )
+                }
+            } else {
+                when (current.type) {
+                    SearchType.SONG -> itemsIndexed(current.tracks) { index, track ->
+                        SearchResultRow(
+                            colors = colors,
+                            fonts = fonts,
+                            index = index + 1,
+                            title = track.title,
+                            subtitle = "${track.artist} · ${track.album.ifBlank { platform.displayName }}",
+                            onClick = { onPlayTrack(track) },
+                            actions = if (supportsLibraryActions || supportsComments) {
+                                {
+                                    if (supportsLibraryActions) {
+                                        SearchRowAction(
+                                            label = if (likedKeys.contains(track.cacheKey)) "已喜欢" else "喜欢",
+                                            colors = colors,
+                                            fonts = fonts,
+                                            active = likedKeys.contains(track.cacheKey),
+                                            onClick = { onToggleLike(track) },
+                                        )
+                                        SearchRowAction(
+                                            label = "歌单",
+                                            colors = colors,
+                                            fonts = fonts,
+                                            onClick = { onAddToPlaylist(track) },
+                                        )
+                                    }
+                                    if (supportsComments) {
+                                        SearchRowAction(
+                                            label = "评论",
+                                            colors = colors,
+                                            fonts = fonts,
+                                            onClick = { onOpenComments(track) },
+                                        )
+                                    }
+                                }
+                            } else {
+                                null
+                            },
+                        )
+                    }
+
+                    SearchType.ALBUM -> itemsIndexed(current.albums) { index, album ->
+                        SearchResultRow(
+                            colors = colors,
+                            fonts = fonts,
+                            index = index + 1,
+                            title = album.title,
+                            subtitle = "${album.artist} · ${album.trackCount} 首",
+                            onClick = { onOpenAlbum(album) },
+                        )
+                    }
+
+                    SearchType.PLAYLIST -> itemsIndexed(current.playlists) { index, playlist ->
+                        SearchResultRow(
+                            colors = colors,
+                            fonts = fonts,
+                            index = index + 1,
+                            title = playlist.title,
+                            subtitle = "${playlist.creator.ifBlank { platform.displayName }} · ${playlist.trackCount} 首",
+                            onClick = { onOpenPlaylist(playlist) },
+                        )
+                    }
+
+                    SearchType.ARTIST -> itemsIndexed(current.artists) { index, artist ->
+                        SearchResultRow(
+                            colors = colors,
+                            fonts = fonts,
+                            index = index + 1,
+                            title = artist.name,
+                            subtitle = "${artist.songCount} 首歌曲 · ${artist.albumCount} 张专辑",
+                            onClick = { onOpenArtist(artist) },
+                        )
+                    }
+                }
+                if (current.hasMore) {
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = onLoadMore,
+                                )
+                                .padding(vertical = 14.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (isSearching) "正在载入…" else "加载更多 / LOAD MORE",
+                                color = colors.amber,
+                                fontFamily = fonts.regular,
+                                fontSize = 11.5.sp,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchResultRow(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    index: Int,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    actions: (@Composable () -> Unit)? = null,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+            ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "%02d".format(index),
+                color = colors.muted,
+                fontFamily = fonts.regular,
+                fontSize = 11.sp,
+                modifier = Modifier.width(34.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = colors.ink,
+                    fontFamily = fonts.bold,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = subtitle,
+                    color = colors.muted,
+                    fontFamily = fonts.regular,
+                    fontSize = 10.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (actions != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) { actions() }
+            } else {
+                Text(
+                    text = "▶",
+                    color = colors.amber,
+                    fontFamily = fonts.regular,
+                    fontSize = 11.sp,
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.6.dp)
+                .background(colors.line),
+        )
+    }
+}
+
+@Composable
+private fun SearchRowAction(
+    label: String,
+    colors: RhineColors,
+    fonts: RhineFonts,
+    active: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Text(
+        text = label,
+        color = if (active) colors.amber else colors.muted,
+        fontFamily = if (active) fonts.bold else fonts.regular,
+        fontSize = 10.5.sp,
+        modifier = Modifier
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+    )
+}
+
+@Composable
+fun SettingsScreen(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    settings: RhineAppSettings,
+    accountDisplayLabel: String,
+    isPlatformLoggedIn: Boolean,
+    fps: Int,
+    renderWidth: Int,
+    renderHeight: Int,
+    heroCdCount: Int,
+    cacheSummaryText: String,
+    audioCacheSummaryText: String,
+    updateStatusText: String,
+    searchHistoryCount: Int,
+    playHistoryCount: Int,
+    playlistCount: Int,
+    eapiOk: Boolean,
+    loadedTrackCount: Int,
+    versionLabel: String,
+    statusBanner: String,
+    callbacks: SettingsCallbacks,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    fun openExternalUrl(url: String) {
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.paper),
+    ) {
+        TerminalPageHeader(
+            colors = colors,
+            fonts = fonts,
+            pageTitle = "设置",
+            badgeIndex = "03",
+            badgeSubtitle = "SETTINGS / 终端配置",
+        )
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp),
+        ) {
+            Spacer(Modifier.height(14.dp))
+
+            // 01 ACCESS / 音乐平台
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.surface),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(2.5.dp)
+                        .height(96.dp)
+                        .background(colors.amber),
+                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "ACCESS / 音乐平台",
+                            color = colors.muted,
+                            fontFamily = fonts.regular,
+                            fontSize = 8.5.sp,
+                        )
+                        Text(
+                            text = "切换平台 ↗",
+                            color = colors.ink,
+                            fontFamily = fonts.regular,
+                            fontSize = 10.sp,
+                            modifier = Modifier
+                                .clickable(onClick = callbacks.onOpenPlatformPicker)
+                                .padding(vertical = 2.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = settings.platform.displayName,
+                        color = colors.ink,
+                        fontFamily = fonts.bold,
+                        fontSize = 18.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val statusText = when (settings.platform) {
+                            MusicPlatform.SIREN -> "塞壬直连 · 已缓存 $loadedTrackCount 首"
+                            MusicPlatform.LOCAL -> "MediaStore 本机扫描 · $loadedTrackCount 首"
+                            else -> if (isPlatformLoggedIn) {
+                                "已登录: $accountDisplayLabel"
+                            } else {
+                                "尚未登录 · 游客榜单可用 ($loadedTrackCount)"
+                            }
+                        }
+                        Text(
+                            text = statusText,
+                            color = colors.muted,
+                            fontFamily = fonts.regular,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (settings.platform.supportsLogin) {
+                            Text(
+                                text = if (isPlatformLoggedIn) "退出登录 ↗" else "登录账号 ↗",
+                                color = if (isPlatformLoggedIn) colors.muted else colors.amber,
+                                fontFamily = fonts.regular,
+                                fontSize = 10.sp,
+                                modifier = Modifier
+                                    .clickable(onClick = if (isPlatformLoggedIn) callbacks.onLogout else callbacks.onOpenLogin)
+                                    .padding(start = 8.dp, top = 2.dp, bottom = 2.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (statusBanner.isNotBlank()) {
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.amber.copy(alpha = 0.12f))
+                        .border(0.6.dp, colors.amber)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        text = statusBanner,
+                        color = colors.amber,
+                        fontFamily = fonts.regular,
+                        fontSize = 11.sp,
+                    )
+                }
+            }
+
+            if (settings.platform == MusicPlatform.NETEASE && isPlatformLoggedIn) {
+                Spacer(Modifier.height(8.dp))
+                SettingActionRow(
+                    colors = colors,
+                    fonts = fonts,
+                    title = "我的歌单",
+                    subtitle = "共 $playlistCount 个歌单 · 新建、重命名、删除",
+                    actionLabel = "管理歌单",
+                    onClick = callbacks.onOpenPlaylistManager,
+                )
+            }
+
+            // 02 音频 / AUDIO
+            TerminalSectionHeader(colors, fonts, "02", "音频", "AUDIO")
+            if (settings.platform != MusicPlatform.LOCAL) {
+                SettingDropdownRow(
+                    colors = colors,
+                    fonts = fonts,
+                    title = "音质",
+                    valueLabel = settings.soundQuality.label,
+                    options = SoundQuality.entries.map { it.label },
+                    selectedIndex = settings.soundQuality.ordinal,
+                    onSelect = { callbacks.onSelectQuality(SoundQuality.entries[it]) },
+                )
+            }
+            SettingDropdownRow(
+                colors = colors,
+                fonts = fonts,
+                title = "输出格式",
+                subtitle = "跟随系统通常兼容性最好；保留源格式仅在设备直出支持时生效",
+                valueLabel = settings.audioOutputPolicy.label,
+                options = AudioOutputPolicy.entries.map { it.label },
+                selectedIndex = settings.audioOutputPolicy.ordinal,
+                onSelect = { callbacks.onSelectAudioOutputPolicy(AudioOutputPolicy.entries[it]) },
+            )
+            if (settings.platform != MusicPlatform.LOCAL && settings.platform != MusicPlatform.SIREN) {
+                SettingDropdownRow(
+                    colors = colors,
+                    fonts = fonts,
+                    title = "替代音源",
+                    subtitle = "主源无版权或不可播时自动跨源解析可播音轨",
+                    valueLabel = if (settings.alternateSource) "开启（跨源回退）" else "关闭（使用平台默认）",
+                    options = listOf("开启（跨源回退）", "关闭（使用平台默认）"),
+                    selectedIndex = if (settings.alternateSource) 0 else 1,
+                    onSelect = { callbacks.onSelectAlternateSource(it == 0) },
+                )
+            }
+            SettingChoiceRow(
+                colors = colors,
+                fonts = fonts,
+                title = "媒体服务内核",
+                valueLabel = "MediaSession + FadePCM",
+            )
+
+            // 03 播放 / PLAYBACK
+            TerminalSectionHeader(colors, fonts, "03", "播放", "PLAYBACK")
+            SettingDropdownRow(
+                colors = colors,
+                fonts = fonts,
+                title = "点击播放单曲",
+                valueLabel = settings.singlePlayMode.label,
+                options = SinglePlayMode.entries.map { it.label },
+                selectedIndex = settings.singlePlayMode.ordinal,
+                onSelect = { callbacks.onSelectSinglePlayMode(SinglePlayMode.entries[it]) },
+            )
+            SettingDropdownRow(
+                colors = colors,
+                fonts = fonts,
+                title = "进入详情自动播放",
+                valueLabel = if (settings.detailAutoplay) "开启" else "关闭",
+                options = listOf("开启", "关闭"),
+                selectedIndex = if (settings.detailAutoplay) 0 else 1,
+                onSelect = { callbacks.onSelectDetailAutoplay(it == 0) },
+            )
+            SettingDropdownRow(
+                colors = colors,
+                fonts = fonts,
+                title = "切歌不打开详情",
+                subtitle = "开启后上一首/下一首与单击曲目只播放不进入详情页",
+                valueLabel = if (settings.keepListOnSwitch) "开启" else "关闭",
+                options = listOf("开启", "关闭"),
+                selectedIndex = if (settings.keepListOnSwitch) 0 else 1,
+                onSelect = { callbacks.onSelectKeepListOnSwitch(it == 0) },
+            )
+            SettingStepperRow(
+                colors = colors,
+                fonts = fonts,
+                title = "音量",
+                valueLabel = "${(settings.volume.coerceIn(0f, 1f) * 100).toInt()}%",
+                onDecrement = { callbacks.onStepVolume(-10) },
+                onIncrement = { callbacks.onStepVolume(10) },
+            )
+            SettingDropdownRow(
+                colors = colors,
+                fonts = fonts,
+                title = "歌词翻译",
+                subtitle = "音源返回翻译歌词时在原句下方显示",
+                valueLabel = if (settings.lyricsTranslation) "显示" else "隐藏",
+                options = listOf("显示", "隐藏"),
+                selectedIndex = if (settings.lyricsTranslation) 0 else 1,
+                onSelect = { callbacks.onSelectLyricsTranslation(it == 0) },
+            )
+            SettingDropdownRow(
+                colors = colors,
+                fonts = fonts,
+                title = "逐字高亮",
+                subtitle = "音源返回逐字时间轴（YRC / KRC / QRC）时按字高亮",
+                valueLabel = if (settings.lyricsWordHighlight) "开启" else "关闭",
+                options = listOf("开启", "关闭"),
+                selectedIndex = if (settings.lyricsWordHighlight) 0 else 1,
+                onSelect = { callbacks.onSelectLyricsWordHighlight(it == 0) },
+            )
+
+            // 04 资料库显示 / ARCHIVE DISPLAY
+            TerminalSectionHeader(colors, fonts, "04", "资料库显示", "ARCHIVE DISPLAY")
+            SettingDropdownRow(
+                colors = colors,
+                fonts = fonts,
+                title = "喜欢的歌曲（第 1 栏）",
+                subtitle = "本地音乐平台下显示全部扫描曲目",
+                valueLabel = if (settings.showLikedTab) "显示" else "隐藏此栏",
+                options = listOf("显示", "隐藏此栏"),
+                selectedIndex = if (settings.showLikedTab) 0 else 1,
+                onSelect = { callbacks.onSelectShowLiked(it == 0) },
+            )
+            SettingDropdownRow(
+                colors = colors,
+                fonts = fonts,
+                title = "每日推荐 / 我的歌单（第 2 栏）",
+                valueLabel = settings.lane2Mode.label,
+                options = ArchiveLane2Mode.entries.map { it.label },
+                selectedIndex = settings.lane2Mode.ordinal,
+                onSelect = { callbacks.onSelectLane2(ArchiveLane2Mode.entries[it]) },
+            )
+            SettingDropdownRow(
+                colors = colors,
+                fonts = fonts,
+                title = "雷达歌单 / 收藏歌单（第 3 栏）",
+                valueLabel = settings.lane3Mode.label,
+                options = ArchiveLane3Mode.entries.map { it.label },
+                selectedIndex = settings.lane3Mode.ordinal,
+                onSelect = { callbacks.onSelectLane3(ArchiveLane3Mode.entries[it]) },
+            )
+            SettingDropdownRow(
+                colors = colors,
+                fonts = fonts,
+                title = "收藏专辑 / 全部专辑（第 4 栏）",
+                valueLabel = if (settings.showAlbumsTab) "显示" else "隐藏此栏",
+                options = listOf("显示", "隐藏此栏"),
+                selectedIndex = if (settings.showAlbumsTab) 0 else 1,
+                onSelect = { callbacks.onSelectShowAlbums(it == 0) },
+            )
+            SettingDropdownRow(
+                colors = colors,
+                fonts = fonts,
+                title = "搜索结果（搜索栏）",
+                valueLabel = if (settings.showSearchTab) "显示" else "隐藏此栏",
+                options = listOf("显示", "隐藏此栏"),
+                selectedIndex = if (settings.showSearchTab) 0 else 1,
+                onSelect = { callbacks.onSelectShowSearch(it == 0) },
+            )
+
+            // 05 终端偏好 / TERMINAL PREFERENCES
+            TerminalSectionHeader(colors, fonts, "05", "终端偏好", "TERMINAL PREFERENCES")
+            SettingDropdownRow(
+                colors = colors,
+                fonts = fonts,
+                title = "界面配色",
+                valueLabel = settings.themeMode.label,
+                options = ThemeMode.entries.map { it.label },
+                selectedIndex = settings.themeMode.ordinal,
+                onSelect = { callbacks.onSelectThemeMode(ThemeMode.entries[it]) },
+            )
+            SettingDropdownRow(
+                colors = colors,
+                fonts = fonts,
+                title = "界面音效",
+                subtitle = "选中唱片、页面开合与初始化语音提示",
+                valueLabel = if (settings.uiSounds) "开启" else "关闭",
+                options = listOf("开启", "关闭"),
+                selectedIndex = if (settings.uiSounds) 0 else 1,
+                onSelect = { callbacks.onSelectUiSounds(it == 0) },
+            )
+            SettingStepperRow(
+                colors = colors,
+                fonts = fonts,
+                title = "右侧画面遮罩",
+                subtitle = "调节资料库底部渐变及背景亚克力遮罩浓度",
+                valueLabel = if (settings.archiveMaskPercent == 0) "0 · 关闭" else "${settings.archiveMaskPercent}%",
+                onDecrement = { callbacks.onStepArchiveMask(-10) },
+                onIncrement = { callbacks.onStepArchiveMask(10) },
+            )
+            SettingDropdownRow(
+                colors = colors,
+                fonts = fonts,
+                title = "初始化动画",
+                valueLabel = if (settings.startupAnimation) "开启" else "关闭",
+                options = listOf("开启", "关闭"),
+                selectedIndex = if (settings.startupAnimation) 0 else 1,
+                onSelect = { callbacks.onSelectStartupAnimation(it == 0) },
+            )
+            SettingActionRow(
+                colors = colors,
+                fonts = fonts,
+                title = "手动显示初始化页面",
+                actionLabel = "Reinitialize",
+                onClick = callbacks.onReplayInit,
+            )
+
+            // 06 渲染设置 / RENDERING SETTINGS
+            TerminalSectionHeader(colors, fonts, "06", "渲染设置", "RENDERING SETTINGS")
+            SettingChoiceRow(
+                colors = colors,
+                fonts = fonts,
+                title = "图形后端",
+                subtitle = if (eapiOk) {
+                    "EAPI/MD5/VKey 纯 Kotlin 就绪 · 缓冲 ${renderWidth}×$renderHeight · 精模 CD $heroCdCount"
+                } else {
+                    "加解密链路异常"
+                },
+                valueLabel = "OpenGL ES 3.0 · $fps FPS",
+            )
+            SettingDropdownRow(
+                colors = colors,
+                fonts = fonts,
+                title = "垂直同步",
+                valueLabel = if (settings.vsyncEnabled) "开启" else "关闭",
+                options = listOf("开启", "关闭"),
+                selectedIndex = if (settings.vsyncEnabled) 0 else 1,
+                onSelect = { callbacks.onSelectVsync(it == 0) },
+            )
+            SettingStepperRow(
+                colors = colors,
+                fonts = fonts,
+                title = "渲染分辨率",
+                subtitle = "即时调整离屏 HDR FBO 渲染比例",
+                valueLabel = if (settings.renderScalePercent == 100) "100% · 原生" else "${settings.renderScalePercent}%",
+                onDecrement = { callbacks.onStepRenderScale(-1) },
+                onIncrement = { callbacks.onStepRenderScale(1) },
+            )
+            SettingDropdownRow(
+                colors = colors,
+                fonts = fonts,
+                title = "抗锯齿与超分辨率",
+                subtitle = when (settings.aaMode) {
+                    AaMode.TAA -> "时间性抗锯齿：亚像素抖动 + 历史累积，按渲染分辨率绘制"
+                    AaMode.FSR -> "FSR1：按渲染分辨率绘制，EASU 边缘自适应放大到屏幕分辨率"
+                    else -> ""
+                },
+                valueLabel = settings.aaMode.label,
+                options = AaMode.entries.map { it.label },
+                selectedIndex = settings.aaMode.ordinal,
+                onSelect = { callbacks.onSelectAaMode(AaMode.entries[it]) },
+            )
+            if (settings.aaMode.id == "ssaa") {
+                SettingStepperRow(
+                    colors = colors,
+                    fonts = fonts,
+                    title = "抗锯齿倍率",
+                    valueLabel = "${settings.aaScalePercent}%",
+                    onDecrement = { callbacks.onStepAaScale(-25) },
+                    onIncrement = { callbacks.onStepAaScale(25) },
+                )
+            }
+            if (settings.aaMode == AaMode.FSR) {
+                SettingStepperRow(
+                    colors = colors,
+                    fonts = fonts,
+                    title = "FSR 锐化",
+                    subtitle = "RCAS 对比度自适应锐化；放大倍数越高自动衰减越强",
+                    valueLabel = "${settings.fsrSharpnessPercent}%",
+                    onDecrement = { callbacks.onStepFsrSharpness(-10) },
+                    onIncrement = { callbacks.onStepFsrSharpness(10) },
+                )
+            }
+            SettingDropdownRow(
+                colors = colors,
+                fonts = fonts,
+                title = "CD 细节视野",
+                subtitle = "切换保留左侧 4 张/右侧 10 张精模，或仅显示当前选中 CD",
+                valueLabel = settings.cdDetailScope.label,
+                options = CdDetailScope.entries.map { it.label },
+                selectedIndex = settings.cdDetailScope.ordinal,
+                onSelect = { callbacks.onSelectCdDetailScope(CdDetailScope.entries[it]) },
+            )
+            SettingDropdownRow(
+                colors = colors,
+                fonts = fonts,
+                title = "动态效果",
+                valueLabel = settings.motionMode.label,
+                options = MotionMode.entries.map { it.label },
+                selectedIndex = settings.motionMode.ordinal,
+                onSelect = { callbacks.onSelectMotionMode(MotionMode.entries[it]) },
+            )
+            SettingDropdownRow(
+                colors = colors,
+                fonts = fonts,
+                title = "其他动画播放速度",
+                subtitle = "2× 为现有动画速度；作用于 3D 场景动效、开场动画与界面动效（不含唱片旋转）",
+                valueLabel = settings.animationSpeed.label,
+                options = AnimationSpeed.entries.map { it.label },
+                selectedIndex = settings.animationSpeed.ordinal,
+                onSelect = { callbacks.onSelectAnimationSpeed(AnimationSpeed.entries[it]) },
+            )
+            SettingDropdownRow(
+                colors = colors,
+                fonts = fonts,
+                title = "CD 与暂停键圆圈旋转速度",
+                subtitle = "2× 为现有旋转速度；作用于 3D 唱片内盘与详情页暂停键圆圈",
+                valueLabel = settings.cdRotationSpeed.label,
+                options = AnimationSpeed.entries.map { it.label },
+                selectedIndex = settings.cdRotationSpeed.ordinal,
+                onSelect = { callbacks.onSelectCdRotationSpeed(AnimationSpeed.entries[it]) },
+            )
+
+            // 07 实验性功能 / EXPERIMENTAL FEATURES
+            TerminalSectionHeader(colors, fonts, "07", "实验性功能", "EXPERIMENTAL FEATURES")
+            SettingDropdownRow(
+                colors = colors,
+                fonts = fonts,
+                title = "唱片旋转",
+                subtitle = "播放时持续旋转内盘封面；关闭可降低渲染占用与发热",
+                valueLabel = if (settings.discRotation) "开启" else "关闭",
+                options = listOf("开启", "关闭"),
+                selectedIndex = if (settings.discRotation) 0 else 1,
+                onSelect = { callbacks.onSelectDiscRotation(it == 0) },
+            )
+
+            // 08 存储与缓存 / STORAGE
+            TerminalSectionHeader(colors, fonts, "08", "存储与缓存", "STORAGE")
+            SettingDropdownRow(
+                colors = colors,
+                fonts = fonts,
+                title = "音频缓存上限",
+                subtitle = audioCacheSummaryText,
+                valueLabel = if (settings.audioCacheLimitMb <= 0) "关闭" else "${settings.audioCacheLimitMb} MiB",
+                options = listOf("关闭", "256 MiB", "512 MiB", "1024 MiB", "2048 MiB"),
+                selectedIndex = listOf(0, 256, 512, 1024, 2048).indexOf(settings.audioCacheLimitMb).let { if (it >= 0) it else 2 },
+                onSelect = { callbacks.onSelectAudioCacheLimit(listOf(0, 256, 512, 1024, 2048)[it]) },
+            )
+            SettingActionRow(
+                colors = colors,
+                fonts = fonts,
+                title = "清除音频缓存",
+                subtitle = "删除已落盘的在线音频，释放存储空间",
+                actionLabel = "清除音频",
+                onClick = callbacks.onClearAudioCache,
+            )
+            SettingActionRow(
+                colors = colors,
+                fonts = fonts,
+                title = "清除封面与临时缓存",
+                subtitle = cacheSummaryText,
+                actionLabel = "清除缓存",
+                onClick = callbacks.onClearCache,
+            )
+            SettingActionRow(
+                colors = colors,
+                fonts = fonts,
+                title = "搜索历史",
+                subtitle = "已保存 $searchHistoryCount 条检索关键词",
+                actionLabel = "清除",
+                onClick = callbacks.onClearSearchHistory,
+            )
+            SettingActionRow(
+                colors = colors,
+                fonts = fonts,
+                title = "播放历史",
+                subtitle = "已保存 $playHistoryCount 条播放记录",
+                actionLabel = "清除",
+                onClick = callbacks.onClearPlayHistory,
+            )
+
+            // 09 性能与诊断 / PERFORMANCE
+            TerminalSectionHeader(colors, fonts, "09", "性能与诊断", "PERFORMANCE")
+            SettingDropdownRow(
+                colors = colors,
+                fonts = fonts,
+                title = "实时性能诊断面板",
+                subtitle = "开启后在右上角悬浮显示 FPS、分辨率与精模 CD 统计",
+                valueLabel = if (settings.showPerformanceHud) "显示" else "隐藏",
+                options = listOf("显示", "隐藏"),
+                selectedIndex = if (settings.showPerformanceHud) 0 else 1,
+                onSelect = { callbacks.onSelectPerformanceHud(it == 0) },
+            )
+            SettingDropdownRow(
+                colors = colors,
+                fonts = fonts,
+                title = "渲染剖析",
+                subtitle = "每段绘制后 glFinish 计时，输出 CPU/GPU 拆分到 logcat（会明显拖慢帧率，仅测量用）",
+                valueLabel = if (settings.renderProfiling) "开启" else "关闭",
+                options = listOf("开启", "关闭"),
+                selectedIndex = if (settings.renderProfiling) 0 else 1,
+                onSelect = { callbacks.onSelectRenderProfiling(it == 0) },
+            )
+
+            // 10 配置管理 / CONFIG
+            TerminalSectionHeader(colors, fonts, "10", "配置管理", "CONFIG")
+            SettingActionRow(
+                colors = colors,
+                fonts = fonts,
+                title = "恢复默认设置",
+                subtitle = "仅重置终端与渲染偏好，平台与账号登录状态保持不变",
+                actionLabel = "恢复默认",
+                highlight = false,
+                onClick = callbacks.onRestoreDefaults,
+            )
+
+            // 11 软件更新 / SOFTWARE UPDATE
+            TerminalSectionHeader(colors, fonts, "11", "软件更新", "SOFTWARE UPDATE")
+            SettingDropdownRow(
+                colors = colors,
+                fonts = fonts,
+                title = "启动自动检查更新",
+                subtitle = "当前版本 / $versionLabel (Pure Kotlin · GLES 3.0)",
+                valueLabel = if (settings.checkUpdateOnStartup) "开启" else "关闭",
+                options = listOf("开启", "关闭"),
+                selectedIndex = if (settings.checkUpdateOnStartup) 0 else 1,
+                onSelect = { callbacks.onSelectCheckUpdate(it == 0) },
+            )
+            SettingActionRow(
+                colors = colors,
+                fonts = fonts,
+                title = "立即检查原项目更新",
+                subtitle = updateStatusText,
+                actionLabel = "检查更新",
+                onClick = callbacks.onCheckUpdateNow,
+            )
+            SettingActionRow(
+                colors = colors,
+                fonts = fonts,
+                title = "原项目发布页面与更新日志",
+                actionLabel = "前往 GitHub ↗",
+                onClick = { openExternalUrl("https://github.com/Rhine-Music-Database/Rhine-Music-Database/releases") },
+            )
+
+            // 12 项目与开源参考 / PROJECT
+            TerminalSectionHeader(colors, fonts, "12", "项目与开源参考", "PROJECT")
+            SettingLinkRow(colors, fonts, "原项目 / Rhine Music Database") {
+                openExternalUrl("https://github.com/Rhine-Music-Database/Rhine-Music-Database")
+            }
+            SettingLinkRow(colors, fonts, "界面原项目 / RhineLabUI") {
+                openExternalUrl("https://github.com/RhineLabUI")
+            }
+            SettingLinkRow(colors, fonts, "歌词参考 / LyricsX") {
+                openExternalUrl("https://github.com/ddddxxx/LyricsX")
+            }
+            SettingLinkRow(colors, fonts, "格式移植 / LyricsKit") {
+                openExternalUrl("https://github.com/ddddxxx/LyricsKit")
+            }
+            SettingLinkRow(colors, fonts, "同步与匹配参考 / Lyrimuse") {
+                openExternalUrl("https://github.com/lyrimuse")
+            }
+
+            Spacer(Modifier.height(28.dp))
+        }
+    }
+}
+
+@Composable
+fun PerformanceHudCard(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    fps: Int,
+    renderWidth: Int,
+    renderHeight: Int,
+    heroCount: Int,
+    rackCount: Int,
+    aaLabel: String,
+    scopeLabel: String,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .statusBarsPadding()
+            .padding(top = 56.dp, end = 12.dp)
+            .width(196.dp)
+            .background(colors.paper.copy(alpha = 0.88f))
+            .border(0.8.dp, colors.amber.copy(alpha = 0.7f))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+    ) {
+        Text(
+            text = "$fps FPS · GLES 3.0",
+            color = colors.amber,
+            fontFamily = fonts.bold,
+            fontSize = 12.sp,
+        )
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = "FBO ${renderWidth}×$renderHeight · $aaLabel",
+            color = colors.ink,
+            fontFamily = fonts.regular,
+            fontSize = 9.5.sp,
+        )
+        Text(
+            text = "Hero CD $heroCount / Rack $rackCount",
+            color = colors.muted,
+            fontFamily = fonts.regular,
+            fontSize = 9.5.sp,
+        )
+        Text(
+            text = scopeLabel,
+            color = colors.amber.copy(alpha = 0.9f),
+            fontFamily = fonts.regular,
+            fontSize = 9.5.sp,
+        )
+    }
+}
+
+@Composable
+fun PlatformPickerOverlay(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    currentPlatform: MusicPlatform,
+    onSelectPlatform: (MusicPlatform) -> Unit,
+    onClose: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.paper.copy(alpha = 0.92f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClose,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .background(colors.surface)
+                .border(0.8.dp, colors.line)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                )
+                .padding(20.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text(
+                        text = "PROVIDER / 切换音乐源（共 ${MusicPlatform.entries.size} 个）",
+                        color = colors.muted,
+                        fontFamily = fonts.regular,
+                        fontSize = 9.sp,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "选择音乐平台",
+                        color = colors.ink,
+                        fontFamily = fonts.bold,
+                        fontSize = 18.sp,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clickable(onClick = onClose),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    RhineCloseIcon(color = colors.ink, size = 16.dp)
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                MusicPlatform.entries.forEach { p ->
+                    val selected = p == currentPlatform
+                    val desc = when (p) {
+                        MusicPlatform.NETEASE -> "WEAPI / EAPI 纯 Kotlin 加密直连 · 扫码或 Cookie 登录"
+                        MusicPlatform.QQ -> "musicu.fcg + VKey + Ptlogin 扫码 · 全类搜索与巅峰榜单"
+                        MusicPlatform.KUGOU -> "gateway.kugou.com Android 签名 · 榜单与试听直连"
+                        MusicPlatform.BODIAN -> "bd-api.kuwo.cn 直连 · 榜单、搜索、试听与扫码登录"
+                        MusicPlatform.SIREN -> "Monster Siren 官网曲库直连（免费全量音轨）"
+                        MusicPlatform.LOCAL -> "Android MediaStore 扫描本机音乐与内嵌封面"
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                            .background(if (selected) colors.amber.copy(alpha = 0.16f) else colors.raised)
+                            .border(0.7.dp, if (selected) colors.amber else colors.line)
+                            .clickable { onSelectPlatform(p) }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = p.displayName,
+                                color = colors.ink,
+                                fontFamily = fonts.bold,
+                                fontSize = 14.5.sp,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = desc,
+                                color = colors.muted,
+                                fontFamily = fonts.regular,
+                                fontSize = 10.sp,
+                            )
+                        }
+                        if (selected) {
+                            Text(
+                                text = "CURRENT",
+                                color = colors.amber,
+                                fontFamily = fonts.bold,
+                                fontSize = 9.5.sp,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PlatformLoginOverlay(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    platform: MusicPlatform,
+    qrBitmap: Bitmap?,
+    statusText: String,
+    onRefreshQr: () -> Unit,
+    onImportCookie: (String) -> Unit,
+    onClose: () -> Unit,
+) {
+    var cookieInput by remember { mutableStateOf("") }
+    val placeholderHint = when (platform) {
+        MusicPlatform.QQ -> "uin=123456; qm_keyst=..."
+        MusicPlatform.KUGOU -> "userid=123456; token=..."
+        MusicPlatform.BODIAN -> "bodian_uid=...; bodian_token=..."
+        else -> "MUSIC_U=...;"
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.paper.copy(alpha = 0.94f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClose,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .background(colors.surface)
+                .border(0.8.dp, colors.line)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                )
+                .padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text(
+                        text = "${platform.id.uppercase()} AUTH / 账号鉴权",
+                        color = colors.muted,
+                        fontFamily = fonts.regular,
+                        fontSize = 9.sp,
+                    )
+                    Text(
+                        text = "${platform.displayName}扫码登录",
+                        color = colors.ink,
+                        fontFamily = fonts.bold,
+                        fontSize = 18.sp,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clickable(onClick = onClose),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    RhineCloseIcon(color = colors.ink, size = 16.dp)
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            Box(
+                modifier = Modifier
+                    .size(188.dp)
+                    .background(colors.raised)
+                    .border(1.dp, colors.line)
+                    .clickable(onClick = onRefreshQr),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (qrBitmap != null && !qrBitmap.isRecycled) {
+                    Image(
+                        bitmap = qrBitmap.asImageBitmap(),
+                        contentDescription = "${platform.displayName}登录二维码",
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(8.dp),
+                    )
+                } else {
+                    Text(
+                        text = "点击生成二维码",
+                        color = colors.muted,
+                        fontFamily = fonts.regular,
+                        fontSize = 11.sp,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            Text(
+                text = statusText,
+                color = colors.amber,
+                fontFamily = fonts.regular,
+                fontSize = 11.5.sp,
+            )
+
+            Spacer(Modifier.height(16.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(0.7.dp)
+                    .background(colors.line),
+            )
+            Spacer(Modifier.height(12.dp))
+
+            Text(
+                text = "或直接粘贴 ${platform.displayName} 凭据导入会话：",
+                color = colors.muted,
+                fontFamily = fonts.regular,
+                fontSize = 10.sp,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(6.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .background(colors.paper)
+                        .border(0.7.dp, colors.line)
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                ) {
+                    if (cookieInput.isEmpty()) {
+                        Text(
+                            text = placeholderHint,
+                            color = colors.muted,
+                            fontFamily = fonts.regular,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    BasicTextField(
+                        value = cookieInput,
+                        onValueChange = { cookieInput = it },
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            color = colors.ink,
+                            fontFamily = fonts.regular,
+                            fontSize = 11.sp,
+                        ),
+                        cursorBrush = SolidColor(colors.amber),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .background(colors.amber)
+                        .clickable {
+                            if (cookieInput.isNotBlank()) onImportCookie(cookieInput)
+                        }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        text = "导入",
+                        color = colors.paper,
+                        fontFamily = fonts.bold,
+                        fontSize = 11.sp,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun QueueOverlay(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    tracks: List<MusicTrack>,
+    selectedIdx: Int,
+    playbackMode: PlaybackMode,
+    onCycleMode: () -> Unit,
+    onJumpToTrack: (Int) -> Unit,
+    onRemoveTrack: (Int) -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.paper.copy(alpha = 0.96f))
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column {
+                Text(
+                    text = "PLAYBACK QUEUE / 播放队列",
+                    color = colors.muted,
+                    fontFamily = fonts.regular,
+                    fontSize = 9.sp,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "共 ${tracks.size} 首音轨",
+                    color = colors.ink,
+                    fontFamily = fonts.bold,
+                    fontSize = 20.sp,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clickable(onClick = onClose),
+                contentAlignment = Alignment.Center,
+            ) {
+                RhineCloseIcon(color = colors.ink, size = 18.dp)
+            }
+        }
+
+        Column(modifier = Modifier.padding(horizontal = 20.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.surface)
+                    .border(0.7.dp, colors.line)
+                    .padding(14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "ON AIR / 当前歌曲",
+                        color = colors.muted,
+                        fontFamily = fonts.regular,
+                        fontSize = 8.5.sp,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = tracks.getOrNull(selectedIdx)?.title ?: "等待音轨",
+                        color = colors.ink,
+                        fontFamily = fonts.bold,
+                        fontSize = 16.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Box(
+                    modifier = Modifier
+                        .background(colors.raised)
+                        .clickable(onClick = onCycleMode)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        text = playbackMode.label,
+                        color = colors.amber,
+                        fontFamily = fonts.regular,
+                        fontSize = 11.sp,
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp),
+        ) {
+            itemsIndexed(tracks) { index, track ->
+                val current = index == selectedIdx
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(if (current) colors.amber.copy(alpha = 0.12f) else colors.paper)
+                        .clickable { onJumpToTrack(index) },
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (current) "●" else "%02d".format(index + 1),
+                            color = if (current) colors.amber else colors.muted,
+                            fontFamily = fonts.regular,
+                            fontSize = 11.sp,
+                            modifier = Modifier.width(30.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = track.title,
+                                color = colors.ink,
+                                fontFamily = if (current) fonts.bold else fonts.regular,
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = track.artist,
+                                color = colors.muted,
+                                fontFamily = fonts.regular,
+                                fontSize = 10.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (!current) {
+                            Text(
+                                text = "移除",
+                                color = colors.muted,
+                                fontFamily = fonts.regular,
+                                fontSize = 10.5.sp,
+                                modifier = Modifier
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = { onRemoveTrack(index) },
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(0.6.dp)
+                            .background(colors.line),
+                    )
+                }
+            }
+        }
+    }
+}

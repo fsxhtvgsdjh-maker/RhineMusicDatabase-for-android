@@ -1,0 +1,28 @@
+{
+    "result":  {
+                   "artists":  [
+                                   {
+                                       "id":  46487,
+                                       "name":  "Adele",
+                                       "picUrl":  "https://p1.music.126.net/X_tH0bklGF5AjWeTafL5bw==/109951172373873368.jpg",
+                                       "musicSize":  347,
+                                       "albumSize":  22,
+                                       "alias":  [
+
+                                                 ]
+                                   },
+                                   {
+                                       "id":  746015,
+                                       "name":  "Adelén",
+                                       "picUrl":  "https://p1.music.126.net/uAWISz2vK8GMPuzceC7WLw==/5916472069493978.jpg",
+                                       "musicSize":  39,
+                                       "albumSize":  16,
+                                       "alias":  [
+
+                                                 ]
+                                   }
+                               ],
+                   "artistCount":  510
+               },
+    "code":  200
+}

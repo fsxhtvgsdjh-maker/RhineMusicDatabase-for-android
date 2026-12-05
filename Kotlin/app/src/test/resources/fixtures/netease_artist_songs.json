@@ -1,0 +1,57 @@
+{
+    "code":  200,
+    "artist":  {
+                   "id":  6452,
+                   "name":  "周杰伦",
+                   "picUrl":  "https://p1.music.126.net/NWv6PtSBkyWZzqbJVzBr7g==/109951169164936450.jpg",
+                   "musicSize":  591,
+                   "albumSize":  49
+               },
+    "hotSongs":  [
+                     {
+                         "id":  210049,
+                         "name":  "布拉格广场",
+                         "dt":  294600,
+                         "ar":  [
+                                    {
+                                        "id":  7219,
+                                        "name":  "蔡依林"
+                                    },
+                                    {
+                                        "id":  6452,
+                                        "name":  "周杰伦"
+                                    }
+                                ],
+                         "al":  {
+                                    "id":  21349,
+                                    "name":  "看我72变",
+                                    "picUrl":  "https://p2.music.126.net/8D2Pd7EuvGboMyE2xWc47A==/109951172453712025.jpg"
+                                }
+                     },
+                     {
+                         "id":  5257138,
+                         "name":  "屋顶",
+                         "dt":  319039,
+                         "ar":  [
+                                    {
+                                        "id":  6452,
+                                        "name":  "周杰伦"
+                                    },
+                                    {
+                                        "id":  9612,
+                                        "name":  "温岚"
+                                    },
+                                    {
+                                        "id":  5360,
+                                        "name":  "吴宗宪"
+                                    }
+                                ],
+                         "al":  {
+                                    "id":  512175,
+                                    "name":  "男女情歌对唱冠军全记录",
+                                    "picUrl":  "https://p2.music.126.net/81BsxxhomJ4aJZYvEbyPkw==/109951165671182684.jpg"
+                                }
+                     }
+                 ],
+    "more":  true
+}
