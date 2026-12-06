@@ -292,7 +292,7 @@ class BodianApiClient(
         require(code.isNotEmpty()) { "波点音乐未返回登录二维码" }
         NeteaseQrSession(
             unikey = code,
-            qrUrl = "https://h5app.kuwo.cn/m/bodian-qr/index.html?from=bodian&id=${urlEnc(code)}",
+            qrUrl = qrScanUrl(code),
         )
     }
 
@@ -303,10 +303,17 @@ class BodianApiClient(
         when (data.optInt("status", 0)) {
             2 -> NeteaseQrCheckResult(800, "二维码已过期，点击刷新")
             3 -> {
-                val loginData = request(
-                    path = "ucenter/users/login",
-                    body = JSONObject().put("authType", 10).put("qrCode", qrCode),
-                )
+                val env = runCatching {
+                    requestEnvelope(
+                        path = "ucenter/users/login",
+                        body = JSONObject().put("authType", 10).put("qrCode", qrCode),
+                    )
+                }.getOrNull() ?: return@withContext NeteaseQrCheckResult(802, "已扫码，请在波点音乐 App 确认登录")
+                // 11027 = 手机端已扫码但还没点确认：继续轮询，不能当失败把二维码作废。
+                if (env.optInt("code", -1) == 11027) {
+                    return@withContext NeteaseQrCheckResult(802, "已扫码，请在波点音乐 App 确认登录")
+                }
+                val loginData = env.optJSONObject("data") ?: JSONObject()
                 val newUid = loginData.optString("id")
                     .ifBlank { loginData.optJSONObject("userInfo")?.optString("id").orEmpty() }
                 val newTok = loginData.optString("token")
@@ -323,6 +330,19 @@ class BodianApiClient(
     }
 
     private fun request(
+        path: String,
+        query: Map<String, String> = emptyMap(),
+        body: JSONObject? = null,
+        signed: Boolean = false,
+        kpk: Boolean = false,
+    ): JSONObject {
+        val env = requestEnvelope(path, query, body, signed, kpk)
+        if (env.optInt("code", -1) != 200) return JSONObject()
+        return env.optJSONObject("data") ?: JSONObject()
+    }
+
+    /** 与 [request] 同一条链路，但返回未拆封的响应信封（需要读业务码时用）。 */
+    private fun requestEnvelope(
         path: String,
         query: Map<String, String> = emptyMap(),
         body: JSONObject? = null,
@@ -387,9 +407,7 @@ class BodianApiClient(
         client.newCall(reqBuilder.build()).execute().use { res ->
             val raw = res.body?.string().orEmpty()
             if (!raw.trimStart().startsWith("{")) return JSONObject()
-            val env = JSONObject(raw)
-            if (env.optInt("code", -1) != 200) return JSONObject()
-            return env.optJSONObject("data") ?: JSONObject()
+            return JSONObject(raw)
         }
     }
 
@@ -427,6 +445,13 @@ class BodianApiClient(
     }
 
     companion object {
+        /**
+         * 波点 App 识别的扫码载荷。旧的 `h5app.kuwo.cn/m/bodian-qr/index.html` 已 404
+         * （COS NoSuchKey，2026-12-06 实测），扫码后打不开；现在用 bodian-oia.kuwo.cn。
+         */
+        fun qrScanUrl(code: String): String =
+            "https://bodian-oia.kuwo.cn/bodian/download.html?pageName=login_pc&pt=3&id=${urlEnc(code)}"
+
         /**
          * 解析波点专辑检索结果。
          */

@@ -31,9 +31,7 @@ class QqMusicApiClient(
 
     private val musicuUrl = "https://u.y.qq.com/cgi-bin/musicu.fcg"
     private val lyricUrl = "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg"
-    private val ptloginHost = "https://ssl.ptlogin2.qq.com"
-    private val connectClientId = "100497308"
-    private val ptloginAppId = "716027609"
+    private val connectClientId = CONNECT_CLIENT_ID
 
     private var uin: String = ""
     private var musicKey: String = ""
@@ -436,10 +434,7 @@ class QqMusicApiClient(
     }
 
     suspend fun createPtloginQr(): QqQrChallenge = withContext(Dispatchers.IO) {
-        val url = "$ptloginHost/ssl/ptqrshow?appid=$ptloginAppId&e=2&l=M&s=3&d=72&v=4" +
-            "&t=${Math.random()}&daid=383&pt_3rd_aid=$connectClientId" +
-            "&u1=${urlEnc("https://graph.qq.com/oauth2.0/login_jump")}"
-        val req = Request.Builder().url(url).build()
+        val req = Request.Builder().url(ptqrShowUrl(Math.random())).build()
         client.newCall(req).execute().use { res ->
             val qrSig = res.headers("Set-Cookie")
                 .firstNotNullOfOrNull { line ->
@@ -448,14 +443,16 @@ class QqMusicApiClient(
                 }.orEmpty()
             val bytes = res.body?.bytes()
             val bmp = bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+            check(qrSig.isNotBlank() && bmp != null) {
+                "QQ 未返回登录二维码（HTTP ${res.code}），请重试或改用 Cookie 导入"
+            }
             QqQrChallenge(qrSig = qrSig, bitmap = bmp)
         }
     }
 
     suspend fun checkPtloginQr(qrSig: String): NeteaseQrCheckResult = withContext(Dispatchers.IO) {
         if (qrSig.isBlank()) return@withContext NeteaseQrCheckResult(800, "二维码参数无效")
-        val url = "$ptloginHost/ssl/ptqrlogin?u1=${urlEnc("https://graph.qq.com/oauth2.0/login_jump")}" +
-            "&from_ui=1&aid=$ptloginAppId&daid=383&pt_3rd_aid=$connectClientId&ptqrtoken=${hash33(qrSig, 0)}"
+        val url = ptqrLoginUrl(qrSig)
         val req = Request.Builder()
             .url(url)
             .header("Cookie", "qrsig=$qrSig")
@@ -600,6 +597,26 @@ class QqMusicApiClient(
     }
 
     companion object {
+        private const val PTLOGIN_HOST = "https://ssl.ptlogin2.qq.com"
+        private const val CONNECT_CLIENT_ID = "100497308"
+        private const val PTLOGIN_APP_ID = "716027609"
+        private const val LOGIN_JUMP = "https://graph.qq.com/oauth2.0/login_jump"
+
+        /**
+         * 扫码二维码地址。路径必须是 `/ptqrshow`：带 `/ssl` 前缀的旧写法（2026-12-06 实测）
+         * 会被 302 到 https://www.qq.com，既没有 qrsig 也没有图片，表现为「二维码加载不出来」。
+         */
+        fun ptqrShowUrl(randomT: Double): String =
+            "$PTLOGIN_HOST/ptqrshow?appid=$PTLOGIN_APP_ID&e=2&l=M&s=3&d=72&v=4" +
+                "&t=$randomT&daid=383&pt_3rd_aid=$CONNECT_CLIENT_ID" +
+                "&u1=${urlEnc(LOGIN_JUMP)}"
+
+        /** 扫码轮询地址。路径必须是 `/ptqrlogin`（`/ssl/ptqrlogin` 同样被 302）。 */
+        fun ptqrLoginUrl(qrSig: String): String =
+            "$PTLOGIN_HOST/ptqrlogin?u1=${urlEnc(LOGIN_JUMP)}" +
+                "&from_ui=1&aid=$PTLOGIN_APP_ID&daid=383&pt_3rd_aid=$CONNECT_CLIENT_ID" +
+                "&ptqrtoken=${hash33(qrSig, 0)}"
+
         fun parseMusicuSongs(arr: JSONArray): List<MusicTrack> {
             val out = ArrayList<MusicTrack>(arr.length())
             for (i in 0 until arr.length()) {
