@@ -500,19 +500,18 @@ class NeteaseApiClient(
 
     // ---------------- 收藏 / 歌单写操作 ----------------
 
-    /** 红心收藏 / 取消收藏歌曲。 */
+    /**
+     * 红心收藏 / 取消收藏歌曲。
+     *
+     * 2026-12-06 匿名 weapi 探测：`/api/like` 已下线，返回
+     * `{"code":404,"message":"接口未找到！"}`；现行接口为 `/api/song/like`，
+     * 且参数名必须是 `trackId`（传 `id` 会返回 `code=400 请求参数错误`）。
+     */
     suspend fun setSongLiked(songId: String, liked: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
+        val id = songId.trim()
+        if (id.isEmpty()) return@withContext Result.failure(IllegalArgumentException("缺少歌曲 ID"))
         runMutation(
-            {
-                weapiPost(
-                    "/api/like",
-                    JSONObject()
-                        .put("id", songId)
-                        .put("like", liked)
-                        .put("alg", "itembased")
-                        .put("source", "user"),
-                )
-            },
+            { weapiPost(LIKE_ENDPOINT, likeRequestPayload(id, liked)) },
         ) { }
     }
 
@@ -632,9 +631,13 @@ class NeteaseApiClient(
             val resp = call()
             val code = resp.optInt("code", -1)
             if (code != 200) {
-                val message = resp.optString("message")
+                val serverMessage = resp.optString("message")
                     .ifBlank { resp.optString("msg") }
-                    .ifBlank { "操作失败($code)" }
+                val message = when {
+                    code == 301 || code == 302 -> "登录状态已失效，请重新登录"
+                    serverMessage.isBlank() -> "操作失败($code)"
+                    else -> serverMessage
+                }
                 throw IllegalStateException(message)
             }
             Result.success(transform(resp))
@@ -800,6 +803,16 @@ class NeteaseApiClient(
 
     companion object {
         private val IGNORE_COOKIE_ATTRS = setOf("PATH", "EXPIRES", "MAX-AGE", "DOMAIN", "SECURE", "HTTPONLY", "SAMESITE")
+
+        /** 现行红心接口路径（`/api/like` 自 2026-12-06 起返回 404 接口未找到）。 */
+        const val LIKE_ENDPOINT = "/api/song/like"
+
+        /** 红心请求体：参数名必须是 `trackId`，传 `id` 会返回 400 请求参数错误。 */
+        fun likeRequestPayload(songId: String, liked: Boolean): JSONObject = JSONObject()
+            .put("trackId", songId.trim())
+            .put("like", liked)
+            .put("alg", "itembased")
+            .put("time", 3)
 
         fun parseSongArray(arr: JSONArray): List<MusicTrack> {
             val out = ArrayList<MusicTrack>(arr.length())

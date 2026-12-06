@@ -54,6 +54,8 @@ fun ArchiveScreen(
     selectedIdx: Int,
     listState: LazyListState,
     onPlayAll: () -> Unit,
+    /** 把当前栏整单手动缓存到本地。 */
+    onCacheAll: () -> Unit = {},
     onSelectTrack: (Int) -> Unit,
     onOpenDetail: () -> Unit,
     onScrollStep: (Int) -> Unit,
@@ -174,24 +176,44 @@ fun ArchiveScreen(
                 fontSize = 24.sp,
                 letterSpacing = 0.5.sp,
             )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onPlayAll,
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onCacheAll,
+                        )
+                        .padding(vertical = 4.dp, horizontal = 4.dp),
+                ) {
+                    Text(
+                        text = "⬇ 缓存本单",
+                        color = colors.muted,
+                        fontFamily = fonts.regular,
+                        fontSize = 12.sp,
                     )
-                    .padding(vertical = 4.dp, horizontal = 4.dp),
-            ) {
-                RhineTriangleIcon(color = colors.ink, filled = false, size = 13.dp, strokeWidth = 1.3.dp)
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = "播放全部",
-                    color = colors.ink,
-                    fontFamily = fonts.regular,
-                    fontSize = 12.sp,
-                )
+                }
+                Spacer(Modifier.width(10.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onPlayAll,
+                        )
+                        .padding(vertical = 4.dp, horizontal = 4.dp),
+                ) {
+                    RhineTriangleIcon(color = colors.ink, filled = false, size = 13.dp, strokeWidth = 1.3.dp)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "播放全部",
+                        color = colors.ink,
+                        fontFamily = fonts.regular,
+                        fontSize = 12.sp,
+                    )
+                }
             }
         }
 

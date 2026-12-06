@@ -1,19 +1,37 @@
 # 交接文档 · RMDKOTLIN（android-kotlin）
 
-> 更新时间：2026-12-06 11:56
+> 更新时间：2026-12-06 13:10
 > 工作区：`E:/antigravity/upstream-v1.3.25/android-kotlin`（仓库根 `E:/antigravity/upstream-v1.3.25`）
 
 ---
 
 ## 1. 当前状态一句话
 
-RMDKOTLIN V1.1.4 正式版已签名出包（V1.0.0 曾在真机验证通过；V1.1.1 ~ V1.1.4 已在 MuMu 模拟器验证、尚未上真机）；
+RMDKOTLIN V1.1.5 正式版已签名出包（V1.0.0 曾在真机验证通过；V1.1.1 ~ V1.1.5 已在 MuMu 模拟器验证、尚未上真机）；
 **下一步是 Vulkan 后端（尚未开始，有架构前提待决策）与背景架降级着色（见 4.3）**。
 
 ---
 
 ## 2. 本轮已完成
 
+### 2.0 V1.1.5（2026-12-06）
+
+- **红心「未找到接口」（已修复）**：`NeteaseApiClient.setSongLiked` 原走 weapi `/api/like`，该路径已下线，
+  服务端返回 `{"code":404,"message":"接口未找到！"}`，被 `runMutation` 原样显示成「操作失败：接口未找到！」。
+  匿名探测确认 `/api/song/like` 路径存在（301 需登录）、参数名必须是 `trackId`（用 `id` 会 400）。
+  现在改走 `LIKE_ENDPOINT = "/api/song/like"`，请求体由 `likeRequestPayload()` 构造（`trackId` / `like` / `alg=itembased` / `time=3`）；
+  `runMutation` 对 301 / 302 提示「登录状态已失效，请重新登录」。新增离线回归测试 `LikeProbeTest`（3 项）。
+  实测：点心形 →「已添加到喜欢的歌曲」，强制重启后心形仍实心（服务端确实写入），再点一次可取消。
+- **歌曲手动缓存（独立配额）+「已缓存」列表页**：
+  - 手动缓存是独立的 `SimpleCache`（`filesDir/song-cache/audio`，上限 512 / 1024 / 2048 / 4096 MiB，默认 1024），
+    与播放时的流式缓存互不挤占；缓存键 `rmd-song:<平台>:<歌曲 id>:<音质档>`，播放侧由 `SongCacheRouting` 按键分流。
+  - 清单落 `filesDir/song-cache/cached-songs.json`（放 filesDir 而非 cacheDir，避免系统回收缓存目录时把清单一起删掉）。
+  - 入口：详情页操作面板、搜索结果行、资料库「缓存本单」、歌手 / 专辑浮层「缓存全部」、设置「08 存储与缓存」。
+  - 「已缓存」列表页：下载中（进度条 + 取消）/ 失败 / 已完成三态，支持播放全部、清空、单首删除。
+  - 离线播放：命中「当前音质档 + 已完整落盘」的条目时不再在线解析，直接用清单里的直链并带上稳定缓存键。
+  - 实测（MuMu）：单曲 26,954,183 字节落盘并写清单；整单缓存跑到 9 首 / 285.1 MiB；删除、取消、清空均与磁盘一致
+    （清空后目录 32K、无 `*.exo` 残留、批次中止）。
+- 全量单测 106 项 0 失败；改动文件见 7.3。
 ### 2.0 V1.1.4（2026-12-06）
 
 - **快速拖动 3D 场景切换歌单卡顿（已修复）**：拖动时每跨一格都会触发一次 `loadAndPlayTrack`（网络解析播放地址 + 两张标签位图），
@@ -82,7 +100,7 @@ RMDKOTLIN V1.1.4 正式版已签名出包（V1.0.0 曾在真机验证通过；V1
 |---|---|---|
 | applicationId | `rhine.music.database` | `com.rmdkotlin.app` |
 | 应用名（label） | Rhine Music | **RMDKOTLIN** |
-| versionCode / versionName | 10331 / `1.3.31-kt` | 114 / **`V1.1.4`** |
+| versionCode / versionName | 10331 / `1.3.31-kt` | 115 / **`V1.1.5`** |
 | 签名 | `Rhine-Music-Database.key` | **`RMDKOTLIN-release.key`**（新建） |
 
 - 新密钥在仓库根：`RMDKOTLIN-release.key` + `RMDKOTLIN-release.key.password.key`
@@ -205,7 +223,7 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 
 ### 4.4 正式包状态
 
-`output/RMDKOTLIN.V1.1.4-android-arm64-v8a-signed.apk` 在 V1.1.3 基础上加入快速拖动切换歌单的卡顿修复
+`output/RMDKOTLIN.V1.1.5-android-arm64-v8a-signed.apk` 在 V1.1.4 基础上加入红心接口修复与歌曲手动缓存
 （签名校验通过：`CN=RMDKOTLIN`，SHA-256 `2936b1d9…e3d70a`）。
 
 ---
@@ -247,10 +265,10 @@ export MSYS_NO_PATHCONV=1
 cd E:/antigravity/upstream-v1.3.25/android-kotlin
 ./gradlew :app:assembleRelease
 cp app/build/outputs/apk/release/app-release.apk \
-   "E:/antigravity/upstream-v1.3.25/output/RMDKOTLIN.V1.1.4-android-arm64-v8a-signed.apk"
+   "E:/antigravity/upstream-v1.3.25/output/RMDKOTLIN.V1.1.5-android-arm64-v8a-signed.apk"
 
 # 安装 / 启动
-"$ADB" install -r "E:/antigravity/upstream-v1.3.25/output/RMDKOTLIN.V1.1.4-android-arm64-v8a-signed.apk"
+"$ADB" install -r "E:/antigravity/upstream-v1.3.25/output/RMDKOTLIN.V1.1.5-android-arm64-v8a-signed.apk"
 "$ADB" shell am start -W -n com.rmdkotlin.app/rhine.music.database.kotlin.MainActivity
 
 # 截图
@@ -300,11 +318,32 @@ cp app/build/outputs/apk/release/app-release.apk \
 | `app/build.gradle.kts` | versionCode 114 / versionName `V1.1.4` |
 | `.../MainActivity.kt` | 拖动停手后加载（`scheduleScrollSettleLoad`）、选中音效节流、封面预取防抖、版本兜底 `V1.1.4` |
 | `.../scene3d/OpticalArchiveRenderer.kt` | 封面位图弱引用去重、每帧上传限额（封面 / 标签各 2）、队列未清空要下一帧 |
+### 7.3 本轮（V1.1.5）改动文件清单
+
+| 文件 | 改动 |
+|---|---|
+| `app/build.gradle.kts` | versionCode 115 / versionName `V1.1.5` |
+| `.../MainActivity.kt` | 手动缓存状态与动作（`cacheOne` / `cacheTracks` / `cancelCacheTask` / `removeCached` / `clearAllCached`）、离线播放命中、整单批次令牌、已缓存页宿主、版本兜底 `V1.1.5` |
+| `.../protocol/NeteaseApiClient.kt` | 喜欢接口改走 `/api/song/like`（`trackId`），`runMutation` 识别 301 / 302 |
+| `.../audio/SongCacheKeys.kt`（新） | 稳定缓存键与曲目身份键 |
+| `.../audio/SongCacheEngine.kt`（新） | 独立配额的手动缓存实例、下载 / 取消 / 删除 / 清空、上限持久化 |
+| `.../audio/SongCacheRouting.kt`（新） | 播放侧按缓存键分流 |
+| `.../audio/RhineMediaService.kt` | 数据源工厂改走分流工厂；`isCached(url, key)` 支持稳定键；`isPlayerBusy()` |
+| `.../audio/RhineAudioPlayer.kt` | `playTrack(..., cacheKey)`、`currentCacheKey`、`isCurrentCached()` |
+| `.../data/CachedSongsStore.kt`（新） | 已缓存清单 JSON 与 `CachedSong.toTrack()` |
+| `.../data/RhineSettingsStore.kt` | `songCacheLimitMb` 读写 |
+| `.../ui/CachedSongsPage.kt`（新） | 「已缓存」列表页 |
+| `.../ui/DetailSheet.kt` | 操作面板新增「⬇ 缓存到本地 / ✕ 删除缓存」 |
+| `.../ui/TabScreens.kt` | 设置「手动缓存上限 / 已缓存歌曲 / 清除手动缓存」；搜索行「缓存 / 已缓存」 |
+| `.../ui/ArchiveScreen.kt` | 「⬇ 缓存本单」 |
+| `.../ui/DirectoryOverlay.kt` | 歌手 / 专辑浮层「⬇ 缓存全部」 |
+| `app/src/test/.../LikeProbeTest.kt`（新） | 喜欢接口端点与请求体回归（3 项） |
+| `app/src/test/.../SongCacheStoreTest.kt`（新） | 缓存键与清单读写回归（8 项） |
 
 
 
 **产物与临时文件**
-- `output/RMDKOTLIN.V1.1.4-android-arm64-v8a-signed.apk` — 正式版交付物
+- `output/RMDKOTLIN.V1.1.5-android-arm64-v8a-signed.apk` — 正式版交付物
 - `output/boot-test/` — 开屏验证截图
 - `output/aa-test/` — TAA / FSR / 帧率对比截图
 - `output/shader-check/` — 离线校验用的 GLSL 导出件（**可删**）

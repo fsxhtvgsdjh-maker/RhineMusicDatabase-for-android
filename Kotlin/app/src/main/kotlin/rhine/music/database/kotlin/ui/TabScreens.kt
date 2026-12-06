@@ -800,6 +800,9 @@ data class SettingsCallbacks(
     val onSelectDiscRotation: (Boolean) -> Unit,
     val onSelectAudioCacheLimit: (Int) -> Unit,
     val onClearAudioCache: () -> Unit,
+    val onSelectSongCacheLimit: (Int) -> Unit,
+    val onOpenCachedSongs: () -> Unit,
+    val onClearSongCache: () -> Unit,
     val onClearCache: () -> Unit,
     val onClearSearchHistory: () -> Unit,
     val onClearPlayHistory: () -> Unit,
@@ -1040,6 +1043,9 @@ fun SearchScreen(
     onToggleLike: (MusicTrack) -> Unit,
     onAddToPlaylist: (MusicTrack) -> Unit,
     onOpenComments: (MusicTrack) -> Unit,
+    /** 已手动缓存的曲目身份键（platform:id）。 */
+    cachedKeys: Set<String> = emptySet(),
+    onCacheTrack: (MusicTrack) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val multiType = platform.supportsLogin
@@ -1260,8 +1266,16 @@ fun SearchScreen(
                             title = track.title,
                             subtitle = "${track.artist} · ${track.album.ifBlank { platform.displayName }}",
                             onClick = { onPlayTrack(track) },
-                            actions = if (supportsLibraryActions || supportsComments) {
-                                {
+                            actions = {
+                                    if (platform != MusicPlatform.LOCAL) {
+                                        SearchRowAction(
+                                            label = if (cachedKeys.contains(track.cacheKey)) "已缓存" else "缓存",
+                                            colors = colors,
+                                            fonts = fonts,
+                                            active = cachedKeys.contains(track.cacheKey),
+                                            onClick = { onCacheTrack(track) },
+                                        )
+                                    }
                                     if (supportsLibraryActions) {
                                         SearchRowAction(
                                             label = if (likedKeys.contains(track.cacheKey)) "已喜欢" else "喜欢",
@@ -1285,10 +1299,7 @@ fun SearchScreen(
                                             onClick = { onOpenComments(track) },
                                         )
                                     }
-                                }
-                            } else {
-                                null
-                            },
+                                },
                         )
                     }
 
@@ -1458,6 +1469,7 @@ fun SettingsScreen(
     heroCdCount: Int,
     cacheSummaryText: String,
     audioCacheSummaryText: String,
+    songCacheSummaryText: String = "",
     updateStatusText: String,
     searchHistoryCount: Int,
     playHistoryCount: Int,
@@ -1947,6 +1959,32 @@ fun SettingsScreen(
                 subtitle = "删除已落盘的在线音频，释放存储空间",
                 actionLabel = "清除音频",
                 onClick = callbacks.onClearAudioCache,
+            )
+            SettingDropdownRow(
+                colors = colors,
+                fonts = fonts,
+                title = "手动缓存上限",
+                subtitle = "独立于播放缓存：手动缓存的歌曲不会被播放缓存挤掉",
+                valueLabel = "${settings.songCacheLimitMb} MiB",
+                options = listOf(512, 1024, 2048, 4096).map { "$it MiB" },
+                selectedIndex = listOf(512, 1024, 2048, 4096).indexOf(settings.songCacheLimitMb).let { if (it >= 0) it else 1 },
+                onSelect = { callbacks.onSelectSongCacheLimit(listOf(512, 1024, 2048, 4096)[it]) },
+            )
+            SettingActionRow(
+                colors = colors,
+                fonts = fonts,
+                title = "已缓存歌曲",
+                subtitle = songCacheSummaryText,
+                actionLabel = "查看",
+                onClick = callbacks.onOpenCachedSongs,
+            )
+            SettingActionRow(
+                colors = colors,
+                fonts = fonts,
+                title = "清除手动缓存",
+                subtitle = "删除全部手动缓存的歌曲与下载记录",
+                actionLabel = "清除缓存",
+                onClick = callbacks.onClearSongCache,
             )
             SettingActionRow(
                 colors = colors,

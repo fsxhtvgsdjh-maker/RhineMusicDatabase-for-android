@@ -142,8 +142,9 @@ class RhineMediaService : MediaSessionService() {
             }
         }
 
-        /** 指定 URL 是否已完整缓存。 */
-        fun isCached(url: String): Boolean {
+        /** 指定 URL（或稳定缓存键）是否已完整缓存。 */
+        fun isCached(url: String, key: String = ""): Boolean {
+            if (key.isNotBlank() && SongCacheKeys.isSongKey(key)) return SongCacheEngine.isCached(key)
             if (url.isBlank()) return false
             val cache = audioCache ?: return false
             return try {
@@ -156,6 +157,9 @@ class RhineMediaService : MediaSessionService() {
                 false
             }
         }
+
+        /** 播放器是否正在播放 / 缓冲（手动缓存改上限时据此决定是否立即重建实例）。 */
+        fun isPlayerBusy(): Boolean = activeService?.isPlayerIdle() == false
 
         /**
          * 持久化缓存上限并尽量即时生效。
@@ -182,17 +186,22 @@ class RhineMediaService : MediaSessionService() {
             upstream: DataSource.Factory,
         ): DataSource.Factory {
             val limit = readCacheLimitMb(context)
-            synchronized(cacheLock) {
+            val streaming: DataSource.Factory? = synchronized(cacheLock) {
                 if (limit <= 0) {
                     releaseCacheLocked()
-                    return upstream
+                    null
+                } else {
+                    ensureCacheLocked(context, limit)?.let { cache ->
+                        CacheDataSource.Factory()
+                            .setCache(cache)
+                            .setUpstreamDataSourceFactory(upstream)
+                            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                    }
                 }
-                val cache = ensureCacheLocked(context, limit) ?: return upstream
-                return CacheDataSource.Factory()
-                    .setCache(cache)
-                    .setUpstreamDataSourceFactory(upstream)
-                    .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
             }
+            // 手动缓存是独立实例：稳定键（rmd-song:…）走它，其余键（URL）走流式缓存。
+            val manual = SongCacheEngine.dataSourceFactory(context, upstream)
+            return SongCacheRoutingFactory(upstream, streaming, manual)
         }
 
         private fun ensureCacheLocked(context: Context, limitMb: Int): SimpleCache? {

@@ -44,6 +44,8 @@ fun ArtistOverlay(
     hasMoreSongs: Boolean,
     hasMoreAlbums: Boolean,
     onPlayAll: () -> Unit,
+    /** 把当前浮层的歌曲整单手动缓存到本地。 */
+    onCacheAll: () -> Unit = {},
     onPlayTrack: (Int) -> Unit,
     onOpenAlbum: (MusicAlbum) -> Unit,
     onLoadMoreSongs: () -> Unit,
@@ -111,7 +113,7 @@ fun ArtistOverlay(
             }
         }
 
-        OverlayPlayAllAction(colors = colors, fonts = fonts, onPlayAll = onPlayAll)
+        OverlayPlayAllAction(colors = colors, fonts = fonts, onPlayAll = onPlayAll, onCacheAll = onCacheAll)
 
         Box(
             modifier = Modifier
@@ -215,6 +217,8 @@ fun AlbumOverlay(
     tracks: List<MusicTrack>,
     isLoading: Boolean,
     onPlayAll: () -> Unit,
+    /** 把当前浮层的歌曲整单手动缓存到本地。 */
+    onCacheAll: () -> Unit = {},
     onPlayTrack: (Int) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
@@ -276,7 +280,7 @@ fun AlbumOverlay(
             }
         }
 
-        OverlayPlayAllAction(colors = colors, fonts = fonts, onPlayAll = onPlayAll)
+        OverlayPlayAllAction(colors = colors, fonts = fonts, onPlayAll = onPlayAll, onCacheAll = onCacheAll)
 
         Box(
             modifier = Modifier
@@ -333,25 +337,42 @@ private fun OverlayPlayAllAction(
     colors: RhineColors,
     fonts: RhineFonts,
     onPlayAll: () -> Unit,
+    onCacheAll: () -> Unit = {},
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onPlayAll,
-            )
             .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RhineTriangleIcon(color = colors.ink, filled = false, size = 13.dp, strokeWidth = 1.3.dp)
-        Spacer(Modifier.width(6.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onPlayAll,
+            ),
+        ) {
+            RhineTriangleIcon(color = colors.ink, filled = false, size = 13.dp, strokeWidth = 1.3.dp)
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "播放全部",
+                color = colors.ink,
+                fontFamily = fonts.regular,
+                fontSize = 12.sp,
+            )
+        }
+        Spacer(Modifier.width(18.dp))
         Text(
-            text = "播放全部",
-            color = colors.ink,
+            text = "⬇ 缓存全部",
+            color = colors.muted,
             fontFamily = fonts.regular,
             fontSize = 12.sp,
+            modifier = Modifier.clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onCacheAll,
+            ),
         )
     }
 }

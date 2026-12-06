@@ -29,6 +29,7 @@ class RhineAudioPlayer(context: Context) {
         val artist: String,
         val album: String,
         val coverUrl: String,
+        val cacheKey: String,
     )
 
     private var pendingMedia: PendingMedia? = null
@@ -66,6 +67,10 @@ class RhineAudioPlayer(context: Context) {
 
     /** 最近一次派发的播放地址。 */
     var currentUrl: String = ""
+        private set
+
+    /** 最近一次派发的稳定缓存键（命中手动缓存时非空）。 */
+    var currentCacheKey: String = ""
         private set
 
     init {
@@ -114,9 +119,11 @@ class RhineAudioPlayer(context: Context) {
         artist: String,
         album: String = "",
         coverUrl: String = "",
+        cacheKey: String = "",
     ) {
         currentUrl = url
-        val req = PendingMedia(url, title, artist, album, coverUrl)
+        currentCacheKey = cacheKey
+        val req = PendingMedia(url, title, artist, album, coverUrl, cacheKey)
         val ctrl = mediaController
         if (ctrl == null) {
             pendingMedia = req
@@ -139,6 +146,7 @@ class RhineAudioPlayer(context: Context) {
         }
         val item = MediaItem.Builder()
             .setUri(req.url)
+            .setCustomCacheKey(req.cacheKey.ifBlank { null })
             .setMediaMetadata(metaBuilder.build())
             .build()
 
@@ -198,6 +206,7 @@ class RhineAudioPlayer(context: Context) {
         runCatching { ctrl.stop() }
         runCatching { ctrl.clearMediaItems() }
         currentUrl = ""
+        currentCacheKey = ""
     }
 
     /** 配置音频流缓存上限（MiB）；0 表示关闭缓存。 */
@@ -217,7 +226,7 @@ class RhineAudioPlayer(context: Context) {
 
     /** 当前曲目是否已完整缓存。 */
     fun isCurrentCached(): Boolean {
-        return runCatching { RhineMediaService.isCached(currentUrl) }.getOrDefault(false)
+        return runCatching { RhineMediaService.isCached(currentUrl, currentCacheKey) }.getOrDefault(false)
     }
 
     fun release() {

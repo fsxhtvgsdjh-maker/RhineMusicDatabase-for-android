@@ -84,6 +84,10 @@ fun DetailSheet(
     canLike: Boolean,
     supportsComments: Boolean,
     hasArtist: Boolean,
+    /** 手动缓存：能否缓存（本地曲目已在本机，不给缓存入口）。 */
+    canCache: Boolean = false,
+    isCached: Boolean = false,
+    cacheBusy: Boolean = false,
     detailBody: String,
     cdRotationSpeed: Float = 1f,
     onClose: () -> Unit,
@@ -100,6 +104,7 @@ fun DetailSheet(
     onPlayNext: () -> Unit,
     onOpenArtist: () -> Unit,
     onOpenComments: () -> Unit,
+    onToggleCache: () -> Unit = {},
     onSongPanelTop: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -725,6 +730,13 @@ fun DetailSheet(
             // 只有 player:*（「模式：xxx」）保持展开；「＋ 加入歌单」与「喜欢」同属 canMutate("/like") 门控。
             val actionItems: List<Pair<String, () -> Unit>> = buildList {
                 if (canLike) add("＋ 加入歌单" to { showActions = false; onAddToPlaylist() })
+                if (canCache) {
+                    when {
+                        cacheBusy -> add("缓存中…" to { showActions = false })
+                        isCached -> add("✕ 删除缓存" to { showActions = false; onToggleCache() })
+                        else -> add("⬇ 缓存到本地" to { showActions = false; onToggleCache() })
+                    }
+                }
                 add("＋ 加入队列" to { showActions = false; onEnqueue() })
                 add("▷ 下一首播放" to { showActions = false; onPlayNext() })
                 if (hasArtist) add("↗ 歌手作品" to { showActions = false; onOpenArtist() })

@@ -8,6 +8,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.util.LruCache
 import androidx.activity.ComponentActivity
@@ -64,7 +66,12 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import rhine.music.database.kotlin.audio.RhineAudioPlayer
 import rhine.music.database.kotlin.audio.RhineMediaService
+import rhine.music.database.kotlin.audio.SongCacheCancelledException
+import rhine.music.database.kotlin.audio.SongCacheEngine
+import rhine.music.database.kotlin.audio.SongCacheKeys
 import rhine.music.database.kotlin.audio.UiSoundFeedback
+import rhine.music.database.kotlin.data.CachedSong
+import rhine.music.database.kotlin.data.CachedSongsStore
 import rhine.music.database.kotlin.data.LyricOffsetStore
 import rhine.music.database.kotlin.data.LyricsCacheStore
 import rhine.music.database.kotlin.data.PlaybackSession
@@ -76,6 +83,7 @@ import rhine.music.database.kotlin.data.SessionTrack
 import rhine.music.database.kotlin.data.UpdateChecker
 import rhine.music.database.kotlin.data.toMusicTrack
 import rhine.music.database.kotlin.data.toSessionTrack
+import rhine.music.database.kotlin.data.toTrack
 import rhine.music.database.kotlin.protocol.AaMode
 import rhine.music.database.kotlin.protocol.AnimationSpeed
 import rhine.music.database.kotlin.protocol.ArchiveLane2Mode
@@ -98,6 +106,7 @@ import rhine.music.database.kotlin.protocol.MusicTrack
 import rhine.music.database.kotlin.protocol.NeteaseApiClient
 import rhine.music.database.kotlin.protocol.NeteaseCrypto
 import rhine.music.database.kotlin.protocol.QqMusicApiClient
+import rhine.music.database.kotlin.protocol.ResolvedPlaybackSource
 import rhine.music.database.kotlin.protocol.SearchResult
 import rhine.music.database.kotlin.protocol.SearchType
 import rhine.music.database.kotlin.protocol.SirenApiClient
@@ -113,6 +122,8 @@ import rhine.music.database.kotlin.ui.ArchiveSlotKey
 import rhine.music.database.kotlin.ui.ArchiveTabSlot
 import rhine.music.database.kotlin.ui.ArtistOverlay
 import rhine.music.database.kotlin.ui.BottomPlayerAndNav
+import rhine.music.database.kotlin.ui.CachedSongRow
+import rhine.music.database.kotlin.ui.CachedSongsPage
 import rhine.music.database.kotlin.ui.CommentsOverlay
 import rhine.music.database.kotlin.ui.DetailSheet
 import rhine.music.database.kotlin.ui.LyricsPage
@@ -444,6 +455,19 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
 
     val coverCache = remember { LruCache<String, Bitmap>(16) }
     var glViewRef by remember { mutableStateOf<OpticalArchiveGlView?>(null) }
+
+    // ── 手动缓存（独立配额：与播放时的流式缓存互不挤占） ────────────────
+    val cachedStore = remember { CachedSongsStore(context) }
+    var cachedSongs by remember { mutableStateOf(cachedStore.load()) }
+    /** 进行中 / 失败的手动缓存任务（键 = 曲目身份键 platform:id）。 */
+    var cacheTasks by remember { mutableStateOf<Map<String, SongCacheTask>>(emptyMap()) }
+    var showCachedPage by remember { mutableStateOf(false) }
+    var songCacheBytes by remember { mutableLongStateOf(0L) }
+    /** 整单缓存批次令牌：清空手动缓存时递增，让还在排队的下载任务直接收工。 */
+    var cacheBatch by remember { mutableIntStateOf(0) }
+    /** 下载进度回调来自 IO 线程：统一投递回主线程再改写状态。 */
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val cachedTrackKeys = remember(cachedSongs) { cachedSongs.map { it.trackKey }.toSet() }
     val trackListState = rememberLazyListState()
     val colors = remember(effectiveDark) { RhineColors.of(effectiveDark) }
 
@@ -718,6 +742,145 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
         prefetchCoverForColumn(activeColumnKey, songIdx, track)
     }
 
+    /** 当前音质档下的稳定缓存键（换音质即视为另一个槽位）。 */
+    fun songCacheKeyFor(track: MusicTrack): String = SongCacheKeys.key(track, settings.soundQuality.name)
+
+    suspend fun refreshCachedSongs() {
+        val list = withContext(Dispatchers.IO) { cachedStore.load() }
+        val bytes = withContext(Dispatchers.IO) { SongCacheEngine.sizeBytes() }
+        cachedSongs = list
+        songCacheBytes = bytes
+    }
+
+    /** 当前音质档下已完整落盘的缓存条目（没有则 null）。 */
+    fun cachedEntryFor(track: MusicTrack): CachedSong? =
+        cachedSongs.firstOrNull { it.cacheKey == songCacheKeyFor(track) && SongCacheEngine.isCached(it.cacheKey) }
+
+    /** 各平台播放直链解析（播放与手动缓存共用）。 */
+    suspend fun resolvePlaybackFor(track: MusicTrack): ResolvedPlaybackSource? = when (track.platform) {
+        MusicPlatform.LOCAL -> null
+        MusicPlatform.SIREN -> sirenClient.resolveTrack(track)
+        MusicPlatform.NETEASE -> neteaseClient.resolvePlayback(track, settings.soundQuality)
+        MusicPlatform.QQ -> qqClient.resolvePlayback(track, settings.soundQuality)
+        MusicPlatform.KUGOU -> kugouClient.resolvePlayback(track, settings.soundQuality)
+        MusicPlatform.BODIAN -> bodianClient.resolvePlayback(track, settings.soundQuality)
+    }
+
+    fun cacheableTrack(track: MusicTrack): Boolean =
+        track.id.isNotBlank() && track.id != "local-empty" && track.platform != MusicPlatform.LOCAL
+
+    /** 手动缓存一首：解析直链 → 写入手动缓存实例 → 落清单。 */
+    suspend fun cacheOne(track: MusicTrack) {
+        if (!cacheableTrack(track)) return
+        val key = songCacheKeyFor(track)
+        val trackKey = track.cacheKey
+        if (cacheTasks.containsKey(trackKey)) return
+        val already = withContext(Dispatchers.IO) { SongCacheEngine.isCached(key) && cachedStore.find(key) != null }
+        if (already) {
+            refreshCachedSongs()
+            return
+        }
+        cacheTasks = cacheTasks + (trackKey to SongCacheTask(track))
+        val resolved = runCatching { resolvePlaybackFor(track) }.getOrNull()
+        val url = resolved?.streamUrl.orEmpty()
+        if (url.isBlank()) {
+            cacheTasks = cacheTasks + (trackKey to SongCacheTask(track, failed = true, message = "无法解析播放地址"))
+            return
+        }
+        val result = SongCacheEngine.download(context, url, key) { fraction ->
+            mainHandler.post {
+                val current = cacheTasks[trackKey] ?: return@post
+                if (current.failed) return@post
+                cacheTasks = cacheTasks + (trackKey to current.copy(progress = fraction))
+            }
+        }
+        val bytes = result.getOrNull()
+        if (bytes != null) {
+            withContext(Dispatchers.IO) {
+                cachedStore.upsert(
+                    CachedSong(
+                        platform = track.platform,
+                        id = track.id,
+                        title = track.title,
+                        artist = track.artist,
+                        album = resolved?.albumName?.ifBlank { track.album } ?: track.album,
+                        coverUrl = resolved?.coverUrl?.ifBlank { track.coverUrl } ?: track.coverUrl,
+                        durationMs = track.durationMs,
+                        qualityLevel = settings.soundQuality.name,
+                        qualityTag = resolved?.qualityTag?.ifBlank { settings.soundQuality.label } ?: settings.soundQuality.label,
+                        streamUrl = url,
+                        sizeBytes = bytes,
+                        cachedAtMs = System.currentTimeMillis(),
+                    ),
+                )
+            }
+            cacheTasks = cacheTasks - trackKey
+            refreshCachedSongs()
+        } else {
+            val err = result.exceptionOrNull()
+            if (err is SongCacheCancelledException) {
+                cacheTasks = cacheTasks - trackKey
+            } else {
+                cacheTasks = cacheTasks + (
+                    trackKey to SongCacheTask(
+                        track,
+                        failed = true,
+                        message = err?.message?.take(40)?.ifBlank { "缓存失败" } ?: "缓存失败",
+                    )
+                    )
+            }
+        }
+    }
+
+    fun cacheTracks(tracks: List<MusicTrack>) {
+        val targets = tracks.filter { cacheableTrack(it) }
+        if (targets.isEmpty()) {
+            settingsBanner = "没有可缓存的在线曲目"
+            return
+        }
+        settingsBanner = "开始缓存 ${targets.size} 首（进度见 设置 → 已缓存歌曲）"
+        // 只读当前令牌：多个批次可以并存（重复曲目由 cacheOne 去重），清空时才统一作废。
+        val token = cacheBatch
+        scope.launch {
+            targets.forEach { track ->
+                if (token != cacheBatch) return@launch
+                cacheOne(track)
+            }
+        }
+    }
+
+    fun cancelCacheTask(trackKey: String) {
+        val task = cacheTasks[trackKey] ?: return
+        SongCacheEngine.cancel(songCacheKeyFor(task.track))
+        cacheTasks = cacheTasks - trackKey
+    }
+
+    fun removeCached(cacheKey: String) {
+        val song = cachedSongs.firstOrNull { it.cacheKey == cacheKey } ?: return
+        scope.launch {
+            val next = withContext(Dispatchers.IO) {
+                SongCacheEngine.remove(song.cacheKey)
+                cachedStore.remove(song.cacheKey)
+            }
+            cachedSongs = next
+            songCacheBytes = withContext(Dispatchers.IO) { SongCacheEngine.sizeBytes() }
+            settingsBanner = "已删除缓存「${song.title}」"
+        }
+    }
+
+    fun clearAllCached() {
+        cacheBatch += 1
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                SongCacheEngine.clearAll()
+                cachedStore.clear()
+            }
+            cachedSongs = emptyList()
+            songCacheBytes = 0L
+            settingsBanner = "已清空手动缓存"
+        }
+    }
+
     fun loadAndPlayTrack(
         index: Int,
         autoPlay: Boolean,
@@ -750,18 +913,14 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
             val staleLyrics = { lyricToken >= 0 && lyricToken != lyricSeq.get() }
             runCatching {
                 var coverBmp = fetchTrackCoverBitmap(track)
-                var resolved = when (track.platform) {
-                    MusicPlatform.LOCAL -> null
-                    MusicPlatform.SIREN -> sirenClient.resolveTrack(track)
-                    MusicPlatform.NETEASE -> neteaseClient.resolvePlayback(track, settings.soundQuality)
-                    MusicPlatform.QQ -> qqClient.resolvePlayback(track, settings.soundQuality)
-                    MusicPlatform.KUGOU -> kugouClient.resolvePlayback(track, settings.soundQuality)
-                    MusicPlatform.BODIAN -> bodianClient.resolvePlayback(track, settings.soundQuality)
-                }
+                // 手动缓存命中（当前音质档）：离线也能播，不再依赖在线解析。
+                val cachedHit = cachedEntryFor(track)
+                var resolved = if (cachedHit != null) null else resolvePlaybackFor(track)
                 if (stalePlay()) return@runCatching
 
                 // 开启「替代音源」且主源未解析到可播流时，跨平台回退检索试听/可播直链
-                if (autoPlay && settings.alternateSource && (resolved == null || resolved.streamUrl.isBlank()) &&
+                if (autoPlay && settings.alternateSource && cachedHit == null &&
+                    (resolved == null || resolved.streamUrl.isBlank()) &&
                     track.platform != MusicPlatform.LOCAL
                 ) {
                     val query = "${track.title} ${track.artist}".trim()
@@ -806,6 +965,9 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
                 if (autoPlay && !stalePlay() && resolved != null) {
                     currentAlbumName = resolved.albumName.ifBlank { track.album.ifBlank { track.platform.displayName } }
                     currentQualityTag = resolved.qualityTag
+                } else if (autoPlay && !stalePlay() && cachedHit != null) {
+                    currentAlbumName = cachedHit.album.ifBlank { track.album.ifBlank { track.platform.displayName } }
+                    currentQualityTag = cachedHit.qualityTag.ifBlank { "OFFLINE" }
                 } else if (autoPlay && !stalePlay() && track.platform == MusicPlatform.LOCAL) {
                     currentQualityTag = "LOCAL · PCM"
                 }
@@ -820,14 +982,23 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
                     }
                 }
 
-                val streamUrl = resolved?.streamUrl?.ifBlank { track.directAudioUrl } ?: track.directAudioUrl
+                val streamUrl = cachedHit?.streamUrl?.takeIf { it.isNotBlank() }
+                    ?: resolved?.streamUrl?.ifBlank { track.directAudioUrl }
+                    ?: track.directAudioUrl
                 if (autoPlay && !stalePlay() && streamUrl.isNotEmpty()) {
+                    val playCacheKey = cachedHit?.cacheKey.orEmpty()
+                    if (playCacheKey.isNotBlank()) SongCacheEngine.registerUrlKey(streamUrl, playCacheKey)
                     audioPlayer.playTrack(
                         url = streamUrl,
                         title = track.title,
                         artist = track.artist,
-                        album = resolved?.albumName?.ifBlank { track.album } ?: track.album,
-                        coverUrl = resolved?.coverUrl?.ifBlank { track.coverUrl } ?: track.coverUrl,
+                        album = resolved?.albumName?.ifBlank { track.album }
+                            ?: cachedHit?.album?.ifBlank { track.album }
+                            ?: track.album,
+                        coverUrl = resolved?.coverUrl?.ifBlank { track.coverUrl }
+                            ?: cachedHit?.coverUrl?.ifBlank { track.coverUrl }
+                            ?: track.coverUrl,
+                        cacheKey = playCacheKey,
                     )
                     consecutiveErrors = 0
                     historyStore.addPlay(track.toSessionTrack())
@@ -910,6 +1081,16 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
             isDetail = true
             controller.targetDetailMode = true
         }
+    }
+
+    fun playCachedSong(song: CachedSong) {
+        if (song.streamUrl.isBlank()) return
+        showCachedPage = false
+        playFromList(song.toTrack(), cachedSongs.map { it.toTrack() })
+    }
+
+    fun playAllCached() {
+        cachedSongs.firstOrNull { it.streamUrl.isNotBlank() }?.let { playCachedSong(it) }
     }
 
     fun runSearch(keyword: String, type: SearchType, page: Int) {
@@ -1530,6 +1711,19 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
         audioPlayer.configureAudioCache(settings.audioCacheLimitMb)
     }
 
+    LaunchedEffect(Unit) {
+        SongCacheEngine.rememberContext(context)
+        refreshCachedSongs()
+    }
+
+    LaunchedEffect(settings.songCacheLimitMb) {
+        SongCacheEngine.applyLimitMb(context, settings.songCacheLimitMb)
+    }
+
+    LaunchedEffect(showCachedPage, activeNavTab) {
+        if (showCachedPage || activeNavTab == MainNavTab.SETTINGS) refreshCachedSongs()
+    }
+
     // 启动时不续播：媒体服务里若还留着「界面关闭之前就在播」的播放，立即停掉（带淡出）。
     // 界面关闭后由通知栏新起的播放不动。
     LaunchedEffect(Unit) {
@@ -1664,11 +1858,15 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
     }
 
     BackHandler(
-        enabled = showLoginOverlay || showPlatformPicker || showQueue || showComments ||
+        enabled = showCachedPage || showLoginOverlay || showPlatformPicker || showQueue || showComments ||
             playlistPickerTrack != null || showPlaylistManager || artistOverlay != null ||
             albumOverlay != null || showLyricsPage || isDetail || activeNavTab != MainNavTab.ARCHIVE,
     ) {
         when {
+            showCachedPage -> {
+                showCachedPage = false
+                uiSounds.playSurfaceClose()
+            }
             showLyricsPage -> showLyricsPage = false
             showLoginOverlay -> showLoginOverlay = false
             showPlatformPicker -> showPlatformPicker = false
@@ -1737,6 +1935,49 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
         }
     }
 
+    val detailCanCache = detailTrack?.let { cacheableTrack(it) } == true
+    val detailCacheEntry = detailTrack?.let { track ->
+        cachedSongs.firstOrNull { it.cacheKey == songCacheKeyFor(track) }
+    }
+    val detailCacheBusy = detailTrack?.let { cacheTasks.containsKey(it.cacheKey) } == true
+
+    // 「已缓存」列表页：进行中 / 失败的任务排前面，已完成的按清单顺序。
+    val cachedRows = remember(cachedSongs, cacheTasks, settings.soundQuality) {
+        buildList {
+            cacheTasks.values.forEach { task ->
+                add(
+                    CachedSongRow(
+                        trackKey = task.track.cacheKey,
+                        cacheKey = songCacheKeyFor(task.track),
+                        title = task.track.title,
+                        artist = task.track.artist,
+                        meta = when {
+                            task.failed -> task.message
+                            task.progress >= 0f -> "下载中 · %d%%".format((task.progress * 100f).toInt())
+                            else -> "下载中"
+                        },
+                        progress = if (task.failed) null else task.progress,
+                        failed = task.failed,
+                    ),
+                )
+            }
+            cachedSongs.forEach { song ->
+                if (cacheTasks.containsKey(song.trackKey)) return@forEach
+                add(
+                    CachedSongRow(
+                        trackKey = song.trackKey,
+                        cacheKey = song.cacheKey,
+                        title = song.title,
+                        artist = song.artist,
+                        meta = listOf(song.qualityTag, "%.1f MiB".format(song.sizeBytes / 1_048_576.0))
+                            .filter { it.isNotBlank() }
+                            .joinToString(" · "),
+                    ),
+                )
+            }
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1766,6 +2007,13 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
                 onOpenArtistForTrack = { track -> openArtistForTrack(track) }, onOpenCommentsTrack = { track -> openComments(track) },
                 onIsDetail = { value -> isDetail = value }, onPlaybackMode = { value -> playbackMode = value }, onPositionMs = { value -> positionMs = value },
                 onShowQueue = { showQueue = true }, onShowLyricsPage = { showLyricsPage = true }, onPlaylistPickerTrack = { track -> playlistPickerTrack = track },
+                canCache = detailCanCache, isCached = detailCacheEntry != null, cacheBusy = detailCacheBusy,
+                onToggleCache = {
+                    detailTrack?.let { track ->
+                        val entry = detailCacheEntry
+                        if (entry != null) removeCached(entry.cacheKey) else cacheTracks(listOf(track))
+                    }
+                },
             )
         } else {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -1782,6 +2030,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
                                 onActiveArchiveKey = { key -> activeArchiveKey = key }, onCloseCustomColumn = { closeCustomColumn() }, onSelectedIdx = { idx -> selectedIdx = idx },
                                 onDetailTargetPlaying = { value -> detailTargetPlaying = value }, onIsDetail = { value -> isDetail = value },
                                 onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) },
+                                onCacheAll = { cacheTracks(archiveTracks) },
                             )
                         }
 
@@ -1807,6 +2056,11 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
                                 onPlaylistOpened = { pl -> openPlaylist(pl) }, onArtistOpened = { artist -> openArtist(artist) }, onLikeToggled = { track -> toggleLike(track) },
                                 onPlaylistPickerTrack = { track -> playlistPickerTrack = track }, onRefreshUserPlaylists = { refreshUserPlaylists() },
                                 onCommentsOpened = { track -> openComments(track) },
+                                cachedKeys = cachedTrackKeys,
+                                onCacheTrack = { track ->
+                                    val entry = cachedSongs.firstOrNull { it.trackKey == track.cacheKey }
+                                    if (entry != null) removeCached(entry.cacheKey) else cacheTracks(listOf(track))
+                                },
                             )
                         }
 
@@ -1815,6 +2069,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
                                 colors = colors, fonts = fonts, settings = settings, context = context, activeAccountLabel = activeAccountLabel,
                                 isPlatformLoggedIn = isPlatformLoggedIn, fps = fps, renderWidth = renderWidth, renderHeight = renderHeight, heroCdCount = heroCdCount,
                                 cacheSummaryText = cacheSummaryText, audioCacheBytes = audioCacheBytes, updateStatus = updateStatus, searchHistory = searchHistory,
+                                songCacheSummaryText = "已缓存 %d 首 · %.1f MiB / 上限 %d MiB".format(cachedSongs.size, songCacheBytes / 1_048_576.0, settings.songCacheLimitMb),
                                 playHistory = playHistory, neteaseUserPlaylists = neteaseUserPlaylists, neteaseLikedIds = neteaseLikedIds, neteaseLikedTracks = neteaseLikedTracks,
                                 onlineSearchResults = onlineSearchResults, archiveTracks = archiveTracks, settingsBanner = settingsBanner, eapiOk = eapiOk, scope = scope, controller = controller,
                                 audioPlayer = audioPlayer, historyStore = historyStore, coverCache = coverCache, uiSounds = uiSounds, glViewRef = glViewRef,
@@ -1829,6 +2084,12 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
                                 onStartQrFlow = { platform -> startQrFlow(platform) }, onStepVolumeAction = { delta -> stepVolume(delta) },
                                 onCheckUpdate = { silent -> checkForUpdate(silent) }, onRefreshCacheSummary = { refreshCacheSummary() },
                                 onRefreshUserPlaylists = { refreshUserPlaylists() },
+                                onSelectSongCacheLimit = { next ->
+                                    updateSettings { it.copy(songCacheLimitMb = next) }
+                                    settingsBanner = "手动缓存上限 $next MiB"
+                                },
+                                onOpenCachedSongs = { showCachedPage = true },
+                                onClearSongCache = { clearAllCached() },
                             )
                         }
                     }
@@ -1868,6 +2129,27 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
             )
         }
 
+        if (showCachedPage) {
+            CachedSongsPageHost(
+                colors = colors, fonts = fonts, rows = cachedRows, totalBytes = songCacheBytes,
+                onPlayRow = { row -> cachedSongs.firstOrNull { it.cacheKey == row.cacheKey }?.let { playCachedSong(it) } },
+                onPlayAll = { playAllCached() },
+                onRemoveRow = { row ->
+                    if (cacheTasks.containsKey(row.trackKey)) {
+                        cacheTasks = cacheTasks - row.trackKey
+                    } else {
+                        removeCached(row.cacheKey)
+                    }
+                },
+                onCancelRow = { row -> cancelCacheTask(row.trackKey) },
+                onClearAll = { clearAllCached() },
+                onClose = {
+                    showCachedPage = false
+                    uiSounds.playSurfaceClose()
+                },
+            )
+        }
+
         if (showComments) {
             CommentsOverlayHost(
                 colors = colors, fonts = fonts, commentsTrack = commentsTrack, comments = comments, commentsLoading = commentsLoading, commentsHot = commentsHot,
@@ -1898,6 +2180,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
                 colors = colors, fonts = fonts, artist = artist, artistSongs = artistSongs, artistAlbums = artistAlbums, artistLoading = artistLoading,
                 artistHasMoreSongs = artistHasMoreSongs, artistHasMoreAlbums = artistHasMoreAlbums, uiSounds = uiSounds,
                 onPlayFromList = { track, list -> playFromList(track, list) }, onArtistOverlay = { value -> artistOverlay = value },
+                onCacheAll = { cacheTracks(artistSongs) },
                 onAlbumOpened = { album -> openAlbum(album) }, onLoadMoreArtistSongs = { loadMoreArtistSongs() }, onLoadMoreArtistAlbums = { loadMoreArtistAlbums() },
             )
         }
@@ -1906,6 +2189,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
             AlbumOverlayHost(
                 colors = colors, fonts = fonts, album = album, albumTracks = albumTracks, albumLoading = albumLoading, uiSounds = uiSounds,
                 onPlayFromList = { track, list -> playFromList(track, list) }, onAlbumOverlay = { value -> albumOverlay = value },
+                onCacheAll = { cacheTracks(albumTracks) },
             )
         }
 
@@ -1952,6 +2236,34 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
     }
 }
 
+/** 「已缓存」列表页 UI 宿主。 */
+@Composable
+private fun CachedSongsPageHost(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    rows: List<CachedSongRow>,
+    totalBytes: Long,
+    onPlayRow: (CachedSongRow) -> Unit,
+    onPlayAll: () -> Unit,
+    onRemoveRow: (CachedSongRow) -> Unit,
+    onCancelRow: (CachedSongRow) -> Unit,
+    onClearAll: () -> Unit,
+    onClose: () -> Unit,
+) {
+    CachedSongsPage(
+        colors = colors,
+        fonts = fonts,
+        rows = rows,
+        totalBytes = totalBytes,
+        onPlayRow = onPlayRow,
+        onPlayAll = onPlayAll,
+        onRemoveRow = onRemoveRow,
+        onCancelRow = onCancelRow,
+        onClearAll = onClearAll,
+        onClose = onClose,
+    )
+}
+
 /** 详情页 UI 宿主：承载 DetailSheet 的 UI 树，父级状态经参数与回调读写。 */
 @Composable
 private fun DetailHudHost(
@@ -1972,6 +2284,9 @@ private fun DetailHudHost(
     neteaseLikedKeys: Set<String>,
     supportsLibraryActions: Boolean,
     supportsComments: Boolean,
+    canCache: Boolean,
+    isCached: Boolean,
+    cacheBusy: Boolean,
     detailBody: String,
     settings: RhineAppSettings,
     controller: OpticalSceneController,
@@ -1991,6 +2306,7 @@ private fun DetailHudHost(
     onShowQueue: () -> Unit,
     onShowLyricsPage: () -> Unit,
     onPlaylistPickerTrack: (MusicTrack?) -> Unit,
+    onToggleCache: () -> Unit,
 ) {
     DetailSheet(
         colors = colors,
@@ -2013,6 +2329,9 @@ private fun DetailHudHost(
         canLike = supportsLibraryActions,
         supportsComments = supportsComments,
         hasArtist = detailTrack?.artistId?.isNotBlank() == true,
+        canCache = canCache,
+        isCached = isCached,
+        cacheBusy = cacheBusy,
         detailBody = detailBody,
         cdRotationSpeed = settings.cdRotationSpeed.scale,
         onClose = {
@@ -2054,6 +2373,7 @@ private fun DetailHudHost(
         onPlayNext = { detailTrack?.let { track -> onEnqueueTrack(track, true) } },
         onOpenArtist = { detailTrack?.let { track -> onOpenArtistForTrack(track) } },
         onOpenComments = { detailTrack?.let { track -> onOpenCommentsTrack(track) } },
+        onToggleCache = onToggleCache,
         onSongPanelTop = { ratio -> controller.panelTopRatio = ratio },
     )
 }
@@ -2077,6 +2397,7 @@ private fun ArchiveTabHost(
     onDetailTargetPlaying: (Boolean) -> Unit,
     onIsDetail: (Boolean) -> Unit,
     onLoadAndPlayTrack: (Int, Boolean) -> Unit,
+    onCacheAll: () -> Unit,
 ) {
     ArchiveScreen(
         colors = colors,
@@ -2090,6 +2411,7 @@ private fun ArchiveTabHost(
             controller.selectTrack(0)
         },
         tracks = archiveTracks,
+        onCacheAll = onCacheAll,
         selectedIdx = selectedIdx,
         listState = trackListState,
         onPlayAll = {
@@ -2204,6 +2526,8 @@ private fun SearchTabHost(
     neteaseLikedKeys: Set<String>,
     supportsLibraryActions: Boolean,
     supportsComments: Boolean,
+    cachedKeys: Set<String>,
+    onCacheTrack: (MusicTrack) -> Unit,
     onQueryChange: (String) -> Unit,
     onSelectType: (SearchType) -> Unit,
     onApplyHistory: (String) -> Unit,
@@ -2263,6 +2587,8 @@ private fun SearchTabHost(
             onRefreshUserPlaylists()
         },
         onOpenComments = { track -> onCommentsOpened(track) },
+        cachedKeys = cachedKeys,
+        onCacheTrack = { track -> onCacheTrack(track) },
     )
 }
 
@@ -2281,6 +2607,7 @@ private fun SettingsTabHost(
     heroCdCount: Int,
     cacheSummaryText: String,
     audioCacheBytes: Long,
+    songCacheSummaryText: String,
     updateStatus: String,
     searchHistory: List<String>,
     playHistory: List<SessionTrack>,
@@ -2323,12 +2650,15 @@ private fun SettingsTabHost(
     onCheckUpdate: (Boolean) -> Unit,
     onRefreshCacheSummary: () -> Unit,
     onRefreshUserPlaylists: () -> Unit,
+    onSelectSongCacheLimit: (Int) -> Unit,
+    onOpenCachedSongs: () -> Unit,
+    onClearSongCache: () -> Unit,
 ) {
     val renderScaleSteps = listOf(50, 60, 75, 85, 90, 100)
     val versionName = runCatching {
         @Suppress("DEPRECATION")
-        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "V1.1.4"
-    }.getOrDefault("V1.1.4")
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "V1.1.5"
+    }.getOrDefault("V1.1.5")
     SettingsScreen(
         colors = colors,
         fonts = fonts,
@@ -2348,6 +2678,7 @@ private fun SettingsTabHost(
                 settings.audioCacheLimitMb,
             )
         },
+        songCacheSummaryText = songCacheSummaryText,
         updateStatusText = updateStatus,
         searchHistoryCount = searchHistory.size,
         playHistoryCount = playHistory.size,
@@ -2510,6 +2841,9 @@ private fun SettingsTabHost(
                     onSettingsBanner("已清除音频缓存")
                 }
             },
+            onSelectSongCacheLimit = { next -> onSelectSongCacheLimit(next) },
+            onOpenCachedSongs = { onOpenCachedSongs() },
+            onClearSongCache = { onClearSongCache() },
             onClearSearchHistory = {
                 historyStore.clearSearch()
                 onSearchHistory(historyStore.searchHistory())
@@ -2832,6 +3166,7 @@ private fun ArtistOverlayHost(
     artistHasMoreAlbums: Boolean,
     uiSounds: UiSoundFeedback,
     onPlayFromList: (MusicTrack, List<MusicTrack>) -> Unit,
+    onCacheAll: () -> Unit,
     onArtistOverlay: (MusicArtist?) -> Unit,
     onAlbumOpened: (MusicAlbum) -> Unit,
     onLoadMoreArtistSongs: () -> Unit,
@@ -2849,6 +3184,7 @@ private fun ArtistOverlayHost(
         onPlayAll = {
             artistSongs.firstOrNull()?.let { track -> onPlayFromList(track, artistSongs) }
         },
+        onCacheAll = onCacheAll,
         onPlayTrack = { idx ->
             artistSongs.getOrNull(idx)?.let { track -> onPlayFromList(track, artistSongs) }
         },
@@ -2875,6 +3211,7 @@ private fun AlbumOverlayHost(
     albumLoading: Boolean,
     uiSounds: UiSoundFeedback,
     onPlayFromList: (MusicTrack, List<MusicTrack>) -> Unit,
+    onCacheAll: () -> Unit,
     onAlbumOverlay: (MusicAlbum?) -> Unit,
 ) {
     AlbumOverlay(
@@ -2886,6 +3223,7 @@ private fun AlbumOverlayHost(
         onPlayAll = {
             albumTracks.firstOrNull()?.let { track -> onPlayFromList(track, albumTracks) }
         },
+        onCacheAll = onCacheAll,
         onPlayTrack = { idx ->
             albumTracks.getOrNull(idx)?.let { track -> onPlayFromList(track, albumTracks) }
         },
@@ -3118,6 +3456,14 @@ private fun sameRecordingForLyrics(track: MusicTrack, candidate: MusicTrack): Bo
     }
     return true
 }
+
+/** 一个进行中 / 失败的手动缓存任务。 */
+private data class SongCacheTask(
+    val track: MusicTrack,
+    val progress: Float = 0f,
+    val failed: Boolean = false,
+    val message: String = "",
+)
 
 private fun stampDuration(ms: Long): String {
     val totalSec = (ms.coerceAtLeast(0L) / 1000L).toInt()
