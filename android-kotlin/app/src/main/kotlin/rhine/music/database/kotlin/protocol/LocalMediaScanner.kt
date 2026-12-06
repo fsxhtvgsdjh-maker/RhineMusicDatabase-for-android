@@ -15,7 +15,13 @@ import kotlinx.coroutines.withContext
  * 纯 Kotlin Android 本地音乐扫描器（替代 Qt/C++ LocalMusicStore）。
  * 使用 MediaStore.Audio.Media 读取本机音轨，并通过专辑 ID 与内嵌 ID3 标签提取封面。
  */
-class LocalMediaScanner(private val context: Context) {
+class LocalMediaScanner(private val context: Context) : MusicSource {
+    override val platform: MusicPlatform = MusicPlatform.LOCAL
+
+    /** 最近一次扫描结果，供 [search] 在本地过滤。 */
+    @Volatile
+    private var lastScan: List<MusicTrack> = emptyList()
+
     suspend fun scanTracks(limit: Int = 200): List<MusicTrack> = withContext(Dispatchers.IO) {
         val result = ArrayList<MusicTrack>()
         val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -74,7 +80,83 @@ class LocalMediaScanner(private val context: Context) {
                 }
             }
         }
+        lastScan = result
         result
+    }
+
+    /**
+     * 在最近一次扫描到的本地曲目里检索（曲名 / 艺术家 / 专辑，大小写不敏感）。
+     */
+    override suspend fun search(
+        query: String,
+        type: SearchType,
+        page: Int,
+        pageSize: Int,
+    ): SearchResult = withContext(Dispatchers.IO) {
+        val q = query.trim()
+        if (q.isEmpty()) return@withContext SearchResult(type = type, page = page, pageSize = pageSize)
+        val matched = lastScan.filter { track ->
+            track.title.contains(q, ignoreCase = true) ||
+                track.artist.contains(q, ignoreCase = true) ||
+                track.album.contains(q, ignoreCase = true)
+        }
+        val offset = (page - 1).coerceAtLeast(0) * pageSize
+        val pageItems = matched.drop(offset).take(pageSize)
+        SearchResult(
+            type = type,
+            tracks = pageItems,
+            page = page,
+            pageSize = pageSize,
+            total = matched.size,
+        )
+    }
+
+    /**
+     * 本地音乐没有歌单，返回空列表。
+     */
+    override suspend fun fetchPlaylistTracks(playlistId: String): List<MusicTrack> = withContext(Dispatchers.IO) {
+        emptyList()
+    }
+
+    /**
+     * 本地音乐没有专辑接口，返回空列表。
+     */
+    override suspend fun fetchAlbumTracks(albumId: String): List<MusicTrack> = withContext(Dispatchers.IO) {
+        emptyList()
+    }
+
+    /**
+     * 本地音乐没有歌手接口，返回空结果。
+     */
+    override suspend fun fetchArtistSongs(
+        artistId: String,
+        page: Int,
+        pageSize: Int,
+    ): SearchResult = withContext(Dispatchers.IO) {
+        SearchResult(type = SearchType.SONG, page = page, pageSize = pageSize)
+    }
+
+    /**
+     * 本地音乐没有歌手专辑接口，返回空结果。
+     */
+    override suspend fun fetchArtistAlbums(
+        artistId: String,
+        page: Int,
+        pageSize: Int,
+    ): SearchResult = withContext(Dispatchers.IO) {
+        SearchResult(type = SearchType.ALBUM, page = page, pageSize = pageSize)
+    }
+
+    /**
+     * 本地音乐没有评论，返回空列表。
+     */
+    override suspend fun fetchComments(
+        trackId: String,
+        hot: Boolean,
+        page: Int,
+        pageSize: Int,
+    ): List<MusicComment> = withContext(Dispatchers.IO) {
+        emptyList()
     }
 
     suspend fun loadEmbeddedCover(songId: Long, albumId: String): Bitmap? = withContext(Dispatchers.IO) {

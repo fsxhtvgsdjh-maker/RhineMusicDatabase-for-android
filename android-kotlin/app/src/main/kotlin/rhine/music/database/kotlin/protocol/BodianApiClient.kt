@@ -23,7 +23,9 @@ class BodianApiClient(
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .build(),
-) {
+) : MusicSource, LikeCapable {
+    override val platform: MusicPlatform = MusicPlatform.BODIAN
+
     private val apiOrigin = "https://bd-api.kuwo.cn/api/"
     private val lyricOrigin = "https://mlyric.kuwo.cn/mobi.s"
     private val devId = UUID.randomUUID().toString().replace("-", "")
@@ -57,6 +59,58 @@ class BodianApiClient(
     @Synchronized
     fun hasCredential(): Boolean = uid.isNotBlank() && token.isNotBlank()
 
+    /** 「我喜欢」歌单 id（`playlist/fond`），登录后懒加载并缓存。 */
+    private var fondPlaylistId: String = ""
+
+    /**
+     * 红心 / 取消红心（波点「我喜欢」）。
+     *
+     * 波点没有单曲红心接口：红心 = 往系统「我喜欢」歌单（`playlist/fond`）增删曲目。
+     *  - 加：`POST service/playlist/music`，body `{playListId, musicIdList}`
+     *  - 删：`POST service/playlist/music/delete`，body 同上
+     * 两路都走桌面协议签名（[requestEnvelope] 的 signed 分支）。
+     */
+    override suspend fun setSongLiked(track: MusicTrack, liked: Boolean): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            if (!hasCredential()) {
+                return@withContext Result.failure(IllegalStateException("请先登录波点音乐"))
+            }
+            val musicId = track.id.trim()
+            if (musicId.isEmpty()) {
+                return@withContext Result.failure(IllegalStateException("缺少歌曲 ID"))
+            }
+            runCatching {
+                val fondId = ensureFondPlaylistId()
+                val idField: Any = musicId.toLongOrNull() ?: musicId
+                val playlistField: Any = fondId.toLongOrNull() ?: fondId
+                val env = requestEnvelope(
+                    path = if (liked) "service/playlist/music" else "service/playlist/music/delete",
+                    body = JSONObject()
+                        .put("playListId", playlistField)
+                        .put("musicIdList", JSONArray().put(idField)),
+                    signed = true,
+                )
+                val code = env.optInt("code", -1)
+                if (code != 200) {
+                    val msg = env.optString("message").ifBlank { env.optString("msg") }
+                    error(msg.ifBlank { if (code == 11012) "登录状态已失效，请重新登录" else "code=$code" })
+                }
+            }
+        }
+
+    private fun ensureFondPlaylistId(): String {
+        fondPlaylistId.takeIf { it.isNotBlank() }?.let { return it }
+        val data = request(
+            path = "service/playlist/fond",
+            query = mapOf("userId" to uid, "fromUid" to uid),
+            signed = true,
+        )
+        val id = data.optString("id").ifBlank { data.optString("playListId") }
+        if (id.isBlank()) error("未找到「我喜欢」歌单")
+        fondPlaylistId = id
+        return id
+    }
+
     suspend fun fetchCharts(): List<MusicPlaylistSummary> = listOf(
         MusicPlaylistSummary("16", "波点热歌榜", "官方榜单 · 热门金曲", "", 30, MusicPlatform.BODIAN),
         MusicPlaylistSummary("17", "波点新歌榜", "官方榜单 · 每日速递", "", 30, MusicPlatform.BODIAN),
@@ -73,20 +127,121 @@ class BodianApiClient(
         parseTracks(arr)
     }
 
-    suspend fun searchSongs(keyword: String, limit: Int = 30): List<MusicTrack> = withContext(Dispatchers.IO) {
+    /**
+     * 单曲搜索（兼容旧接口，内部走 [search]）。
+     */
+    suspend fun searchSongs(keyword: String, limit: Int = 30): List<MusicTrack> =
+        search(keyword, SearchType.SONG, 1, limit).tracks
+
+    /**
+     * 多类型分页搜索：
+     *  - 单曲：search/music/list
+     *  - 专辑：search/album/list
+     *  - 歌单：search/playlist/list
+     *  - 歌手：波点接口未开放，返回空结果
+     */
+    override suspend fun search(
+        query: String,
+        type: SearchType,
+        page: Int,
+        pageSize: Int,
+    ): SearchResult = withContext(Dispatchers.IO) {
+        val q = query.trim()
+        if (q.isEmpty()) return@withContext SearchResult(type = type, page = page, pageSize = pageSize)
+        val pn = (page - 1).coerceAtLeast(0).toString()
+        when (type) {
+            SearchType.SONG -> {
+                val tracks = searchSongsInternal(q, pageSize, pn)
+                SearchResult(type = type, tracks = tracks, page = page, pageSize = pageSize, total = tracks.size)
+            }
+            SearchType.ALBUM -> {
+                val data = runCatching {
+                    request(
+                        path = "search/album/list",
+                        query = mapOf("keyword" to q, "pn" to pn, "rn" to pageSize.toString(), "correct" to "1"),
+                    )
+                }.getOrNull() ?: return@withContext SearchResult(type = type, page = page, pageSize = pageSize)
+                val albums = parseAlbumArray(data.optJSONArray("resultList"))
+                SearchResult(type = type, albums = albums, page = page, pageSize = pageSize, total = albums.size)
+            }
+            SearchType.PLAYLIST -> {
+                val data = runCatching {
+                    request(
+                        path = "search/playlist/list",
+                        query = mapOf("keyword" to q, "pn" to pn, "rn" to pageSize.toString(), "correct" to "1"),
+                    )
+                }.getOrNull() ?: return@withContext SearchResult(type = type, page = page, pageSize = pageSize)
+                val playlists = parsePlaylistArray(data.optJSONArray("resultList"))
+                SearchResult(type = type, playlists = playlists, page = page, pageSize = pageSize, total = playlists.size)
+            }
+            SearchType.ARTIST -> SearchResult(type = type, page = page, pageSize = pageSize)
+        }
+    }
+
+    /**
+     * 波点暂未开放专辑曲目接口，返回空列表。
+     */
+    override suspend fun fetchAlbumTracks(albumId: String): List<MusicTrack> = withContext(Dispatchers.IO) {
+        emptyList()
+    }
+
+    /**
+     * 波点暂未开放歌单曲目接口，返回空列表。
+     */
+    override suspend fun fetchPlaylistTracks(playlistId: String): List<MusicTrack> = withContext(Dispatchers.IO) {
+        emptyList()
+    }
+
+    /**
+     * 波点暂未开放歌手歌曲接口，返回空结果。
+     */
+    override suspend fun fetchArtistSongs(
+        artistId: String,
+        page: Int,
+        pageSize: Int,
+    ): SearchResult = withContext(Dispatchers.IO) {
+        SearchResult(type = SearchType.SONG, page = page, pageSize = pageSize)
+    }
+
+    /**
+     * 波点暂未开放歌手专辑接口，返回空结果。
+     */
+    override suspend fun fetchArtistAlbums(
+        artistId: String,
+        page: Int,
+        pageSize: Int,
+    ): SearchResult = withContext(Dispatchers.IO) {
+        SearchResult(type = SearchType.ALBUM, page = page, pageSize = pageSize)
+    }
+
+    /**
+     * 波点评论接口未开放，返回空列表。
+     */
+    override suspend fun fetchComments(
+        trackId: String,
+        hot: Boolean,
+        page: Int,
+        pageSize: Int,
+    ): List<MusicComment> = withContext(Dispatchers.IO) {
+        emptyList()
+    }
+
+    private suspend fun searchSongsInternal(keyword: String, limit: Int, pn: String): List<MusicTrack> {
         val q = keyword.trim()
-        if (q.isEmpty()) return@withContext emptyList()
-        val data = request(
-            path = "search/music/list",
-            query = mapOf(
-                "keyword" to q,
-                "pn" to "0",
-                "rn" to limit.toString(),
-                "correct" to "1",
-            ),
-        )
-        val arr = data.optJSONArray("resultList") ?: return@withContext emptyList()
-        parseTracks(arr)
+        if (q.isEmpty()) return emptyList()
+        val data = runCatching {
+            request(
+                path = "search/music/list",
+                query = mapOf(
+                    "keyword" to q,
+                    "pn" to pn,
+                    "rn" to limit.toString(),
+                    "correct" to "1",
+                ),
+            )
+        }.getOrNull() ?: return emptyList()
+        val arr = data.optJSONArray("resultList") ?: return emptyList()
+        return parseTracks(arr)
     }
 
     suspend fun resolvePlayback(track: MusicTrack, quality: SoundQuality): ResolvedPlaybackSource =
@@ -155,12 +310,14 @@ class BodianApiClient(
             }
 
             val lrc = runCatching { fetchLyrics(track.id) }.getOrDefault("")
+            val document = LyricsParser.parse(raw = lrc)
             ResolvedPlaybackSource(
                 streamUrl = resolvedUrl,
                 coverUrl = track.coverUrl,
                 albumName = track.album,
                 lrcText = lrc,
                 qualityTag = tag,
+                lyrics = document,
             )
         }
 
@@ -187,7 +344,7 @@ class BodianApiClient(
         require(code.isNotEmpty()) { "波点音乐未返回登录二维码" }
         NeteaseQrSession(
             unikey = code,
-            qrUrl = "https://h5app.kuwo.cn/m/bodian-qr/index.html?from=bodian&id=${urlEnc(code)}",
+            qrUrl = qrScanUrl(code),
         )
     }
 
@@ -198,10 +355,17 @@ class BodianApiClient(
         when (data.optInt("status", 0)) {
             2 -> NeteaseQrCheckResult(800, "二维码已过期，点击刷新")
             3 -> {
-                val loginData = request(
-                    path = "ucenter/users/login",
-                    body = JSONObject().put("authType", 10).put("qrCode", qrCode),
-                )
+                val env = runCatching {
+                    requestEnvelope(
+                        path = "ucenter/users/login",
+                        body = JSONObject().put("authType", 10).put("qrCode", qrCode),
+                    )
+                }.getOrNull() ?: return@withContext NeteaseQrCheckResult(802, "已扫码，请在波点音乐 App 确认登录")
+                // 11027 = 手机端已扫码但还没点确认：继续轮询，不能当失败把二维码作废。
+                if (env.optInt("code", -1) == 11027) {
+                    return@withContext NeteaseQrCheckResult(802, "已扫码，请在波点音乐 App 确认登录")
+                }
+                val loginData = env.optJSONObject("data") ?: JSONObject()
                 val newUid = loginData.optString("id")
                     .ifBlank { loginData.optJSONObject("userInfo")?.optString("id").orEmpty() }
                 val newTok = loginData.optString("token")
@@ -218,6 +382,19 @@ class BodianApiClient(
     }
 
     private fun request(
+        path: String,
+        query: Map<String, String> = emptyMap(),
+        body: JSONObject? = null,
+        signed: Boolean = false,
+        kpk: Boolean = false,
+    ): JSONObject {
+        val env = requestEnvelope(path, query, body, signed, kpk)
+        if (env.optInt("code", -1) != 200) return JSONObject()
+        return env.optJSONObject("data") ?: JSONObject()
+    }
+
+    /** 与 [request] 同一条链路，但返回未拆封的响应信封（需要读业务码时用）。 */
+    private fun requestEnvelope(
         path: String,
         query: Map<String, String> = emptyMap(),
         body: JSONObject? = null,
@@ -282,9 +459,7 @@ class BodianApiClient(
         client.newCall(reqBuilder.build()).execute().use { res ->
             val raw = res.body?.string().orEmpty()
             if (!raw.trimStart().startsWith("{")) return JSONObject()
-            val env = JSONObject(raw)
-            if (env.optInt("code", -1) != 200) return JSONObject()
-            return env.optJSONObject("data") ?: JSONObject()
+            return JSONObject(raw)
         }
     }
 
@@ -322,6 +497,60 @@ class BodianApiClient(
     }
 
     companion object {
+        /**
+         * 波点 App 识别的扫码载荷。旧的 `h5app.kuwo.cn/m/bodian-qr/index.html` 已 404
+         * （COS NoSuchKey，2026-12-06 实测），扫码后打不开；现在用 bodian-oia.kuwo.cn。
+         */
+        fun qrScanUrl(code: String): String =
+            "https://bodian-oia.kuwo.cn/bodian/download.html?pageName=login_pc&pt=3&id=${urlEnc(code)}"
+
+        /**
+         * 解析波点专辑检索结果。
+         */
+        fun parseAlbumArray(arr: JSONArray?): List<MusicAlbum> {
+            if (arr == null) return emptyList()
+            val out = ArrayList<MusicAlbum>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("albumId").ifBlank { obj.optString("id") }
+                if (id.isBlank()) continue
+                val artist = obj.optString("artist").ifBlank {
+                    obj.optJSONArray("artists")?.optJSONObject(0)?.optString("name").orEmpty()
+                }
+                out += MusicAlbum(
+                    id = id,
+                    title = obj.optString("name").ifBlank { "未命名专辑" },
+                    artist = artist.ifBlank { "未知艺术家" },
+                    coverUrl = obj.optString("pic").replace("http://", "https://"),
+                    platform = MusicPlatform.BODIAN,
+                    trackCount = obj.optInt("musicCount", 0),
+                )
+            }
+            return out
+        }
+
+        /**
+         * 解析波点歌单检索结果。
+         */
+        fun parsePlaylistArray(arr: JSONArray?): List<MusicPlaylistSummary> {
+            if (arr == null) return emptyList()
+            val out = ArrayList<MusicPlaylistSummary>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("id")
+                if (id.isBlank()) continue
+                out += MusicPlaylistSummary(
+                    id = id,
+                    title = obj.optString("name").ifBlank { "未命名歌单" },
+                    creator = obj.optString("creator_name").ifBlank { "波点音乐" },
+                    coverUrl = obj.optString("pic").replace("http://", "https://"),
+                    trackCount = obj.optInt("musicnum", 0),
+                    platform = MusicPlatform.BODIAN,
+                )
+            }
+            return out
+        }
+
         private val XOR_KEY = "bd2025@".toByteArray(Charsets.UTF_8)
 
         fun xorBase64(value: String): String {

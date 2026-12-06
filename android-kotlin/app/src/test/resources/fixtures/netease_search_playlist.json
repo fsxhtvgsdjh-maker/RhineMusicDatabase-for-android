@@ -1,0 +1,32 @@
+{
+    "result":  {
+                   "playlists":  [
+                                     {
+                                         "id":  7018479608,
+                                         "name":  "灵魂歌手Adele回归|空灵嗓音诠释纯粹深情",
+                                         "coverImgUrl":  "http://p1.music.126.net/huimtt8mEkzOt__RUjFTjg==/109951166518201485.jpg",
+                                         "trackCount":  39,
+                                         "playCount":  5104396,
+                                         "subscribedCount":  null,
+                                         "creator":  {
+                                                         "userId":  1,
+                                                         "nickname":  "网易云音乐"
+                                                     }
+                                     },
+                                     {
+                                         "id":  8188699498,
+                                         "name":  "听·Adele热门精选|Hello",
+                                         "coverImgUrl":  "http://p1.music.126.net/hs6WuYnXi8HDAudhb8_Dhw==/109951170387256529.jpg?imageView=1\u0026thumbnail=800y800\u0026enlarge=1%7CimageView=1\u0026watermark\u0026type=1\u0026image=b2JqL3c1bkRrTUtRd3JMRGpEekNtOE9tLzc3NzM1NDQ3MDc2LzE3NzEvMjAyNjAxMjE2Mjc0OS94MzU2MTc2ODIwNjQ2OTI4Mi5wbmc=\u0026dx=0\u0026dy=0%7Cwatermark\u0026type=1\u0026image=b2JqL3dvbkRsc0tVd3JMQ2xHakNtOEt4LzI3NjEwNDk3MDYyL2VlOTMvOTIxYS82NjE4LzdhMDc5ZDg0NTYyMDAwZmVkZWJmMjVjYjE4NjhkOWEzLnBuZw==\u0026dx=0\u0026dy=0%7CimageView=1",
+                                         "trackCount":  40,
+                                         "playCount":  2210579,
+                                         "subscribedCount":  null,
+                                         "creator":  {
+                                                         "userId":  8341555878,
+                                                         "nickname":  "云音乐艺人精选"
+                                                     }
+                                     }
+                                 ],
+                   "playlistCount":  210
+               },
+    "code":  200
+}

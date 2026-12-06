@@ -33,9 +33,15 @@ class SirenApiClient(
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .build(),
-) {
+) : MusicSource {
+    override val platform: MusicPlatform = MusicPlatform.SIREN
+
     private val origin = "https://monster-siren.hypergryph.com"
     private val albumMap = mutableMapOf<String, Pair<String, String>>() // albumCid -> (name, coverUrl)
+
+    /** 已拉取的曲目目录（懒加载，避免每次搜索都打网络）。 */
+    @Volatile
+    private var cachedCatalog: List<MusicTrack> = emptyList()
 
     suspend fun fetchCatalog(): List<SirenTrack> = withContext(Dispatchers.IO) {
         val albumsBody = getJson("$origin/api/albums")
@@ -71,7 +77,7 @@ class SirenApiClient(
 
     suspend fun fetchMusicCatalog(): List<MusicTrack> {
         val raw = fetchCatalog()
-        return raw.map { s ->
+        val tracks = raw.map { s ->
             val albumInfo = synchronized(albumMap) { albumMap[s.albumCid] }
             MusicTrack(
                 id = s.cid,
@@ -83,6 +89,78 @@ class SirenApiClient(
                 platform = MusicPlatform.SIREN,
             )
         }
+        cachedCatalog = tracks
+        return tracks
+    }
+
+    /**
+     * 在塞壬唱片目录内检索（曲名 / 艺术家 / 专辑，大小写不敏感）。
+     * 目录未加载时会先拉取一次；塞壬只有单曲数据，其余类型返回空结果。
+     */
+    override suspend fun search(
+        query: String,
+        type: SearchType,
+        page: Int,
+        pageSize: Int,
+    ): SearchResult = withContext(Dispatchers.IO) {
+        val q = query.trim()
+        if (q.isEmpty()) return@withContext SearchResult(type = type, page = page, pageSize = pageSize)
+        if (type != SearchType.SONG) return@withContext SearchResult(type = type, page = page, pageSize = pageSize)
+        val catalog = cachedCatalog.ifEmpty { runCatching { fetchMusicCatalog() }.getOrDefault(emptyList()) }
+        val matched = catalog.filter { track ->
+            track.title.contains(q, ignoreCase = true) ||
+                track.artist.contains(q, ignoreCase = true) ||
+                track.album.contains(q, ignoreCase = true)
+        }
+        SearchResult(type = type, tracks = matched, page = page, pageSize = pageSize, total = matched.size)
+    }
+
+    /**
+     * 塞壬无歌单概念，返回空列表。
+     */
+    override suspend fun fetchPlaylistTracks(playlistId: String): List<MusicTrack> = withContext(Dispatchers.IO) {
+        emptyList()
+    }
+
+    /**
+     * 塞壬无专辑目录接口，返回空列表。
+     */
+    override suspend fun fetchAlbumTracks(albumId: String): List<MusicTrack> = withContext(Dispatchers.IO) {
+        emptyList()
+    }
+
+    /**
+     * 塞壬无歌手接口，返回空结果。
+     */
+    override suspend fun fetchArtistSongs(
+        artistId: String,
+        page: Int,
+        pageSize: Int,
+    ): SearchResult = withContext(Dispatchers.IO) {
+        SearchResult(type = SearchType.SONG, page = page, pageSize = pageSize)
+    }
+
+    /**
+     * 塞壬无歌手专辑接口，返回空结果。
+     */
+    override suspend fun fetchArtistAlbums(
+        artistId: String,
+        page: Int,
+        pageSize: Int,
+    ): SearchResult = withContext(Dispatchers.IO) {
+        SearchResult(type = SearchType.ALBUM, page = page, pageSize = pageSize)
+    }
+
+    /**
+     * 塞壬未开放评论接口，返回空列表。
+     */
+    override suspend fun fetchComments(
+        trackId: String,
+        hot: Boolean,
+        page: Int,
+        pageSize: Int,
+    ): List<MusicComment> = withContext(Dispatchers.IO) {
+        emptyList()
     }
 
     suspend fun resolveTrack(track: MusicTrack): ResolvedPlaybackSource {
@@ -111,6 +189,7 @@ class SirenApiClient(
             albumName = detail.albumName.ifBlank { track.album },
             lrcText = lrcText,
             qualityTag = "MSR · STEREO",
+            lyrics = LyricsParser.parse(raw = lrcText),
         )
     }
 

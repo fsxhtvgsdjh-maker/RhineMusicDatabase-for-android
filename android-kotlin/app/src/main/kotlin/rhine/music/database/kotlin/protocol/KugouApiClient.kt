@@ -1,6 +1,8 @@
 package rhine.music.database.kotlin.protocol
 
+import java.io.ByteArrayOutputStream
 import java.util.Base64
+import java.util.zip.Inflater
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -21,7 +23,9 @@ class KugouApiClient(
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .build(),
-) {
+) : MusicSource {
+    override val platform: MusicPlatform = MusicPlatform.KUGOU
+
     private val gatewayOrigin = "https://gateway.kugou.com"
     private val loginOrigin = "https://login-user.kugou.com"
     private val appid = 1005
@@ -109,15 +113,136 @@ class KugouApiClient(
         parseRankSongs(arr).take(limit)
     }
 
-    suspend fun searchSongs(keyword: String, limit: Int = 30): List<MusicTrack> = withContext(Dispatchers.IO) {
+    /**
+     * 单曲搜索（兼容旧接口，内部走 [search]）。
+     */
+    suspend fun searchSongs(keyword: String, limit: Int = 30): List<MusicTrack> =
+        search(keyword, SearchType.SONG, 1, limit).tracks
+
+    /**
+     * 多类型分页搜索：
+     *  - 单曲：gateway 签名接口，失败时回退 mobilecdn 公开检索
+     *  - 专辑：mobilecdn /api/v3/search/album
+     *  - 歌手：mobilecdn /api/v3/search/singer
+     *  - 歌单：mobilecdn /api/v3/search/special
+     */
+    override suspend fun search(
+        query: String,
+        type: SearchType,
+        page: Int,
+        pageSize: Int,
+    ): SearchResult = withContext(Dispatchers.IO) {
+        val q = query.trim()
+        if (q.isEmpty()) return@withContext SearchResult(type = type, page = page, pageSize = pageSize)
+        val currentPage = page.coerceAtLeast(1)
+        when (type) {
+            SearchType.SONG -> {
+                val tracks = searchSongsInternal(q, pageSize, currentPage)
+                SearchResult(
+                    type = type,
+                    tracks = tracks,
+                    page = page,
+                    pageSize = pageSize,
+                    total = tracks.size,
+                )
+            }
+            SearchType.ALBUM -> {
+                val json = mobileCdnGet("/api/v3/search/album", mapOf("keyword" to q, "page" to currentPage.toString(), "pagesize" to pageSize.toString()))
+                val albums = parseMobileCdnAlbums(json.optJSONObject("data")?.optJSONArray("info"))
+                SearchResult(type = type, albums = albums, page = page, pageSize = pageSize, total = albums.size)
+            }
+            SearchType.ARTIST -> {
+                val json = mobileCdnGet("/api/v3/search/singer", mapOf("keyword" to q, "page" to currentPage.toString(), "pagesize" to pageSize.toString()))
+                val artists = parseMobileCdnArtists(json.optJSONArray("data") ?: json.optJSONObject("data")?.optJSONArray("info"))
+                SearchResult(type = type, artists = artists, page = page, pageSize = pageSize, total = artists.size)
+            }
+            SearchType.PLAYLIST -> {
+                val json = mobileCdnGet("/api/v3/search/special", mapOf("keyword" to q, "page" to currentPage.toString(), "pagesize" to pageSize.toString()))
+                val playlists = parseMobileCdnPlaylists(json.optJSONObject("data")?.optJSONArray("info"))
+                SearchResult(type = type, playlists = playlists, page = page, pageSize = pageSize, total = playlists.size)
+            }
+        }
+    }
+
+    /**
+     * 歌单（special）内的曲目。
+     */
+    override suspend fun fetchPlaylistTracks(playlistId: String): List<MusicTrack> = withContext(Dispatchers.IO) {
+        val id = playlistId.trim()
+        if (id.isEmpty()) return@withContext emptyList()
+        val json = mobileCdnGet("/api/v3/special/song", mapOf("specialid" to id, "page" to "1", "pagesize" to "100"))
+        parseMobileCdnDetailSongs(json.optJSONObject("data")?.optJSONArray("info"))
+    }
+
+    /**
+     * 专辑内的曲目。
+     */
+    override suspend fun fetchAlbumTracks(albumId: String): List<MusicTrack> = withContext(Dispatchers.IO) {
+        val id = albumId.trim()
+        if (id.isEmpty()) return@withContext emptyList()
+        val json = mobileCdnGet("/api/v3/album/song", mapOf("albumid" to id, "page" to "1", "pagesize" to "100"))
+        parseMobileCdnDetailSongs(json.optJSONObject("data")?.optJSONArray("info"))
+    }
+
+    /**
+     * 歌手的歌曲列表（mobilecdn /api/v3/singer/song）。
+     */
+    override suspend fun fetchArtistSongs(
+        artistId: String,
+        page: Int,
+        pageSize: Int,
+    ): SearchResult = withContext(Dispatchers.IO) {
+        val id = artistId.trim()
+        if (id.isEmpty()) return@withContext SearchResult(type = SearchType.SONG, page = page, pageSize = pageSize)
+        val currentPage = page.coerceAtLeast(1)
+        val json = mobileCdnGet(
+            "/api/v3/singer/song",
+            mapOf("singerid" to id, "page" to currentPage.toString(), "pagesize" to pageSize.toString()),
+        )
+        val data = json.optJSONObject("data")
+        val tracks = parseMobileCdnDetailSongs(data?.optJSONArray("info"))
+        SearchResult(
+            type = SearchType.SONG,
+            tracks = tracks,
+            page = page,
+            pageSize = pageSize,
+            total = data?.optInt("total", 0) ?: tracks.size,
+        )
+    }
+
+    /**
+     * 酷狗暂未提供稳定的歌手专辑列表接口，返回空结果。
+     */
+    override suspend fun fetchArtistAlbums(
+        artistId: String,
+        page: Int,
+        pageSize: Int,
+    ): SearchResult = withContext(Dispatchers.IO) {
+        SearchResult(type = SearchType.ALBUM, page = page, pageSize = pageSize)
+    }
+
+    /**
+     * 酷狗评论接口未开放，返回空列表。
+     */
+    override suspend fun fetchComments(
+        trackId: String,
+        hot: Boolean,
+        page: Int,
+        pageSize: Int,
+    ): List<MusicComment> = withContext(Dispatchers.IO) {
+        emptyList()
+    }
+
+    private suspend fun searchSongsInternal(keyword: String, limit: Int, page: Int): List<MusicTrack> {
         val q = keyword.trim()
-        if (q.isEmpty()) return@withContext emptyList()
+        if (q.isEmpty()) return emptyList()
+        val currentPage = page.coerceAtLeast(1)
 
         // 1. 主路由：gateway.kugou.com/v2/search/song（Android 参数签名）
         val gatewayTracks = runCatching {
             val params = linkedMapOf(
                 "keyword" to q,
-                "page" to "1",
+                "page" to currentPage.toString(),
                 "pagesize" to limit.toString(),
                 "platform" to "AndroidFilter",
                 "iscorrection" to "1",
@@ -129,15 +254,32 @@ class KugouApiClient(
             val arr = json.optJSONObject("data")?.optJSONArray("lists") ?: JSONArray()
             parseGatewaySearchSongs(arr)
         }.getOrDefault(emptyList())
-        if (gatewayTracks.isNotEmpty()) return@withContext gatewayTracks
+        if (gatewayTracks.isNotEmpty()) return gatewayTracks
 
         // 2. 备用路由：mobilecdn 公开检索接口
-        val fallbackUrl = "http://mobilecdn.kugou.com/api/v3/search/song?keyword=${urlEnc(q)}&page=1&pagesize=$limit"
-        val req = Request.Builder().url(fallbackUrl).build()
-        val raw = runCatching { client.newCall(req).execute().use { it.body?.string().orEmpty() } }.getOrDefault("")
-        val arr = runCatching { JSONObject(raw).optJSONObject("data")?.optJSONArray("info") }.getOrNull()
-            ?: return@withContext emptyList()
-        parseMobileCdnSongs(arr)
+        val json = mobileCdnGet(
+            "/api/v3/search/song",
+            mapOf("keyword" to q, "page" to currentPage.toString(), "pagesize" to limit.toString()),
+        )
+        val arr = json.optJSONObject("data")?.optJSONArray("info") ?: return emptyList()
+        return parseMobileCdnSongs(arr)
+    }
+
+    /**
+     * mobilecdn.kugou.com 公开接口（需要 User-Agent，否则会返回 404）。
+     */
+    private suspend fun mobileCdnGet(path: String, params: Map<String, String>): JSONObject {
+        val query = params.entries.joinToString("&") { "${it.key}=${urlEnc(it.value)}" }
+        val url = "http://mobilecdn.kugou.com$path" + if (query.isNotEmpty()) "?$query" else ""
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/125.0 Mobile Safari/537.36")
+            .build()
+        val raw = runCatching {
+            client.newCall(req).execute().use { it.body?.string().orEmpty() }
+        }.getOrDefault("")
+        if (!raw.trimStart().startsWith("{")) return JSONObject()
+        return runCatching { JSONObject(raw) }.getOrDefault(JSONObject())
     }
 
     suspend fun resolvePlayback(track: MusicTrack, quality: SoundQuality): ResolvedPlaybackSource =
@@ -181,12 +323,17 @@ class KugouApiClient(
             }
 
             val lrc = runCatching { fetchLyrics(hash, track.title, track.durationMs) }.getOrDefault("")
+            val karaoke = runCatching {
+                fetchKaraokeLyric(hash, track.title, track.durationMs)
+            }.getOrDefault("")
+            val document = LyricsParser.parse(raw = lrc, karaokeRaw = karaoke)
             ResolvedPlaybackSource(
                 streamUrl = resolvedUrl,
                 coverUrl = resolvedCover,
                 albumName = track.album,
                 lrcText = lrc,
                 qualityTag = tag,
+                lyrics = document,
             )
         }
 
@@ -269,6 +416,77 @@ class KugouApiClient(
             val cleanB64 = b64.replace("\r", "").replace("\n", "").trim()
             String(Base64.getDecoder().decode(cleanB64), Charsets.UTF_8)
         }.getOrDefault("")
+    }
+
+    /**
+     * 拉取酷狗逐字歌词（KRC）。
+     *
+     * 返回空串表示该歌曲没有可解析的逐字歌词：酷狗下载接口返回的是 "krc18" 二进制容器，
+     * 本实现尝试直接解码为文本或 zlib 解压，成功才返回 KRC 文本，否则留空并退化为 LRC。
+     */
+    suspend fun fetchKaraokeLyric(hash: String, keyword: String, durationMs: Long): String =
+        withContext(Dispatchers.IO) {
+            val dur = if (durationMs > 0L) durationMs else 200_000L
+            val searchUrl = "https://krcs.kugou.com/search?ver=1&man=yes&client=mobi" +
+                "&keyword=${urlEnc(keyword)}&duration=$dur&hash=$hash"
+            val searchRaw = runCatching {
+                client.newCall(Request.Builder().url(searchUrl).build()).execute().use { it.body?.string().orEmpty() }
+            }.getOrDefault("")
+            if (!searchRaw.trimStart().startsWith("{")) return@withContext ""
+            val cand = runCatching {
+                JSONObject(searchRaw).optJSONArray("candidates")?.optJSONObject(0)
+            }.getOrNull() ?: return@withContext ""
+            val id = cand.optString("id")
+            val accesskey = cand.optString("accesskey")
+            if (id.isBlank() || accesskey.isBlank()) return@withContext ""
+
+            val dlUrl = "https://lyrics.kugou.com/download?ver=1&client=pc" +
+                "&id=$id&accesskey=$accesskey&fmt=krc&charset=utf8"
+            val dlRaw = runCatching {
+                client.newCall(Request.Builder().url(dlUrl).build()).execute().use { it.body?.string().orEmpty() }
+            }.getOrDefault("")
+            if (!dlRaw.trimStart().startsWith("{")) return@withContext ""
+            val content = runCatching { JSONObject(dlRaw).optString("content") }.getOrDefault("")
+            if (content.isBlank()) return@withContext ""
+            decodeKrcPayload(content)
+        }
+
+    /**
+     * 解码 KRC 内容：优先按纯文本处理，其次尝试解压 "krc18" 二进制容器。
+     */
+    private fun decodeKrcPayload(content: String): String {
+        val bytes = runCatching {
+            Base64.getDecoder().decode(content.replace("\r", "").replace("\n", "").trim())
+        }.getOrNull() ?: return ""
+        if (bytes.isEmpty()) return ""
+        val text = String(bytes, Charsets.UTF_8)
+        if (!text.startsWith("krc")) {
+            return if (text.contains('[')) text else ""
+        }
+        return inflateKrc(bytes)
+    }
+
+    private fun inflateKrc(bytes: ByteArray): String {
+        val maxOffset = minOf(12, bytes.size - 1)
+        for (offset in 5..maxOffset) {
+            for (nowrap in listOf(false, true)) {
+                val text = runCatching {
+                    val inflater = Inflater(nowrap)
+                    inflater.setInput(bytes, offset, bytes.size - offset)
+                    val out = ByteArrayOutputStream()
+                    val buffer = ByteArray(4096)
+                    while (!inflater.finished()) {
+                        val n = inflater.inflate(buffer)
+                        if (n == 0) break
+                        out.write(buffer, 0, n)
+                    }
+                    inflater.end()
+                    String(out.toByteArray(), Charsets.UTF_8)
+                }.getOrNull() ?: continue
+                if (text.contains('[')) return text
+            }
+        }
+        return ""
     }
 
     suspend fun createQrLogin(): NeteaseQrSession = withContext(Dispatchers.IO) {
@@ -428,6 +646,7 @@ class KugouApiClient(
                 durationMs = r.optLong("Duration", 0L) * 1000L,
                 platform = MusicPlatform.KUGOU,
                 albumAudioId = r.optString("MixSongID"),
+                artistId = r.optString("SingerId").ifBlank { r.optString("singerid") },
             )
         }
         return out
@@ -449,12 +668,116 @@ class KugouApiClient(
                 durationMs = r.optLong("duration", 0L) * 1000L,
                 platform = MusicPlatform.KUGOU,
                 albumAudioId = r.optString("album_audio_id"),
+                artistId = r.optString("singerid").ifBlank { r.optString("SingerId") },
             )
         }
         return out
     }
 
     companion object {
+        /**
+         * 解析 mobilecdn 专辑检索结果。
+         */
+        fun parseMobileCdnAlbums(arr: JSONArray?): List<MusicAlbum> {
+            if (arr == null) return emptyList()
+            val out = ArrayList<MusicAlbum>(arr.length())
+            for (i in 0 until arr.length()) {
+                val r = arr.optJSONObject(i) ?: continue
+                val id = r.optString("albumid")
+                if (id.isBlank()) continue
+                out += MusicAlbum(
+                    id = id,
+                    title = r.optString("albumname").ifBlank { "未命名专辑" },
+                    artist = r.optString("singername").ifBlank { "未知艺术家" },
+                    coverUrl = normalizeCover(r.optString("imgurl")),
+                    platform = MusicPlatform.KUGOU,
+                    trackCount = r.optInt("songcount", 0),
+                    publishTimeMs = normalizePublishTime(r.optLong("publishtime", 0L)),
+                )
+            }
+            return out
+        }
+
+        /**
+         * 解析 mobilecdn 歌手检索结果（data 为扁平数组）。
+         */
+        fun parseMobileCdnArtists(arr: JSONArray?): List<MusicArtist> {
+            if (arr == null) return emptyList()
+            val out = ArrayList<MusicArtist>(arr.length())
+            for (i in 0 until arr.length()) {
+                val r = arr.optJSONObject(i) ?: continue
+                val id = r.optString("singerid")
+                if (id.isBlank()) continue
+                out += MusicArtist(
+                    id = id,
+                    name = r.optString("singername").ifBlank { "未知歌手" },
+                    coverUrl = normalizeCover(r.optString("imgurl")),
+                    platform = MusicPlatform.KUGOU,
+                    songCount = r.optInt("songcount", 0),
+                    albumCount = r.optInt("albumcount", 0),
+                )
+            }
+            return out
+        }
+
+        /**
+         * 解析 mobilecdn 歌单（special）检索结果。
+         */
+        fun parseMobileCdnPlaylists(arr: JSONArray?): List<MusicPlaylistSummary> {
+            if (arr == null) return emptyList()
+            val out = ArrayList<MusicPlaylistSummary>(arr.length())
+            for (i in 0 until arr.length()) {
+                val r = arr.optJSONObject(i) ?: continue
+                val id = r.optString("specialid")
+                if (id.isBlank()) continue
+                out += MusicPlaylistSummary(
+                    id = id,
+                    title = r.optString("specialname").ifBlank { "未命名歌单" },
+                    creator = r.optString("singername").ifBlank { "酷狗音乐" },
+                    coverUrl = normalizeCover(r.optString("imgurl")),
+                    trackCount = r.optInt("songcount", 0),
+                    platform = MusicPlatform.KUGOU,
+                )
+            }
+            return out
+        }
+
+        /**
+         * 解析 mobilecdn 专辑 / 歌单 / 歌手 曲目列表（只有 filename，格式为「歌手 - 歌名」）。
+         */
+        fun parseMobileCdnDetailSongs(arr: JSONArray?): List<MusicTrack> {
+            if (arr == null) return emptyList()
+            val out = ArrayList<MusicTrack>(arr.length())
+            for (i in 0 until arr.length()) {
+                val r = arr.optJSONObject(i) ?: continue
+                val hash = r.optString("hash")
+                if (hash.isBlank()) continue
+                val fileName = r.optString("filename")
+                val artistFromName = fileName.substringBefore(" - ")
+                val titleFromName = fileName.substringAfter(" - ", fileName)
+                out += MusicTrack(
+                    id = hash,
+                    title = r.optString("songname").ifBlank { titleFromName }.ifBlank { "未命名曲目" },
+                    artist = r.optString("singername").ifBlank { artistFromName }.ifBlank { "酷狗音乐" },
+                    album = r.optString("album_name"),
+                    albumId = r.optString("album_id"),
+                    coverUrl = normalizeCover(r.optJSONObject("trans_param")?.optString("union_cover").orEmpty()),
+                    durationMs = r.optLong("duration", 0L) * 1000L,
+                    platform = MusicPlatform.KUGOU,
+                    albumAudioId = r.optString("album_audio_id"),
+                )
+            }
+            return out
+        }
+
+        /**
+         * 酷狗的发行时间多为秒级，这里统一换算成毫秒。
+         */
+        private fun normalizePublishTime(value: Long): Long {
+            if (value <= 0L) return 0L
+            return if (value < 100_000_000_000L) value * 1000L else value
+        }
+
         private const val ANDROID_SALT = "OIlwieks28dk2k092lksi2UIkp"
         private const val WEB_SALT = "NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt"
         private const val SONG_KEY_SALT = "57ae12eb6890223e355ccfcb74edf70d"

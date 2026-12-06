@@ -54,6 +54,8 @@ fun ArchiveScreen(
     selectedIdx: Int,
     listState: LazyListState,
     onPlayAll: () -> Unit,
+    /** 把当前栏整单手动缓存到本地。 */
+    onCacheAll: () -> Unit = {},
     onSelectTrack: (Int) -> Unit,
     onOpenDetail: () -> Unit,
     onScrollStep: (Int) -> Unit,
@@ -174,24 +176,44 @@ fun ArchiveScreen(
                 fontSize = 24.sp,
                 letterSpacing = 0.5.sp,
             )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onPlayAll,
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onCacheAll,
+                        )
+                        .padding(vertical = 4.dp, horizontal = 4.dp),
+                ) {
+                    Text(
+                        text = "⬇ 缓存本单",
+                        color = colors.muted,
+                        fontFamily = fonts.regular,
+                        fontSize = 12.sp,
                     )
-                    .padding(vertical = 4.dp, horizontal = 4.dp),
-            ) {
-                RhineTriangleIcon(color = colors.ink, filled = false, size = 13.dp, strokeWidth = 1.3.dp)
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = "播放全部",
-                    color = colors.ink,
-                    fontFamily = fonts.regular,
-                    fontSize = 12.sp,
-                )
+                }
+                Spacer(Modifier.width(10.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onPlayAll,
+                        )
+                        .padding(vertical = 4.dp, horizontal = 4.dp),
+                ) {
+                    RhineTriangleIcon(color = colors.ink, filled = false, size = 13.dp, strokeWidth = 1.3.dp)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "播放全部",
+                        color = colors.ink,
+                        fontFamily = fonts.regular,
+                        fontSize = 12.sp,
+                    )
+                }
             }
         }
 
@@ -226,10 +248,14 @@ fun ArchiveScreen(
                     letterSpacing = 0.5.sp,
                 )
                 Text(
-                    text = "%02d / %02d".format(
-                        (selectedIdx + 1).coerceAtMost(tracks.size.coerceAtLeast(1)),
-                        tracks.size.coerceAtLeast(1),
-                    ),
+                    text = if (tracks.isEmpty()) {
+                        "00 / 00"
+                    } else {
+                        "%02d / %02d".format(
+                            (selectedIdx + 1).coerceAtMost(tracks.size),
+                            tracks.size,
+                        )
+                    },
                     color = colors.muted,
                     fontFamily = fonts.regular,
                     fontSize = 10.sp,
@@ -273,6 +299,19 @@ fun ArchiveScreen(
                         )
                     },
             ) {
+                if (tracks.isEmpty()) {
+                    item {
+                        Text(
+                            text = "暂无曲目 · 请检查网络连接或登录状态",
+                            color = colors.muted,
+                            fontFamily = fonts.regular,
+                            fontSize = 12.sp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 26.dp),
+                        )
+                    }
+                }
                 itemsIndexed(tracks, key = { index, item -> "${index}_${item.cacheKey}" }) { index, item ->
                     val active = index == selectedIdx
                     val dist = abs(index - selectedIdx)

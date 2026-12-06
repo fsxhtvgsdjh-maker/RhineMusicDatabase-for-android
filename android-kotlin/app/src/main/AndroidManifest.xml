@@ -21,7 +21,7 @@
         android:hardwareAccelerated="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
-        android:label="Rhine Music"
+        android:label="RMDKOTLIN"
         android:theme="@style/Theme.RhineKotlin"
         android:usesCleartextTraffic="true">
         <activity

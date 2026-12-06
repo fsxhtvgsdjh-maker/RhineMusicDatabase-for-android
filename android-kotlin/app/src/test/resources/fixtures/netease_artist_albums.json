@@ -1,0 +1,65 @@
+{
+    "code":  200,
+    "artist":  {
+                   "id":  6452,
+                   "name":  "周杰伦",
+                   "picUrl":  "https://p2.music.126.net/NWv6PtSBkyWZzqbJVzBr7g==/109951169164936450.jpg",
+                   "musicSize":  591,
+                   "albumSize":  49
+               },
+    "hotAlbums":  [
+                      {
+                          "id":  403900711,
+                          "name":  "太阳之子",
+                          "picUrl":  "https://p2.music.126.net/4vDs5HBdRwFO4upjlDIn6A==/109951174107499556.jpg",
+                          "size":  13,
+                          "publishTime":  1774409488576,
+                          "type":  "专辑",
+                          "artists":  [
+                                          {
+                                              "id":  6452,
+                                              "name":  "周杰伦"
+                                          }
+                                      ],
+                          "artist":  {
+                                         "id":  6452,
+                                         "name":  "周杰伦"
+                                     }
+                      },
+                      {
+                          "id":  410149064,
+                          "name":  "恒星不忘 Forever Forever",
+                          "picUrl":  "https://p2.music.126.net/TGUB0NPxJXwQFScZ5NRcqw==/109951174294188607.jpg",
+                          "size":  1,
+                          "publishTime":  1764945786443,
+                          "type":  "Single",
+                          "artists":  [
+                                          {
+                                              "id":  6452,
+                                              "name":  "周杰伦"
+                                          },
+                                          {
+                                              "id":  6079,
+                                              "name":  "言承旭"
+                                          },
+                                          {
+                                              "id":  5382,
+                                              "name":  "吴建豪"
+                                          },
+                                          {
+                                              "id":  6484,
+                                              "name":  "周渝民"
+                                          },
+                                          {
+                                              "id":  1875,
+                                              "name":  "五月天 阿信"
+                                          }
+                                      ],
+                          "artist":  {
+                                         "id":  6452,
+                                         "name":  "周杰伦"
+                                     }
+                      }
+                  ],
+    "more":  true
+}

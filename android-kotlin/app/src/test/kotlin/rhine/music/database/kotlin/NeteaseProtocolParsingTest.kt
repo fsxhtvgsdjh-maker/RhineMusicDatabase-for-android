@@ -13,6 +13,7 @@ import rhine.music.database.kotlin.protocol.BodianApiClient
 import rhine.music.database.kotlin.protocol.CdDetailScope
 import rhine.music.database.kotlin.protocol.KugouApiClient
 import rhine.music.database.kotlin.protocol.MotionMode
+import rhine.music.database.kotlin.protocol.LyricsParser
 import rhine.music.database.kotlin.protocol.MusicPlatform
 import rhine.music.database.kotlin.protocol.NeteaseApiClient
 import rhine.music.database.kotlin.protocol.QqMusicApiClient
@@ -22,7 +23,6 @@ import rhine.music.database.kotlin.protocol.ThemeMode
 import rhine.music.database.kotlin.scene3d.OpticalSceneController
 import rhine.music.database.kotlin.ui.ArchiveSlotKey
 import rhine.music.database.kotlin.ui.buildArchiveTabs
-import rhine.music.database.kotlin.ui.parseLrcLines
 
 class NeteaseProtocolParsingTest {
     @Test
@@ -32,7 +32,7 @@ class NeteaseProtocolParsingTest {
             [00:12.50]第一句歌词
             [01:02.100][00:25.25]副歌重复句
         """.trimIndent()
-        val lines = parseLrcLines(raw)
+        val lines = LyricsParser.parseLrc(raw)
         assertEquals(3, lines.size)
         assertEquals(12_500L, lines[0].timeMs)
         assertEquals("第一句歌词", lines[0].text)
@@ -198,6 +198,7 @@ class NeteaseProtocolParsingTest {
             trackCount = 30
             selectTrack(10)
             detailScope = CdDetailScope.EXTENDED
+            fastForwardForTest(2.0) // 入场结束后邻卡才进入视野
         }
         val extendedFrame = controller.stepAndBuildFrame(1440, 2560)
         assertTrue(extendedFrame.heroActors.size > 1)

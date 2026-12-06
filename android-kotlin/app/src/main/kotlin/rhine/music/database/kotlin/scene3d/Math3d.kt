@@ -60,6 +60,13 @@ class Mat4(val m: FloatArray = FloatArray(16)) {
         return if (abs(w) > 1e-7f) Vec3(x / w, y / w, z / w) else Vec3(x, y, z)
     }
 
+    /** 方向向量变换（不做透视除法，结果归一化），与 SceneMath::Matrix::direction 一致。 */
+    fun transformDirection(v: Vec3): Vec3 = Vec3(
+        m[0] * v.x + m[4] * v.y + m[8] * v.z,
+        m[1] * v.x + m[5] * v.y + m[9] * v.z,
+        m[2] * v.x + m[6] * v.y + m[10] * v.z,
+    ).normalized()
+
     fun inverse(): Mat4 {
         val inv = FloatArray(16)
         inv[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15] +

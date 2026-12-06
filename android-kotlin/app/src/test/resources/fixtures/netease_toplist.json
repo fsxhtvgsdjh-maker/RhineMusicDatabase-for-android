@@ -1,0 +1,29 @@
+{
+    "code":  200,
+    "list":  [
+                 {
+                     "id":  19723756,
+                     "name":  "飙升榜",
+                     "coverImgUrl":  "https://p2.music.126.net/rIi7Qzy2i2Y_1QD7cd0MYA==/109951170048506929.jpg",
+                     "trackCount":  100,
+                     "playCount":  6536706048,
+                     "updateFrequency":  "刚刚更新",
+                     "creator":  {
+                                     "userId":  null,
+                                     "nickname":  null
+                                 }
+                 },
+                 {
+                     "id":  3779629,
+                     "name":  "新歌榜",
+                     "coverImgUrl":  "https://p2.music.126.net/5guhqPBTcIrrhLBotgaT6w==/109951170048511751.jpg",
+                     "trackCount":  100,
+                     "playCount":  3231269120,
+                     "updateFrequency":  "更新21首",
+                     "creator":  {
+                                     "userId":  null,
+                                     "nickname":  null
+                                 }
+                 }
+             ]
+}

@@ -2,7 +2,9 @@ package rhine.music.database.kotlin.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import rhine.music.database.kotlin.audio.SongCacheEngine
 import rhine.music.database.kotlin.protocol.AaMode
+import rhine.music.database.kotlin.protocol.AnimationSpeed
 import rhine.music.database.kotlin.protocol.ArchiveLane2Mode
 import rhine.music.database.kotlin.protocol.ArchiveLane3Mode
 import rhine.music.database.kotlin.protocol.AudioOutputPolicy
@@ -35,16 +37,29 @@ data class RhineAppSettings(
     val themeMode: ThemeMode = ThemeMode.DARK,
     val isDark: Boolean = true,
     val archiveMaskPercent: Int = 50,
-    val startupAnimation: Boolean = false,
+    val startupAnimation: Boolean = true,
     val vsyncEnabled: Boolean = true,
     val renderScalePercent: Int = 85,
     val aaMode: AaMode = AaMode.OFF,
     val aaScalePercent: Int = 125,
+    /** FSR 的 RCAS 锐化强度（百分比，0 = 不锐化，100 = 最锐）。 */
+    val fsrSharpnessPercent: Int = 50,
     val cdDetailScope: CdDetailScope = CdDetailScope.EXTENDED,
     val motionMode: MotionMode = MotionMode.FULL,
+    val animationSpeed: AnimationSpeed = AnimationSpeed.FASTEST,
+    val cdRotationSpeed: AnimationSpeed = AnimationSpeed.HALF,
     val discRotation: Boolean = true,
     val showPerformanceHud: Boolean = false,
+    /** 渲染剖析：每段绘制后 glFinish 计时并输出到 logcat（会拖慢帧率，仅测量用）。 */
+    val renderProfiling: Boolean = false,
     val checkUpdateOnStartup: Boolean = true,
+    val uiSounds: Boolean = true,
+    val audioCacheLimitMb: Int = 512,
+    /** 手动缓存（已缓存歌曲）独立上限；不提供「关闭」，由独立配额保证不被播放缓存挤掉。 */
+    val songCacheLimitMb: Int = SongCacheEngine.DEFAULT_LIMIT_MB,
+    val volume: Float = 1f,
+    val lyricsTranslation: Boolean = true,
+    val lyricsWordHighlight: Boolean = true,
 ) {
     fun credentialFor(platform: MusicPlatform): String = when (platform) {
         MusicPlatform.NETEASE -> neteaseCookie
@@ -67,6 +82,7 @@ data class RhineAppSettings(
         qqCookie = qqCookie,
         kugouCookie = kugouCookie,
         bodianCookie = bodianCookie,
+        songCacheLimitMb = songCacheLimitMb,
         checkUpdateOnStartup = checkUpdateOnStartup,
     )
 }
@@ -78,6 +94,7 @@ data class RhineAppSettings(
 class RhineSettingsStore(context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("rhine_kotlin_settings", Context.MODE_PRIVATE)
+    private val vault = CredentialVault(context)
 
     fun load(): RhineAppSettings {
         val uid = prefs.getLong(KEY_UID, 0L)
@@ -94,11 +111,11 @@ class RhineSettingsStore(context: Context) {
 
         return RhineAppSettings(
             platform = MusicPlatform.fromId(prefs.getString(KEY_PLATFORM, MusicPlatform.NETEASE.id)),
-            neteaseCookie = prefs.getString(KEY_COOKIE, "").orEmpty(),
+            neteaseCookie = vault.decrypt(prefs.getString(KEY_COOKIE, "").orEmpty()),
             neteaseAccount = account,
-            qqCookie = prefs.getString(KEY_QQ_COOKIE, "").orEmpty(),
-            kugouCookie = prefs.getString(KEY_KUGOU_COOKIE, "").orEmpty(),
-            bodianCookie = prefs.getString(KEY_BODIAN_COOKIE, "").orEmpty(),
+            qqCookie = vault.decrypt(prefs.getString(KEY_QQ_COOKIE, "").orEmpty()),
+            kugouCookie = vault.decrypt(prefs.getString(KEY_KUGOU_COOKIE, "").orEmpty()),
+            bodianCookie = vault.decrypt(prefs.getString(KEY_BODIAN_COOKIE, "").orEmpty()),
             soundQuality = SoundQuality.fromLevel(prefs.getString(KEY_QUALITY, SoundQuality.LOSSLESS.apiLevel)),
             audioOutputPolicy = AudioOutputPolicy.fromId(prefs.getString(KEY_AUDIO_OUTPUT, AudioOutputPolicy.SYSTEM.id)),
             alternateSource = prefs.getBoolean(KEY_ALTERNATE_SOURCE, false),
@@ -113,29 +130,41 @@ class RhineSettingsStore(context: Context) {
             themeMode = themeMode,
             isDark = legacyDark,
             archiveMaskPercent = prefs.getInt(KEY_ARCHIVE_MASK, 50).coerceIn(0, 100),
-            startupAnimation = prefs.getBoolean(KEY_STARTUP_ANIMATION, false),
+            startupAnimation = prefs.getBoolean(KEY_STARTUP_ANIMATION, true),
             vsyncEnabled = prefs.getBoolean(KEY_VSYNC, true),
             renderScalePercent = prefs.getInt(KEY_RENDER_SCALE, 85).coerceIn(50, 100),
             aaMode = AaMode.fromId(prefs.getString(KEY_AA_MODE, AaMode.OFF.id)),
             aaScalePercent = prefs.getInt(KEY_AA_SCALE, 125).coerceIn(100, 200),
+            fsrSharpnessPercent = prefs.getInt(KEY_FSR_SHARPNESS, 50).coerceIn(0, 100),
             cdDetailScope = CdDetailScope.fromId(prefs.getString(KEY_CD_DETAIL_SCOPE, CdDetailScope.EXTENDED.id)),
             motionMode = MotionMode.fromId(prefs.getString(KEY_MOTION_MODE, MotionMode.FULL.id)),
+            animationSpeed = AnimationSpeed.fromId(prefs.getString(KEY_ANIMATION_SPEED, AnimationSpeed.FASTEST.id)),
+            cdRotationSpeed = AnimationSpeed.fromId(prefs.getString(KEY_CD_ROTATION_SPEED, AnimationSpeed.HALF.id)),
             discRotation = prefs.getBoolean(KEY_DISC_ROTATION, true),
             showPerformanceHud = prefs.getBoolean(KEY_PERFORMANCE_HUD, false),
+            renderProfiling = prefs.getBoolean(KEY_RENDER_PROFILING, false),
             checkUpdateOnStartup = prefs.getBoolean(KEY_CHECK_UPDATE, true),
+            uiSounds = prefs.getBoolean(KEY_UI_SOUNDS, true),
+            audioCacheLimitMb = prefs.getInt(KEY_AUDIO_CACHE_LIMIT, 512).coerceIn(0, 4096),
+            songCacheLimitMb = SongCacheEngine.normalizeLimitMb(
+                prefs.getInt(KEY_SONG_CACHE_LIMIT, SongCacheEngine.DEFAULT_LIMIT_MB),
+            ),
+            volume = prefs.getFloat(KEY_VOLUME, 1f).coerceIn(0f, 1f),
+            lyricsTranslation = prefs.getBoolean(KEY_LYRICS_TRANSLATION, true),
+            lyricsWordHighlight = prefs.getBoolean(KEY_LYRICS_WORD_HIGHLIGHT, true),
         )
     }
 
     fun save(settings: RhineAppSettings) {
         prefs.edit()
             .putString(KEY_PLATFORM, settings.platform.id)
-            .putString(KEY_COOKIE, settings.neteaseCookie)
+            .putString(KEY_COOKIE, vault.encrypt(settings.neteaseCookie))
             .putLong(KEY_UID, settings.neteaseAccount?.uid ?: 0L)
             .putString(KEY_NICKNAME, settings.neteaseAccount?.nickname.orEmpty())
             .putString(KEY_AVATAR, settings.neteaseAccount?.avatarUrl.orEmpty())
-            .putString(KEY_QQ_COOKIE, settings.qqCookie)
-            .putString(KEY_KUGOU_COOKIE, settings.kugouCookie)
-            .putString(KEY_BODIAN_COOKIE, settings.bodianCookie)
+            .putString(KEY_QQ_COOKIE, vault.encrypt(settings.qqCookie))
+            .putString(KEY_KUGOU_COOKIE, vault.encrypt(settings.kugouCookie))
+            .putString(KEY_BODIAN_COOKIE, vault.encrypt(settings.bodianCookie))
             .putString(KEY_QUALITY, settings.soundQuality.apiLevel)
             .putString(KEY_AUDIO_OUTPUT, settings.audioOutputPolicy.id)
             .putBoolean(KEY_ALTERNATE_SOURCE, settings.alternateSource)
@@ -155,11 +184,21 @@ class RhineSettingsStore(context: Context) {
             .putInt(KEY_RENDER_SCALE, settings.renderScalePercent)
             .putString(KEY_AA_MODE, settings.aaMode.id)
             .putInt(KEY_AA_SCALE, settings.aaScalePercent)
+            .putInt(KEY_FSR_SHARPNESS, settings.fsrSharpnessPercent)
             .putString(KEY_CD_DETAIL_SCOPE, settings.cdDetailScope.id)
             .putString(KEY_MOTION_MODE, settings.motionMode.id)
+            .putString(KEY_ANIMATION_SPEED, settings.animationSpeed.id)
+            .putString(KEY_CD_ROTATION_SPEED, settings.cdRotationSpeed.id)
             .putBoolean(KEY_DISC_ROTATION, settings.discRotation)
             .putBoolean(KEY_PERFORMANCE_HUD, settings.showPerformanceHud)
+            .putBoolean(KEY_RENDER_PROFILING, settings.renderProfiling)
             .putBoolean(KEY_CHECK_UPDATE, settings.checkUpdateOnStartup)
+            .putBoolean(KEY_UI_SOUNDS, settings.uiSounds)
+            .putInt(KEY_AUDIO_CACHE_LIMIT, settings.audioCacheLimitMb)
+            .putInt(KEY_SONG_CACHE_LIMIT, settings.songCacheLimitMb)
+            .putFloat(KEY_VOLUME, settings.volume)
+            .putBoolean(KEY_LYRICS_TRANSLATION, settings.lyricsTranslation)
+            .putBoolean(KEY_LYRICS_WORD_HIGHLIGHT, settings.lyricsWordHighlight)
             .apply()
     }
 
@@ -191,10 +230,20 @@ class RhineSettingsStore(context: Context) {
         const val KEY_RENDER_SCALE = "render_scale_percent"
         const val KEY_AA_MODE = "aa_mode"
         const val KEY_AA_SCALE = "aa_scale_percent"
+        const val KEY_FSR_SHARPNESS = "fsr_sharpness_percent"
         const val KEY_CD_DETAIL_SCOPE = "cd_detail_scope"
         const val KEY_MOTION_MODE = "motion_mode"
+        const val KEY_ANIMATION_SPEED = "animation_speed"
+        const val KEY_CD_ROTATION_SPEED = "cd_rotation_speed"
         const val KEY_DISC_ROTATION = "disc_rotation"
         const val KEY_PERFORMANCE_HUD = "performance_hud"
+        const val KEY_RENDER_PROFILING = "render_profiling"
         const val KEY_CHECK_UPDATE = "check_update_on_startup"
+        const val KEY_UI_SOUNDS = "ui_sounds"
+        const val KEY_AUDIO_CACHE_LIMIT = "audio_cache_limit_mb"
+        const val KEY_SONG_CACHE_LIMIT = "song_cache_limit_mb"
+        const val KEY_VOLUME = "volume"
+        const val KEY_LYRICS_TRANSLATION = "lyrics_translation"
+        const val KEY_LYRICS_WORD_HIGHLIGHT = "lyrics_word_highlight"
     }
 }

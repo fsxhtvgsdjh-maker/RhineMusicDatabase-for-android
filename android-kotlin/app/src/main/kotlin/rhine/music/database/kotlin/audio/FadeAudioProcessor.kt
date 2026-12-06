@@ -12,7 +12,10 @@ import kotlin.math.sqrt
 
 /**
  * 基于 Media3 BaseAudioProcessor 的纯 Kotlin PCM 淡入淡出与实时响度采集器。
- * 替代原 QtMultimedia 软件音量定时轮询（m_fadeTimer），直接对 16-bit PCM 样本施加平滑余弦包络。
+ * 替代原 QtMultimedia 软件音量定时轮询（m_fadeTimer），对 PCM 样本施加平滑余弦包络。
+ *
+ * 支持 16-bit / 24-bit / 32-bit 整数 PCM 与 32-bit float PCM（均为小端），
+ * 其余编码一律返回 [AudioFormat.NOT_SET] 以关闭该处理器。
  */
 @UnstableApi
 class FadeAudioProcessor : BaseAudioProcessor() {
@@ -49,7 +52,7 @@ class FadeAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun onConfigure(inputFormat: AudioFormat): AudioFormat {
-        return if (inputFormat.encoding == C.ENCODING_PCM_16BIT) {
+        return if (inputFormat.encoding in SUPPORTED_ENCODINGS) {
             inputFormat
         } else {
             AudioFormat.NOT_SET
@@ -61,8 +64,9 @@ class FadeAudioProcessor : BaseAudioProcessor() {
         if (remaining == 0) return
 
         val outBuffer = replaceOutputBuffer(remaining)
+        val encoding = inputAudioFormat.encoding
         val channels = maxOf(1, inputAudioFormat.channelCount)
-        val frameBytes = channels * 2
+        val frameBytes = channels * bytesPerSample(encoding)
         val frameCount = remaining / frameBytes
 
         var energySum = 0.0
@@ -70,21 +74,42 @@ class FadeAudioProcessor : BaseAudioProcessor() {
 
         synchronized(lock) {
             for (f in 0 until frameCount) {
-                val frameGain = if (rampSamplesDone < rampSamplesTotal) {
-                    val t = min(1.0, (++rampSamplesDone).toDouble() / rampSamplesTotal.toDouble())
-                    // 半余弦平滑曲线避免瞬态爆音
-                    val eased = (0.5 - 0.5 * cos(PI * t)).toFloat()
-                    gain = startGain + (targetGain - startGain) * eased
-                    gain
-                } else {
-                    gain = targetGain
-                    gain
-                }
+                val frameGain = nextFrameGain()
                 for (ch in 0 until channels) {
-                    val raw = inputBuffer.short
-                    val scaled = (raw * frameGain).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-                    outBuffer.putShort(scaled)
-                    val norm = scaled / 32768.0
+                    var norm = 0.0
+                    when (encoding) {
+                        C.ENCODING_PCM_16BIT -> {
+                            val raw = readShortLe(inputBuffer)
+                            val scaled = (raw * frameGain).toInt().coerceIn(SHORT_MIN, SHORT_MAX)
+                            writeShortLe(outBuffer, scaled)
+                            norm = scaled / 32768.0
+                        }
+
+                        C.ENCODING_PCM_24BIT -> {
+                            val raw = readInt24Le(inputBuffer)
+                            val scaled = (raw.toDouble() * frameGain).toInt().coerceIn(INT24_MIN, INT24_MAX)
+                            writeInt24Le(outBuffer, scaled)
+                            norm = scaled / 8388608.0
+                        }
+
+                        C.ENCODING_PCM_32BIT -> {
+                            val raw = readIntLe(inputBuffer)
+                            val scaled = (raw.toDouble() * frameGain).toInt()
+                            writeIntLe(outBuffer, scaled)
+                            norm = scaled / 2147483648.0
+                        }
+
+                        C.ENCODING_PCM_FLOAT -> {
+                            val raw = Float.fromBits(readIntLe(inputBuffer))
+                            val scaled = raw * frameGain
+                            writeIntLe(outBuffer, scaled.toRawBits())
+                            norm = scaled.toDouble()
+                        }
+
+                        else -> {
+                            outBuffer.put(inputBuffer.get())
+                        }
+                    }
                     energySum += norm * norm
                     sampleCounter++
                 }
@@ -97,5 +122,80 @@ class FadeAudioProcessor : BaseAudioProcessor() {
         if (sampleCounter > 0) {
             currentRms = sqrt(energySum / sampleCounter).toFloat()
         }
+    }
+
+    /** 半余弦平滑曲线避免瞬态爆音。 */
+    private fun nextFrameGain(): Float {
+        return if (rampSamplesDone < rampSamplesTotal) {
+            val t = min(1.0, (++rampSamplesDone).toDouble() / rampSamplesTotal.toDouble())
+            val eased = (0.5 - 0.5 * cos(PI * t)).toFloat()
+            gain = startGain + (targetGain - startGain) * eased
+            gain
+        } else {
+            gain = targetGain
+            gain
+        }
+    }
+
+    private fun bytesPerSample(encoding: Int): Int = when (encoding) {
+        C.ENCODING_PCM_16BIT -> 2
+        C.ENCODING_PCM_24BIT -> 3
+        C.ENCODING_PCM_32BIT -> 4
+        C.ENCODING_PCM_FLOAT -> 4
+        else -> 1
+    }
+
+    private fun readShortLe(buffer: ByteBuffer): Int {
+        val b0 = buffer.get().toInt() and 0xFF
+        val b1 = buffer.get().toInt() and 0xFF
+        val value = (b1 shl 8) or b0
+        return if (value and 0x8000 != 0) value - 0x10000 else value
+    }
+
+    private fun writeShortLe(buffer: ByteBuffer, value: Int) {
+        buffer.put((value and 0xFF).toByte())
+        buffer.put(((value shr 8) and 0xFF).toByte())
+    }
+
+    private fun readInt24Le(buffer: ByteBuffer): Int {
+        val b0 = buffer.get().toInt() and 0xFF
+        val b1 = buffer.get().toInt() and 0xFF
+        val b2 = buffer.get().toInt() and 0xFF
+        val value = (b2 shl 16) or (b1 shl 8) or b0
+        return if (value and 0x800000 != 0) value - 0x1000000 else value
+    }
+
+    private fun writeInt24Le(buffer: ByteBuffer, value: Int) {
+        buffer.put((value and 0xFF).toByte())
+        buffer.put(((value shr 8) and 0xFF).toByte())
+        buffer.put(((value shr 16) and 0xFF).toByte())
+    }
+
+    private fun readIntLe(buffer: ByteBuffer): Int {
+        val b0 = buffer.get().toInt() and 0xFF
+        val b1 = buffer.get().toInt() and 0xFF
+        val b2 = buffer.get().toInt() and 0xFF
+        val b3 = buffer.get().toInt() and 0xFF
+        return (b3 shl 24) or (b2 shl 16) or (b1 shl 8) or b0
+    }
+
+    private fun writeIntLe(buffer: ByteBuffer, value: Int) {
+        buffer.put((value and 0xFF).toByte())
+        buffer.put(((value shr 8) and 0xFF).toByte())
+        buffer.put(((value shr 16) and 0xFF).toByte())
+        buffer.put(((value shr 24) and 0xFF).toByte())
+    }
+
+    private companion object {
+        val SUPPORTED_ENCODINGS = intArrayOf(
+            C.ENCODING_PCM_16BIT,
+            C.ENCODING_PCM_24BIT,
+            C.ENCODING_PCM_32BIT,
+            C.ENCODING_PCM_FLOAT,
+        )
+        const val SHORT_MIN = -32768
+        const val SHORT_MAX = 32767
+        const val INT24_MIN = -8388608
+        const val INT24_MAX = 8388607
     }
 }

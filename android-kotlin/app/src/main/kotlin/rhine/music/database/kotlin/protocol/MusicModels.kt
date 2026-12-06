@@ -95,10 +95,30 @@ enum class MotionMode(val id: String, val label: String) {
     }
 }
 
+/**
+ * 动画播放速度。倍率以现有实现速度为基准：2× 即现有动画速度，1× 为其一半。
+ * scale 直接乘在动画时间步上（1f = 现有速度）。
+ */
+enum class AnimationSpeed(val id: String, val label: String, val scale: Float) {
+    HALF("0.5x", "0.5×", 0.25f),
+    NORMAL("1x", "1×", 0.5f),
+    FAST("1.5x", "1.5×", 0.75f),
+    FASTEST("2x", "2×", 1f),
+    ;
+
+    companion object {
+        fun fromId(id: String?): AnimationSpeed = entries.firstOrNull { it.id == id } ?: NORMAL
+    }
+}
+
 enum class AaMode(val id: String, val label: String) {
     OFF("off", "关闭"),
     FXAA("fxaa", "FXAA"),
     SSAA("ssaa", "SSAA"),
+    /** 时间性抗锯齿：亚像素抖动 + 历史累积 + 邻域夹紧。 */
+    TAA("taa", "TAA"),
+    /** FSR1：EASU 边缘自适应放大 + RCAS 对比度自适应锐化。 */
+    FSR("fsr", "FSR"),
     ;
 
     companion object {
@@ -107,7 +127,7 @@ enum class AaMode(val id: String, val label: String) {
 }
 
 enum class CdDetailScope(val id: String, val label: String) {
-    EXTENDED("extended", "左 4 右 8（全视野）"),
+    EXTENDED("extended", "左 4 右 10（全视野）"),
     SELECTED_ONLY("selected_only", "仅显示选中 CD"),
     ;
 
@@ -133,6 +153,10 @@ data class MusicTrack(
     val localCoverSongId: Long = -1L,
     val mediaMid: String = "",
     val albumAudioId: String = "",
+    /** 歌手 id（平台原生；平台没有歌手接口时为空，详情页据此决定是否给出「歌手作品」）。 */
+    val artistId: String = "",
+    /** 平台的数字歌曲 id（QQ 音乐的写操作接口要求 songId；其他平台留空）。 */
+    val platformSongId: String = "",
 ) {
     val cacheKey: String get() = "${platform.id}:$id"
 }
@@ -143,6 +167,8 @@ data class ResolvedPlaybackSource(
     val albumName: String = "",
     val lrcText: String = "",
     val qualityTag: String = "STEREO",
+    /** 结构化歌词（含翻译 / 逐字时间轴）；lrcText 保留原始 LRC 文本以兼容旧逻辑。 */
+    val lyrics: LyricDocument? = null,
 )
 
 data class MusicPlaylistSummary(
@@ -175,3 +201,101 @@ data class PlatformAuthSession(
     val cookieOrToken: String = "",
     val accountLabel: String = "",
 )
+
+/**
+ * 搜索类型：单曲 / 专辑 / 歌单 / 歌手。
+ */
+enum class SearchType(val id: String, val label: String) {
+    SONG("song", "单曲"), ALBUM("album", "专辑"), PLAYLIST("playlist", "歌单"), ARTIST("artist", "歌手"),
+}
+
+/**
+ * 专辑摘要模型（跨平台统一）。
+ */
+data class MusicAlbum(
+    val id: String, val title: String, val artist: String, val coverUrl: String = "",
+    val platform: MusicPlatform, val trackCount: Int = 0, val publishTimeMs: Long = 0L,
+)
+
+/**
+ * 歌手摘要模型（跨平台统一）。
+ */
+data class MusicArtist(
+    val id: String, val name: String, val coverUrl: String = "", val platform: MusicPlatform,
+    val songCount: Int = 0, val albumCount: Int = 0,
+)
+
+/**
+ * 歌曲评论模型（跨平台统一）。
+ */
+data class MusicComment(
+    val id: String, val userName: String, val avatarUrl: String = "", val content: String,
+    val likeCount: Int = 0, val timeMs: Long = 0L, val hot: Boolean = false, val replyCount: Int = 0,
+)
+
+/**
+ * 搜索结果：按类型承载对应列表，并记录分页信息。
+ */
+data class SearchResult(
+    val type: SearchType,
+    val tracks: List<MusicTrack> = emptyList(),
+    val albums: List<MusicAlbum> = emptyList(),
+    val artists: List<MusicArtist> = emptyList(),
+    val playlists: List<MusicPlaylistSummary> = emptyList(),
+    val page: Int = 1,
+    val pageSize: Int = 30,
+    val total: Int = 0,
+) {
+    val itemCount: Int get() = tracks.size + albums.size + artists.size + playlists.size
+    val hasMore: Boolean get() = if (total > 0) page * pageSize < total else itemCount >= pageSize
+}
+
+/**
+ * 逐字时间轴片段（毫秒）。
+ */
+data class WordSpan(val startMs: Long, val endMs: Long, val text: String)
+
+/**
+ * 单行歌词：时间戳 + 文本，可携带翻译与逐字时间轴。
+ */
+data class LyricLine(
+    val timeMs: Long, val text: String, val endMs: Long = 0L,
+    val translation: String = "", val words: List<WordSpan> = emptyList(),
+)
+
+/**
+ * 歌词文档：主时间轴 + 翻译 + 逐字歌词原文。
+ */
+data class LyricDocument(
+    val lines: List<LyricLine>,
+    val raw: String = "",             // 主 LRC 原文（按服务端返回保留）
+    val translationRaw: String = "",  // 翻译 LRC 原文（可能为空）
+    val karaokeRaw: String = "",      // 逐字歌词原文（YRC / KRC / QRC，可能为空）
+) {
+    val hasTranslation: Boolean get() = lines.any { it.translation.isNotBlank() }
+    val hasWordTiming: Boolean get() = lines.any { it.words.isNotEmpty() }
+
+    /**
+     * 整体平移歌词时间轴（毫秒），平移后时间不小于 0；offsetMs 为 0 时返回自身。
+     */
+    fun withOffset(offsetMs: Long): LyricDocument {
+        if (offsetMs == 0L) return this
+        val shifted = lines.map { line ->
+            line.copy(
+                timeMs = (line.timeMs + offsetMs).coerceAtLeast(0L),
+                endMs = (line.endMs + offsetMs).coerceAtLeast(0L),
+                words = line.words.map { word ->
+                    word.copy(
+                        startMs = (word.startMs + offsetMs).coerceAtLeast(0L),
+                        endMs = (word.endMs + offsetMs).coerceAtLeast(0L),
+                    )
+                },
+            )
+        }
+        return copy(lines = shifted)
+    }
+
+    companion object {
+        val EMPTY = LyricDocument(emptyList())
+    }
+}

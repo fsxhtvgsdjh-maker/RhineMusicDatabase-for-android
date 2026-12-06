@@ -7,77 +7,61 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Fill
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import rhine.music.database.kotlin.protocol.MusicTrack
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.max
-
-data class LyricLine(
-    val timeMs: Long,
-    val text: String,
-)
-
-private val LRC_TAG_REGEX = Regex("""\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?]""")
-
-fun parseLrcLines(raw: String): List<LyricLine> {
-    if (raw.isBlank()) return emptyList()
-    val result = mutableListOf<LyricLine>()
-    for (line in raw.lines()) {
-        val matches = LRC_TAG_REGEX.findAll(line).toList()
-        val text = line.replace(LRC_TAG_REGEX, "").trim()
-        if (text.isEmpty() || text.startsWith("[")) continue
-        if (matches.isEmpty()) {
-            result += LyricLine(timeMs = 0L, text = text)
-        } else {
-            for (m in matches) {
-                val min = m.groupValues[1].toLongOrNull() ?: 0L
-                val sec = m.groupValues[2].toLongOrNull() ?: 0L
-                val fracRaw = m.groupValues[3]
-                val ms = when (fracRaw.length) {
-                    0 -> 0L
-                    1 -> (fracRaw.toLongOrNull() ?: 0L) * 100L
-                    2 -> (fracRaw.toLongOrNull() ?: 0L) * 10L
-                    else -> fracRaw.take(3).toLongOrNull() ?: 0L
-                }
-                result += LyricLine(timeMs = min * 60_000L + sec * 1_000L + ms, text = text)
-            }
-        }
-    }
-    return result.sortedBy { it.timeMs }
-}
+import kotlin.math.sin
 
 /**
- * 莱茵生命竖屏歌曲详情页（支持时间轴逐句高亮歌词 + 点击跳转进度 + 播放控制双环）。
+ * 莱茵生命竖屏歌曲详情页：与 Qt 安卓端逐像素对齐。
+ *
+ * 坐标系：Qt 使用 393 宽设计稿，unit = 屏幕宽度dp / 393，设计稿坐标与字号全部乘 unit。
+ * 面板元素一律使用 Box + Modifier.offset 绝对定位（相对屏幕左上角）。
+ *
+ * @param onSongPanelTop 面板顶边占屏幕高度的比例（top / H），数值变化时回调，供 3D 合成定位亚克力带。
  */
 @Composable
 fun DetailSheet(
@@ -88,11 +72,27 @@ fun DetailSheet(
     totalCount: Int,
     albumName: String,
     qualityTag: String,
+    isCurrent: Boolean,
     isPlaying: Boolean,
+    isLoading: Boolean,
     positionMs: Long,
     durationMs: Long,
+    idleDurationText: String,
     playbackMode: PlaybackMode,
-    lyricsRaw: String,
+    queueCount: Int,
+    isLiked: Boolean,
+    /** 库操作门控（「＋ 加入歌单」等 NetEase 写接口）。 */
+    canLike: Boolean,
+    /** 红心门控：所有平台都可点（不支持服务端写入的平台落本地收藏，未登录时给出失败提示）。 */
+    canLikeTrack: Boolean = true,
+    supportsComments: Boolean,
+    hasArtist: Boolean,
+    /** 手动缓存：能否缓存（本地曲目已在本机，不给缓存入口）。 */
+    canCache: Boolean = false,
+    isCached: Boolean = false,
+    cacheBusy: Boolean = false,
+    detailBody: String,
+    cdRotationSpeed: Float = 1f,
     onClose: () -> Unit,
     onTogglePlay: () -> Unit,
     onPrev: () -> Unit,
@@ -100,57 +100,110 @@ fun DetailSheet(
     onSeekTo: (Long) -> Unit,
     onCycleMode: () -> Unit,
     onOpenQueue: () -> Unit,
+    onOpenLyrics: () -> Unit,
+    onToggleLike: () -> Unit,
+    onAddToPlaylist: () -> Unit,
+    onEnqueue: () -> Unit,
+    onPlayNext: () -> Unit,
+    onOpenArtist: () -> Unit,
+    onOpenComments: () -> Unit,
+    onToggleCache: () -> Unit = {},
+    onSongPanelTop: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var showLyrics by remember { mutableStateOf(false) }
-    var showTrackInfo by remember { mutableStateOf(false) }
+    var showActions by remember { mutableStateOf(false) }
 
-    val lyricLines = remember(lyricsRaw) { parseLrcLines(lyricsRaw) }
-    val activeLyricIdx = remember(lyricLines, positionMs) {
-        if (lyricLines.isEmpty()) -1
-        else lyricLines.indexOfLast { it.timeMs <= positionMs }.coerceAtLeast(0)
-    }
-    val lyricListState = rememberLazyListState()
-    LaunchedEffect(showLyrics, activeLyricIdx) {
-        if (showLyrics && activeLyricIdx >= 0 && activeLyricIdx < lyricLines.size) {
-            lyricListState.animateScrollToItem((activeLyricIdx - 1).coerceAtLeast(0))
-        }
-    }
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
 
-    val safeDuration = max(1L, durationMs)
-    val safePosition = positionMs.coerceIn(0L, safeDuration)
-    val progress = if (durationMs > 0L) (safePosition.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f) else 0f
-
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .statusBarsPadding(),
+    BoxWithConstraints(
+        modifier = modifier.fillMaxSize(),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(52.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onClose,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                RhineCloseIcon(color = colors.ink, size = 18.dp)
+        val unit = maxWidth.value / 393f
+        val screenH = if (unit > 0f) maxHeight.value / unit else 0f
+        // DrawScope 内部是像素坐标，unit 是 dp：Canvas 里必须用 unitPx，否则图形会被缩成 1/密度。
+        val unitPx = unit * density.density
+
+        val titleText = track?.title ?: "等待音轨"
+        val titleStyle = TextStyle(
+            fontFamily = fonts.demibold,
+            fontSize = (30f * unit).sp,
+            lineHeight = (36f * unit).sp,
+        )
+        val titleWidthPx = with(density) { (310f * unit).dp.toPx() }
+        val titleLineCount = measurer.measure(
+            text = titleText,
+            style = titleStyle,
+            constraints = Constraints(maxWidth = titleWidthPx.toInt()),
+        ).lineCount
+        // 歌名按 310 宽、30 号 demibold 换行超过一行时，面板整体上移 36，body 保持不变。
+        val extra = if (titleLineCount > 1) 36f else 0f
+        val top = max(260f, screenH - 16f - 354f - extra)
+        val body = top + extra
+
+        LaunchedEffect(top, screenH) {
+            if (screenH > 0f) onSongPanelTop(top / screenH)
+        }
+
+        val resolvedAlbum = albumName.ifBlank { track?.album.orEmpty() }
+            .ifBlank { track?.platform?.displayName ?: "ARCHIVE" }
+        val resolvedArtist = track?.artist?.takeIf { it.isNotBlank() } ?: "RHINE TERMINAL"
+
+        val safeDuration = max(1L, durationMs)
+        val safePosition = positionMs.coerceIn(0L, safeDuration)
+        val fraction = if (durationMs > 0L) {
+            (safePosition.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+        val canSeek = isCurrent && durationMs > 0L
+
+        val statusText = when {
+            !isCurrent -> "尚未播放"
+            isLoading -> "正在载入"
+            isPlaying -> "正在播放"
+            else -> "已暂停"
+        }
+        val leftClock = if (isCurrent) formatClockMs(positionMs) else "00:00"
+        val rightClock = if (isCurrent) {
+            formatRemainingMs(durationMs - positionMs)
+        } else {
+            idleDurationText
+        }
+
+        // 环点角度存在 DetailOrbitState 里：进出详情页、重组、改速度都不会回到 0。
+        // 与 Qt 一致（ResponsiveHudPages.cpp:295-312）：只有换曲目才归位到静止角，
+        // 暂停 / 载入中停在当前位置不补转。
+        val orbitTrack = track?.let { it.id + "|" + it.title + "|" + it.artist }.orEmpty()
+        val orbitSpeed = rememberUpdatedState(cdRotationSpeed)
+        val orbitAngleState = remember { mutableFloatStateOf(DetailOrbitState.angle) }
+        LaunchedEffect(orbitTrack, isPlaying, isLoading) {
+            if (DetailOrbitState.track != orbitTrack) {
+                DetailOrbitState.track = orbitTrack
+                DetailOrbitState.angle = DETAIL_ORBIT_REST_ANGLE
+                orbitAngleState.value = DETAIL_ORBIT_REST_ANGLE
+            }
+            if (!isPlaying || isLoading) return@LaunchedEffect
+            var lastNs = 0L
+            while (true) {
+                withFrameNanos { nowNs ->
+                    if (lastNs != 0L) {
+                        val dt = ((nowNs - lastNs) / 1_000_000_000.0).coerceIn(0.0, 0.1)
+                        val step = dt * (2.0 * PI / 8.0) * orbitSpeed.value.coerceIn(0.1f, 4f)
+                        DetailOrbitState.angle = (DetailOrbitState.angle + step.toFloat()) % (2f * PI.toFloat())
+                        orbitAngleState.value = DetailOrbitState.angle
+                    }
+                    lastNs = nowNs
+                }
             }
         }
 
-        Spacer(modifier = Modifier.weight(1f))
-
-        Column(
+        // 面板背景：顶边对齐 top，保留竖向渐变。
+        Box(
             modifier = Modifier
+                .offset(0.dp, (top * unit).dp)
                 .fillMaxWidth()
+                .height(((screenH - top) * unit).dp)
                 .background(
                     Brush.verticalGradient(
                         0.00f to Color.Transparent,
@@ -158,356 +211,860 @@ fun DetailSheet(
                         0.32f to colors.paper.copy(alpha = 0.88f),
                         1.00f to colors.paper.copy(alpha = 0.96f),
                     ),
-                )
-                .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 14.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .background(colors.amber),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "TRACK RECORD / 唱片档案",
-                        color = colors.muted,
-                        fontFamily = fonts.regular,
-                        fontSize = 9.sp,
-                        letterSpacing = 0.6.sp,
-                    )
-                }
-                Text(
-                    text = "%02d / %02d".format(selectedIdx + 1, max(1, totalCount)),
-                    color = colors.muted,
-                    fontFamily = fonts.regular,
-                    fontSize = 10.sp,
-                )
-            }
+                ),
+        )
 
-            Spacer(Modifier.height(8.dp))
+        // 1. 琥珀色小方块 + TRACK RECORD / 唱片档案
+        Box(
+            modifier = Modifier
+                .offset((15f * unit).dp, ((top + 3f) * unit).dp)
+                .size((5f * unit).dp)
+                .background(colors.amber),
+        )
+        DetailText(
+            text = "TRACK RECORD / 唱片档案",
+            unit = unit,
+            left = 28f,
+            top = top + 2f,
+            width = 250f,
+            size = 7f,
+            color = colors.muted,
+            fontFamily = fonts.regular,
+        )
 
-            if (showLyrics) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(98.dp)
-                        .background(colors.surface.copy(alpha = 0.78f))
-                        .border(0.7.dp, colors.line)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                ) {
-                    if (lyricLines.isEmpty()) {
-                        Text(
-                            text = "暂无时间轴歌词 · ${track?.title ?: "等待音轨"}",
-                            color = colors.muted,
-                            fontFamily = fonts.regular,
-                            fontSize = 12.sp,
-                        )
-                    } else {
-                        LazyColumn(state = lyricListState, modifier = Modifier.fillMaxSize()) {
-                            itemsIndexed(lyricLines) { idx, line ->
-                                val isCurrent = idx == activeLyricIdx
-                                Text(
-                                    text = line.text,
-                                    color = if (isCurrent) colors.amber else colors.ink.copy(alpha = 0.56f),
-                                    fontFamily = if (isCurrent) fonts.bold else fonts.regular,
-                                    fontSize = if (isCurrent) 13.5.sp else 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            if (line.timeMs > 0L) onSeekTo(line.timeMs)
-                                        }
-                                        .padding(vertical = 3.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-            } else {
-                Text(
-                    text = track?.title ?: "等待音轨",
-                    color = colors.ink,
-                    fontFamily = fonts.bold,
-                    fontSize = 23.sp,
-                    lineHeight = 27.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(4.dp))
-                val resolvedAlbum = albumName.ifBlank { track?.album.orEmpty() }.ifBlank {
-                    track?.platform?.displayName ?: "ARCHIVE"
-                }
-                Text(
-                    text = "${track?.artist ?: "RHINE TERMINAL"}  /  $resolvedAlbum",
-                    color = colors.muted,
-                    fontFamily = fonts.regular,
-                    fontSize = 11.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TagBadge(track?.platform?.displayName ?: "AUDIO", colors, fonts)
-                    TagBadge(qualityTag.ifBlank { "MEDIA3 + FADE" }, colors, fonts)
-                }
-            }
+        // 2. 右上序号
+        DetailText(
+            text = "%02d / %d".format(selectedIdx + 1, totalCount),
+            unit = unit,
+            left = 256f,
+            top = top + 2f,
+            width = 120f,
+            size = 7f,
+            color = colors.muted,
+            fontFamily = fonts.regular,
+            align = TextAlign.End,
+        )
 
-            if (showTrackInfo) {
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "ID: ${track?.id ?: "-"} · MediaSession + PCM 余弦淡入淡出已启用",
-                    color = colors.muted,
-                    fontFamily = fonts.regular,
-                    fontSize = 10.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+        // 3. 歌名
+        DetailText(
+            text = titleText,
+            unit = unit,
+            left = 15f,
+            top = top + 27f,
+            width = 310f,
+            size = 30f,
+            lineHeight = 36f,
+            color = colors.ink,
+            fontFamily = fonts.demibold,
+            maxLines = 2,
+        )
 
-            Spacer(Modifier.height(12.dp))
+        // 4. 副行：歌手 / 专辑
+        DetailText(
+            text = "$resolvedArtist   /   $resolvedAlbum",
+            unit = unit,
+            left = 15f,
+            top = body + 69f,
+            width = 296f,
+            size = 11f,
+            color = colors.muted,
+            fontFamily = fonts.regular,
+        )
 
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(28.dp)
-                        .pointerInput(durationMs) {
-                            detectTapGestures { offset ->
-                                if (durationMs > 0L && size.width > 0) {
-                                    val fraction = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
-                                    onSeekTo((durationMs * fraction).toLong())
-                                }
-                            }
-                        }
-                        .pointerInput(durationMs) {
-                            detectHorizontalDragGestures { change, _ ->
-                                change.consume()
-                                if (durationMs > 0L && size.width > 0) {
-                                    val fraction = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
-                                    onSeekTo((durationMs * fraction).toLong())
-                                }
-                            }
-                        },
-                ) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val lineY = size.height * 0.34f
-                        val w = size.width
-                        drawLine(
-                            color = colors.line,
-                            start = Offset(0f, lineY),
-                            end = Offset(w, lineY),
-                            strokeWidth = 1.5.dp.toPx(),
-                        )
-                        drawLine(
-                            color = colors.ink,
-                            start = Offset(0f, lineY),
-                            end = Offset(w * progress, lineY),
-                            strokeWidth = 2.dp.toPx(),
-                        )
-                        drawCircle(
-                            color = colors.amber,
-                            radius = 3.5.dp.toPx(),
-                            center = Offset(w * progress, lineY),
-                        )
-                        val tickCount = 20
-                        for (i in 0..tickCount) {
-                            val tx = w * (i.toFloat() / tickCount.toFloat())
-                            val major = i % 5 == 0
-                            val tickTop = lineY + 4.dp.toPx()
-                            val tickBottom = tickTop + if (major) 7.dp.toPx() else 4.dp.toPx()
-                            val passed = (i.toFloat() / tickCount.toFloat()) <= progress
-                            drawLine(
-                                color = if (passed) colors.ink.copy(alpha = 0.72f) else colors.line,
-                                start = Offset(tx, tickTop),
-                                end = Offset(tx, tickBottom),
-                                strokeWidth = 1.dp.toPx(),
-                            )
-                        }
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = formatMs(safePosition),
-                        color = colors.muted,
-                        fontFamily = fonts.regular,
-                        fontSize = 9.5.sp,
-                    )
-                    Text(
-                        text = if (durationMs > 0L) "-${formatMs(safeDuration - safePosition)}" else "--:--",
-                        color = colors.muted,
-                        fontFamily = fonts.regular,
-                        fontSize = 9.5.sp,
-                    )
-                }
-            }
+        // 5. 喜欢按钮
+        Box(
+            modifier = Modifier
+                .offset((343f * unit).dp, ((top + 35f) * unit).dp)
+                .size((33f * unit).dp, (35f * unit).dp)
+                .border((1f * unit).dp, colors.line),
+        )
+        DetailHeartIcon(
+            color = if (isLiked) colors.amber else colors.ink,
+            filled = isLiked,
+            size = (15f * unit).dp,
+            strokeWidth = (1.4f * unit).dp,
+            modifier = Modifier.offset((352f * unit).dp, ((top + 45f) * unit).dp),
+        )
+        Box(
+            modifier = Modifier
+                .offset((337f * unit).dp, ((top + 30f) * unit).dp)
+                .size((44f * unit).dp)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = { if (canLikeTrack) onToggleLike() },
+                ),
+        )
 
-            Spacer(Modifier.height(14.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "TRANSPORT / 播放控制",
-                    color = colors.muted,
-                    fontFamily = fonts.regular,
-                    fontSize = 9.sp,
-                    letterSpacing = 0.6.sp,
-                )
-                Text(
-                    text = if (isPlaying) "PLAYING" else "PAUSED",
-                    color = if (isPlaying) colors.amber else colors.muted,
-                    fontFamily = fonts.regular,
-                    fontSize = 9.sp,
-                    letterSpacing = 0.6.sp,
-                )
-            }
-
-            Spacer(Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = onPrev,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    RhineSkipIcon(color = colors.ink, isNext = false, size = 20.dp)
-                }
-
-                DetailTransportRings(
-                    isPlaying = isPlaying,
-                    colors = colors,
-                    onClick = onTogglePlay,
-                )
-
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = onNext,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    RhineSkipIcon(color = colors.ink, isNext = true, size = 20.dp)
-                }
-            }
-
-            Spacer(Modifier.height(14.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(0.7.dp)
-                    .background(colors.line),
+        // 6. 播放状态行
+        Box(
+            modifier = Modifier
+                .offset((15f * unit).dp, ((body + 99f) * unit).dp)
+                .size((4f * unit).dp)
+                .background(colors.amber, CircleShape),
+        )
+        DetailText(
+            text = statusText,
+            unit = unit,
+            left = 24f,
+            top = body + 97f,
+            width = 180f,
+            size = 8f,
+            color = colors.muted,
+            fontFamily = fonts.regular,
+        )
+        if (qualityTag.isNotBlank()) {
+            DetailText(
+                text = rhineQualityTitle(qualityTag),
+                unit = unit,
+                left = 220f,
+                top = body + 97f,
+                width = 100f,
+                size = 8f,
+                color = colors.amber,
+                fontFamily = fonts.regular,
+                align = TextAlign.End,
             )
-            Spacer(Modifier.height(8.dp))
+        }
+        DetailText(
+            text = "/",
+            unit = unit,
+            left = 234f,
+            top = body + 97f,
+            width = 100f,
+            size = 8f,
+            color = colors.muted,
+            fontFamily = fonts.regular,
+            align = TextAlign.End,
+        )
+        DetailText(
+            text = "STEREO",
+            unit = unit,
+            left = 276f,
+            top = body + 97f,
+            width = 100f,
+            size = 8f,
+            color = colors.ink,
+            fontFamily = fonts.regular,
+            align = TextAlign.End,
+        )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                DetailBottomAction(
-                    label = if (showLyrics) "封面" else "歌词",
-                    active = showLyrics,
-                    colors = colors,
-                    fonts = fonts,
-                    onClick = { showLyrics = !showLyrics },
-                )
-                DetailBottomAction(
-                    label = playbackMode.label,
-                    active = false,
-                    colors = colors,
-                    fonts = fonts,
-                    onClick = onCycleMode,
-                )
-                DetailBottomAction(
-                    label = "队列",
-                    active = false,
-                    colors = colors,
-                    fonts = fonts,
-                    onClick = onOpenQueue,
-                )
-                DetailBottomAction(
-                    label = "更多",
-                    active = showTrackInfo,
-                    colors = colors,
-                    fonts = fonts,
-                    onClick = { showTrackInfo = !showTrackInfo },
+        // 7. 时间行
+        DetailText(
+            text = leftClock,
+            unit = unit,
+            left = 15f,
+            top = body + 130f,
+            width = 120f,
+            size = 12f,
+            color = colors.ink,
+            fontFamily = fonts.regular,
+        )
+        DetailText(
+            text = "PLAYBACK POSITION",
+            unit = unit,
+            left = 0f,
+            top = body + 137f,
+            width = 393f,
+            size = 7f,
+            color = colors.muted,
+            fontFamily = fonts.regular,
+            align = TextAlign.Center,
+        )
+        DetailText(
+            text = rightClock,
+            unit = unit,
+            left = 276f,
+            top = body + 130f,
+            width = 100f,
+            size = 12f,
+            color = colors.ink,
+            fontFamily = fonts.regular,
+            align = TextAlign.End,
+        )
+
+        // 8. 进度条
+        Canvas(
+            modifier = Modifier
+                .offset((15f * unit).dp, ((body + 151f) * unit).dp)
+                .size((361f * unit).dp, (24f * unit).dp),
+        ) {
+            val w = size.width
+            val baseY = 4f * unitPx
+            val baseH = 2f * unitPx
+            drawRect(
+                color = colors.line,
+                topLeft = Offset(0f, baseY),
+                size = Size(w, baseH),
+            )
+            drawRect(
+                color = colors.amber,
+                topLeft = Offset(0f, baseY),
+                size = Size(w * fraction, baseH),
+            )
+            drawRect(
+                color = colors.ink,
+                topLeft = Offset(w * fraction - 1.5f * unitPx, 0f),
+                size = Size(3f * unitPx, 10f * unitPx),
+            )
+            for (tick in 0..20) {
+                drawRect(
+                    color = colors.line,
+                    topLeft = Offset(tick * 18.05f * unitPx, 11f * unitPx),
+                    size = Size(0.6f * unitPx, 7f * unitPx),
                 )
             }
         }
-    }
-}
+        for (tick in 0..20 step 5) {
+            DetailText(
+                text = "%02d".format(tick / 5),
+                unit = unit,
+                left = 15f + tick * 17.7f,
+                top = body + 175f,
+                width = 30f,
+                size = 6f,
+                color = colors.muted,
+                fontFamily = fonts.regular,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .offset((15f * unit).dp, ((body + 146f) * unit).dp)
+                .size((361f * unit).dp, (25f * unit).dp)
+                .pointerInput(durationMs, isCurrent) {
+                    detectTapGestures { offset ->
+                        if (canSeek && size.width > 0) {
+                            val ratio = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                            onSeekTo((durationMs * ratio).toLong())
+                        }
+                    }
+                }
+                .pointerInput(durationMs, isCurrent) {
+                    detectHorizontalDragGestures { change, _ ->
+                        change.consume()
+                        if (canSeek && size.width > 0) {
+                            val ratio = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                            onSeekTo((durationMs * ratio).toLong())
+                        }
+                    }
+                },
+        )
 
-@Composable
-private fun TagBadge(
-    text: String,
-    colors: RhineColors,
-    fonts: RhineFonts,
-) {
-    Box(
-        modifier = Modifier
-            .border(0.7.dp, colors.line)
-            .padding(horizontal = 7.dp, vertical = 3.dp),
-    ) {
-        Text(
-            text = text,
+        // 9. 传输区
+        val centerY = body + 249f
+        DetailText(
+            text = "TRANSPORT",
+            unit = unit,
+            left = 15f,
+            top = centerY - 10f,
+            width = 120f,
+            size = 7f,
             color = colors.muted,
             fontFamily = fonts.regular,
-            fontSize = 8.5.sp,
-            letterSpacing = 0.5.sp,
+        )
+        DetailText(
+            text = "播放控制",
+            unit = unit,
+            left = 15f,
+            top = centerY + 5f,
+            width = 120f,
+            size = 8f,
+            color = colors.muted,
+            fontFamily = fonts.regular,
+        )
+        DetailText(
+            text = if (isPlaying) "PLAYING" else "PAUSED",
+            unit = unit,
+            left = 276f,
+            top = centerY - 10f,
+            width = 100f,
+            size = 7f,
+            color = colors.muted,
+            fontFamily = fonts.regular,
+            align = TextAlign.End,
+        )
+        DetailText(
+            text = "音频输出正常",
+            unit = unit,
+            left = 276f,
+            top = centerY + 5f,
+            width = 100f,
+            size = 8f,
+            color = colors.muted,
+            fontFamily = fonts.regular,
+            align = TextAlign.End,
+        )
+
+        Canvas(
+            modifier = Modifier
+                .offset((156.5f * unit).dp, ((centerY - 40f) * unit).dp)
+                .size((80f * unit).dp),
+        ) {
+            val c = Offset(size.width / 2f, size.height / 2f)
+            // 与 Qt 的 ellipse 画法一致：line 色实心圆叠内缩 0.6 的 paper 圆，留下 0.6 宽的细环。
+            drawCircle(color = colors.line, radius = 40f * unitPx, center = c, style = Fill)
+            drawCircle(color = colors.paper, radius = 39.4f * unitPx, center = c, style = Fill)
+            drawCircle(color = colors.line, radius = 35f * unitPx, center = c, style = Fill)
+            drawCircle(color = colors.paper, radius = 34.4f * unitPx, center = c, style = Fill)
+            drawCircle(color = colors.ink, radius = 29f * unitPx, center = c, style = Fill)
+            val rad = orbitAngleState.value
+            drawCircle(
+                color = colors.amber,
+                radius = 2.5f * unitPx,
+                center = Offset(
+                    x = c.x + cos(rad) * 35f * unitPx,
+                    y = c.y + sin(rad) * 35f * unitPx,
+                ),
+            )
+        }
+        if (isLoading) {
+            DetailMoreIcon(
+                color = colors.paper,
+                size = (22f * unit).dp,
+                modifier = Modifier.offset((185.5f * unit).dp, ((centerY - 11f) * unit).dp),
+            )
+        } else if (isPlaying) {
+            RhinePauseIcon(
+                color = colors.paper,
+                size = (22f * unit).dp,
+                barWidth = (3f * unit).dp,
+                modifier = Modifier.offset((185.5f * unit).dp, ((centerY - 11f) * unit).dp),
+            )
+        } else {
+            RhineTriangleIcon(
+                color = colors.paper,
+                filled = true,
+                size = (22f * unit).dp,
+                modifier = Modifier.offset((185.5f * unit).dp, ((centerY - 11f) * unit).dp),
+            )
+        }
+
+        RhineSkipIcon(
+            color = colors.ink,
+            isNext = false,
+            size = (17f * unit).dp,
+            modifier = Modifier.offset((126f * unit).dp, ((centerY - 8f) * unit).dp),
+        )
+        Box(
+            modifier = Modifier
+                .offset((112f * unit).dp, ((centerY - 22f) * unit).dp)
+                .size((44f * unit).dp)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onPrev,
+                ),
+        )
+        RhineSkipIcon(
+            color = colors.ink,
+            isNext = true,
+            size = (17f * unit).dp,
+            modifier = Modifier.offset((250f * unit).dp, ((centerY - 8f) * unit).dp),
+        )
+        Box(
+            modifier = Modifier
+                .offset((236f * unit).dp, ((centerY - 22f) * unit).dp)
+                .size((44f * unit).dp)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onNext,
+                ),
+        )
+        Box(
+            modifier = Modifier
+                .offset((164.5f * unit).dp, ((centerY - 32f) * unit).dp)
+                .size((64f * unit).dp)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onTogglePlay,
+                ),
+        )
+
+        // 10. 分隔线
+        Box(
+            modifier = Modifier
+                .offset((15f * unit).dp, ((body + 301f) * unit).dp)
+                .size((361f * unit).dp, (0.6f * unit).dp)
+                .background(colors.line),
+        )
+
+        // 11. 工具行
+        Box(
+            modifier = Modifier
+                .offset((12f * unit).dp, ((body + 309f) * unit).dp)
+                .size((70f * unit).dp, (44f * unit).dp)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = { if (isCurrent) onOpenLyrics() },
+                ),
+        ) {
+            DetailLyricsIcon(
+                color = colors.muted,
+                size = (15f * unit).dp,
+                modifier = Modifier.offset((6f * unit).dp, (12f * unit).dp),
+            )
+            DetailText(
+                text = "歌词",
+                unit = unit,
+                left = 26f,
+                top = 12f,
+                width = 44f,
+                size = 11f,
+                color = colors.muted,
+                fontFamily = fonts.regular,
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .offset((82f * unit).dp, ((body + 309f) * unit).dp)
+                .size((94f * unit).dp, (44f * unit).dp)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onCycleMode,
+                ),
+        ) {
+            DetailModeIcon(
+                mode = playbackMode,
+                color = colors.muted,
+                size = (15f * unit).dp,
+                unit = unit,
+                badgeFont = fonts.bold,
+                modifier = Modifier.offset((6f * unit).dp, (12f * unit).dp),
+            )
+            DetailText(
+                text = playbackMode.label,
+                unit = unit,
+                left = 26f,
+                top = 12f,
+                width = 66f,
+                size = 10f,
+                color = colors.muted,
+                fontFamily = fonts.regular,
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .offset((178f * unit).dp, ((body + 309f) * unit).dp)
+                .size((120f * unit).dp, (44f * unit).dp)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onOpenQueue,
+                ),
+        ) {
+            DetailQueueNoteIcon(
+                color = colors.muted,
+                size = (15f * unit).dp,
+                modifier = Modifier.offset((6f * unit).dp, (12f * unit).dp),
+            )
+            DetailText(
+                text = if (queueCount > 0) "队列 $queueCount" else "播放队列",
+                unit = unit,
+                left = 26f,
+                top = 12f,
+                width = 92f,
+                size = 10f,
+                color = colors.muted,
+                fontFamily = fonts.regular,
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .offset((308f * unit).dp, ((body + 309f) * unit).dp)
+                .size((72f * unit).dp, (44f * unit).dp)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = { showActions = true },
+                ),
+        ) {
+            DetailMoreIcon(
+                color = colors.muted,
+                size = (15f * unit).dp,
+                modifier = Modifier.offset((8f * unit).dp, (12f * unit).dp),
+            )
+            DetailText(
+                text = "更多",
+                unit = unit,
+                left = 28f,
+                top = 12f,
+                width = 44f,
+                size = 10f,
+                color = colors.muted,
+                fontFamily = fonts.regular,
+            )
+        }
+
+        // 12. 歌曲操作面板
+        if (showActions) {
+            val sheetTop = max(118f, screenH - 16f - 416f)
+            Box(
+                modifier = Modifier
+                    .offset(0.dp, (sheetTop * unit).dp)
+                    .fillMaxWidth()
+                    .height(((screenH - sheetTop) * unit).dp)
+                    .background(colors.surface),
+            )
+            Box(
+                modifier = Modifier
+                    .offset((20f * unit).dp, (sheetTop * unit).dp)
+                    .size((353f * unit).dp, (1f * unit).dp)
+                    .background(colors.line),
+            )
+            DetailText(
+                text = "歌曲操作",
+                unit = unit,
+                left = 20f,
+                top = sheetTop + 18f,
+                width = 200f,
+                size = 18f,
+                color = colors.ink,
+                fontFamily = fonts.demibold,
+            )
+
+            // Qt：music:* / tab:* 动作后收起面板（ResponsiveHudLayout.cpp:521-523），
+            // 只有 player:*（「模式：xxx」）保持展开；「＋ 加入歌单」与「喜欢」同属 canMutate("/like") 门控。
+            val actionItems: List<Pair<String, () -> Unit>> = buildList {
+                if (canLike) add("＋ 加入歌单" to { showActions = false; onAddToPlaylist() })
+                if (canCache) {
+                    when {
+                        cacheBusy -> add("缓存中…" to { showActions = false })
+                        isCached -> add("✕ 删除缓存" to { showActions = false; onToggleCache() })
+                        else -> add("⬇ 缓存到本地" to { showActions = false; onToggleCache() })
+                    }
+                }
+                add("＋ 加入队列" to { showActions = false; onEnqueue() })
+                add("▷ 下一首播放" to { showActions = false; onPlayNext() })
+                if (hasArtist) add("↗ 歌手作品" to { showActions = false; onOpenArtist() })
+                if (supportsComments) add("查看评论" to { showActions = false; onOpenComments() })
+                add(("模式：" + playbackMode.label) to onCycleMode)
+            }
+            actionItems.forEachIndexed { index, (label, action) ->
+                val bx = 20f + (index % 2) * 181f
+                val by = sheetTop + 56f + (index / 2) * 52f
+                Box(
+                    modifier = Modifier
+                        .offset((bx * unit).dp, (by * unit).dp)
+                        .size((172f * unit).dp, (44f * unit).dp)
+                        .border((1f * unit).dp, colors.line)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = action,
+                        ),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Text(
+                        text = label,
+                        color = colors.ink,
+                        fontFamily = fonts.regular,
+                        fontSize = (13f * unit).sp,
+                        modifier = Modifier.padding(start = (12f * unit).dp),
+                    )
+                }
+            }
+
+            val afterY = sheetTop + 56f + ((actionItems.size + 1) / 2) * 52f + 12f
+            DetailText(
+                text = "$resolvedAlbum / " + formatClockMs(durationMs),
+                unit = unit,
+                left = 20f,
+                top = afterY,
+                width = 353f,
+                size = 12f,
+                color = colors.muted,
+                fontFamily = fonts.regular,
+            )
+            DetailText(
+                text = detailBody,
+                unit = unit,
+                left = 20f,
+                top = afterY + 25f,
+                width = 353f,
+                size = 12f,
+                lineHeight = 18f,
+                color = colors.muted,
+                fontFamily = fonts.regular,
+                maxLines = 4,
+            )
+
+            // 面板以上整块可点 → 收起
+            Box(
+                modifier = Modifier
+                    .offset(0.dp, 0.dp)
+                    .fillMaxWidth()
+                    .height((sheetTop * unit).dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { showActions = false },
+                    ),
+            )
+        }
+
+        // 顶部关闭：始终位于最上层，操作面板展开时依然可点。
+        RhineCloseIcon(
+            color = colors.ink,
+            size = (23f * unit).dp,
+            strokeWidth = (1.9f * unit).dp,
+            modifier = Modifier.offset((185f * unit).dp, (65.5f * unit).dp),
+        )
+        Box(
+            modifier = Modifier
+                .offset((168.5f * unit).dp, (49f * unit).dp)
+                .size((56f * unit).dp)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onClose,
+                ),
         )
     }
 }
 
+/** 静止时琥珀点所在的角度（弧度）。 */
+private const val DETAIL_ORBIT_REST_ANGLE = -1.07484f
+
+/**
+ * 详情页环点的角度状态：跨重组、跨进出详情页保留，只有换曲目才归位。
+ * Qt 用 ResponsiveHudLayout 的成员 m_ringDotAngle 保存同一份状态。
+ */
+private object DetailOrbitState {
+    var angle: Float = DETAIL_ORBIT_REST_ANGLE
+    var track: String = ""
+}
+
+/** 详情页文本：设计稿坐标 / 字号全部乘 unit 后使用 dp / sp。 */
 @Composable
-private fun DetailBottomAction(
-    label: String,
-    active: Boolean,
-    colors: RhineColors,
-    fonts: RhineFonts,
-    onClick: () -> Unit,
+private fun DetailText(
+    text: String,
+    unit: Float,
+    left: Float,
+    top: Float,
+    width: Float,
+    size: Float,
+    color: Color,
+    fontFamily: FontFamily,
+    lineHeight: Float = size,
+    align: TextAlign = TextAlign.Start,
+    maxLines: Int = 1,
+    overflow: TextOverflow = TextOverflow.Ellipsis,
 ) {
     Text(
-        text = label,
-        color = if (active) colors.amber else colors.ink.copy(alpha = 0.78f),
-        fontFamily = if (active) fonts.bold else fonts.regular,
-        fontSize = 11.5.sp,
+        text = text,
+        color = color,
+        fontFamily = fontFamily,
+        fontSize = (size * unit).sp,
+        lineHeight = (lineHeight * unit).sp,
+        textAlign = align,
+        maxLines = maxLines,
+        overflow = overflow,
         modifier = Modifier
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick,
-            )
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .offset((left * unit).dp, (top * unit).dp)
+            .width((width * unit).dp),
     )
 }
 
-private fun formatMs(ms: Long): String {
+/** 播放模式图标：顺序=右箭头 / 列表循环=双向箭头 / 单曲循环=双向箭头+角标 / 随机=交叉箭头。 */
+@Composable
+private fun DetailModeIcon(
+    mode: PlaybackMode,
+    color: Color,
+    size: Dp,
+    unit: Float,
+    badgeFont: FontFamily,
+    modifier: Modifier = Modifier,
+) {
+    Box(modifier = modifier.size(size)) {
+        when (mode) {
+            PlaybackMode.ORDER -> DetailRightArrowIcon(color = color, size = size)
+            PlaybackMode.LOOP_ALL -> DetailRepeatIcon(color = color, size = size)
+            PlaybackMode.LOOP_ONE -> {
+                DetailRepeatIcon(color = color, size = size)
+                Text(
+                    text = "1",
+                    color = color,
+                    fontFamily = badgeFont,
+                    fontSize = (7f * unit).sp,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .offset(x = (2f * unit).dp),
+                )
+            }
+            PlaybackMode.SHUFFLE -> DetailShuffleIcon(color = color, size = size)
+        }
+    }
+}
+
+/** 心形图标：已喜欢时实心。 */
+@Composable
+private fun DetailHeartIcon(
+    color: Color,
+    filled: Boolean,
+    size: Dp,
+    strokeWidth: Dp,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val path = Path().apply {
+            moveTo(w * 0.50f, h * 0.95f)
+            cubicTo(w * 0.46f, h * 0.80f, w * 0.07f, h * 0.64f, w * 0.07f, h * 0.42f)
+            cubicTo(w * 0.07f, h * 0.19f, w * 0.31f, h * 0.12f, w * 0.50f, h * 0.34f)
+            cubicTo(w * 0.69f, h * 0.12f, w * 0.93f, h * 0.19f, w * 0.93f, h * 0.42f)
+            cubicTo(w * 0.93f, h * 0.64f, w * 0.54f, h * 0.80f, w * 0.50f, h * 0.95f)
+            close()
+        }
+        if (filled) {
+            drawPath(path, color = color, style = Fill)
+        } else {
+            drawPath(
+                path = path,
+                color = color,
+                style = Stroke(
+                    width = strokeWidth.toPx(),
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round,
+                ),
+            )
+        }
+    }
+}
+
+/** 更多：三个圆点。 */
+@Composable
+private fun DetailMoreIcon(
+    color: Color,
+    size: Dp,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val r = w * 0.037f
+        listOf(0.19f, 0.42f, 0.65f).forEach { fx ->
+            drawCircle(color = color, radius = r, center = Offset(w * fx, h * 0.45f))
+        }
+    }
+}
+
+/** 歌词：三行文本线。 */
+@Composable
+private fun DetailLyricsIcon(
+    color: Color,
+    size: Dp,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val sw = h * 0.073f
+        drawLine(color, Offset(w * 0.10f, h * 0.13f), Offset(w * 0.87f, h * 0.13f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.10f, h * 0.38f), Offset(w * 0.63f, h * 0.38f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.10f, h * 0.65f), Offset(w * 0.75f, h * 0.65f), sw, StrokeCap.Round)
+    }
+}
+
+/** 队列：三条谱线 + 音符。 */
+@Composable
+private fun DetailQueueNoteIcon(
+    color: Color,
+    size: Dp,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val sw = h * 0.075f
+        drawLine(color, Offset(w * 0.05f, h * 0.16f), Offset(w * 0.73f, h * 0.16f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.05f, h * 0.36f), Offset(w * 0.53f, h * 0.36f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.05f, h * 0.61f), Offset(w * 0.40f, h * 0.61f), sw, StrokeCap.Round)
+        val cx = w * 0.667f
+        val cy = h * 0.70f
+        val r = w * 0.145f
+        drawCircle(
+            color = color,
+            radius = r,
+            center = Offset(cx, cy),
+            style = Stroke(width = sw),
+        )
+        drawLine(color, Offset(cx + r, cy - r * 0.2f), Offset(cx + r, h * 0.13f), sw, StrokeCap.Round)
+    }
+}
+
+/** 列表循环：上下两条反向箭头。 */
+@Composable
+private fun DetailRepeatIcon(
+    color: Color,
+    size: Dp,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val sw = h * 0.075f
+        drawLine(color, Offset(w * 0.10f, h * 0.23f), Offset(w * 0.78f, h * 0.23f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.63f, h * 0.04f), Offset(w * 0.78f, h * 0.23f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.78f, h * 0.23f), Offset(w * 0.78f, h * 0.40f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.17f, h * 0.62f), Offset(w * 0.87f, h * 0.62f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.17f, h * 0.48f), Offset(w * 0.17f, h * 0.62f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.15f, h * 0.73f), Offset(w * 0.33f, h * 0.64f), sw, StrokeCap.Round)
+    }
+}
+
+/** 顺序播放：向右箭头。 */
+@Composable
+private fun DetailRightArrowIcon(
+    color: Color,
+    size: Dp,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val sw = h * 0.075f
+        drawLine(color, Offset(w * 0.08f, h * 0.50f), Offset(w * 0.82f, h * 0.50f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.60f, h * 0.26f), Offset(w * 0.84f, h * 0.50f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.84f, h * 0.50f), Offset(w * 0.60f, h * 0.74f), sw, StrokeCap.Round)
+    }
+}
+
+/** 随机播放：两条交叉箭头。 */
+@Composable
+private fun DetailShuffleIcon(
+    color: Color,
+    size: Dp,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val sw = h * 0.075f
+        drawLine(color, Offset(w * 0.08f, h * 0.26f), Offset(w * 0.62f, h * 0.26f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.62f, h * 0.26f), Offset(w * 0.84f, h * 0.50f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.84f, h * 0.50f), Offset(w * 0.66f, h * 0.74f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.08f, h * 0.74f), Offset(w * 0.62f, h * 0.74f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.62f, h * 0.74f), Offset(w * 0.84f, h * 0.50f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.84f, h * 0.50f), Offset(w * 0.66f, h * 0.26f), sw, StrokeCap.Round)
+    }
+}
+
+/** mm:ss */
+private fun formatClockMs(ms: Long): String {
     val totalSec = (ms.coerceAtLeast(0L) / 1000L).toInt()
-    val m = totalSec / 60
-    val s = totalSec % 60
-    return "%02d:%02d".format(m, s)
+    return "%02d:%02d".format(totalSec / 60, totalSec % 60)
+}
+
+/** −mm:ss（使用 U+2212 减号） */
+private fun formatRemainingMs(ms: Long): String {
+    val totalSec = (ms.coerceAtLeast(0L) / 1000L).toInt()
+    return "\u2212%02d:%02d".format(totalSec / 60, totalSec % 60)
 }

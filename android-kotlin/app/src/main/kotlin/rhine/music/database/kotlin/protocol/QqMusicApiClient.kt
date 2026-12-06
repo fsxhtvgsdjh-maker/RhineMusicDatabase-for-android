@@ -26,12 +26,12 @@ class QqMusicApiClient(
         .readTimeout(15, TimeUnit.SECONDS)
         .followRedirects(false)
         .build(),
-) {
+) : MusicSource, LikeCapable {
+    override val platform: MusicPlatform = MusicPlatform.QQ
+
     private val musicuUrl = "https://u.y.qq.com/cgi-bin/musicu.fcg"
     private val lyricUrl = "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg"
-    private val ptloginHost = "https://ssl.ptlogin2.qq.com"
-    private val connectClientId = "100497308"
-    private val ptloginAppId = "716027609"
+    private val connectClientId = CONNECT_CLIENT_ID
 
     private var uin: String = ""
     private var musicKey: String = ""
@@ -66,6 +66,100 @@ class QqMusicApiClient(
 
     @Synchronized
     fun hasCredential(): Boolean = uin.isNotBlank() && musicKey.isNotBlank()
+
+    /**
+     * 红心 / 取消红心（QQ 音乐「我喜欢」）。
+     *
+     * QQ 的"我喜欢"不是独立资源，而是系统歌单 `dirId = 201`：
+     *  - 写入：`music.musicasset.PlaylistDetailWrite` 的 AddSonglist / DelSonglist，
+     *    参数里要的是**数字 songId**（`v_songInfo[0].songId`），由 [MusicTrack.platformSongId] 携带；
+     *  - 读回：`music.musicasset.SongFavRead` 的 IsSongFanByMid，参数里要的是 **songmid**。
+     *
+     * 写接口存在"返回成功但未生效"的情况，因此成功后一定再读回确认。
+     */
+    override suspend fun setSongLiked(track: MusicTrack, liked: Boolean): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            if (!hasCredential()) {
+                return@withContext Result.failure(IllegalStateException("请先登录 QQ 音乐"))
+            }
+            val numericId = resolveNumericSongId(track)
+                ?: return@withContext Result.failure(IllegalStateException("缺少歌曲数字 ID"))
+            runCatching {
+                val req = callMusicuRaw(
+                    module = FAV_WRITE_MODULE,
+                    method = if (liked) "AddSonglist" else "DelSonglist",
+                    param = JSONObject()
+                        .put("dirId", FAV_DIR_ID)
+                        .put(
+                            "v_songInfo",
+                            JSONArray().put(
+                                JSONObject().put("songId", numericId).put("songType", 0),
+                            ),
+                        ),
+                    androidAuth = true,
+                )
+                val code = req.optInt("code", -1)
+                if (code != 0) {
+                    error(req.optString("msg").ifBlank { "code=$code" })
+                }
+                req.optJSONObject("data")?.optInt("retCode", 0)?.let { ret ->
+                    if (ret != 0) error("服务端返回 retCode=$ret")
+                }
+                // 写接口可能"返回 0 但没生效"，读回一次确认（读回失败不推翻已成功的写入）。
+                val confirmed = runCatching { isSongFav(track.id) }.getOrNull()
+                if (confirmed != null && confirmed != liked) {
+                    error(if (liked) "服务端未确认收藏结果" else "服务端未确认取消结果")
+                }
+            }
+        }
+
+    /**
+     * 解析写「我喜欢」需要的数字 songId。
+     *
+     * 列表里的主键是 songmid，且会话恢复后的曲目不带数字 id，
+     * 因此缺失时用 `music.pf_song_detail_svr/get_song_detail_yqq` 按 mid 反查。
+     */
+    private fun resolveNumericSongId(track: MusicTrack): Long? {
+        track.platformSongId.toLongOrNull()?.takeIf { it > 0L }?.let { return it }
+        track.id.toLongOrNull()?.takeIf { it > 0L }?.let { return it }
+        if (track.id.isBlank()) return null
+        val detail = callMusicuRaw(
+            module = "music.pf_song_detail_svr",
+            method = "get_song_detail_yqq",
+            param = JSONObject().put("song_type", 0).put("song_mid", track.id),
+        )
+        if (detail.optInt("code", -1) != 0) return null
+        val data = detail.optJSONObject("data") ?: return null
+        val info = data.optJSONObject("track_info")
+            ?: data.optJSONObject("trackInfo")
+            ?: data.optJSONObject("track")
+            ?: return null
+        return info.optLong("id", 0L).takeIf { it > 0L }
+    }
+
+    /** 读回红心状态；接口不可用时返回 null（不当作失败）。 */
+    private fun isSongFav(songMid: String): Boolean? {
+        if (songMid.isBlank()) return null
+        val req = callMusicuRaw(
+            module = "music.musicasset.SongFavRead",
+            method = "IsSongFanByMid",
+            param = JSONObject().put("v_songMid", JSONArray().put(songMid)),
+            androidAuth = true,
+        )
+        if (req.optInt("code", -1) != 0) return null
+        val data = req.optJSONObject("data") ?: return null
+        // 不同版本返回结构不一：优先取布尔字段，其次在数组里找同 mid 的条目。
+        data.optBoolean("isFan", false).let { if (data.has("isFan")) return it }
+        val arr = data.optJSONArray("v_songMid") ?: data.optJSONArray("list") ?: return null
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            if (item.optString("mid").ifBlank { item.optString("songMid") } == songMid) {
+                return item.optInt("isFan", item.optInt("fan", 0)) == 1 ||
+                    item.optBoolean("isFan", false)
+            }
+        }
+        return null
+    }
 
     suspend fun fetchToplists(): List<MusicPlaylistSummary> = withContext(Dispatchers.IO) {
         val resp = callMusicu(
@@ -116,28 +210,188 @@ class QqMusicApiClient(
         parseMusicuSongs(songList)
     }
 
-    suspend fun searchSongs(keyword: String, limit: Int = 30): List<MusicTrack> = withContext(Dispatchers.IO) {
-        val q = keyword.trim()
-        if (q.isEmpty()) return@withContext emptyList()
-        val searchId = "${(1..9).random()}${(1..17).map { (0..9).random() }.joinToString("")}"
-        val searchType = if (hasCredential()) 0 else 7
-        val data = callMusicu(
-            module = "music.search.SearchCgiService",
-            method = "DoSearchForQQMusicLite",
-            param = JSONObject()
-                .put("search_id", searchId)
-                .put("remoteplace", "search.android.keyboard")
-                .put("query", q)
-                .put("search_type", searchType)
-                .put("num_per_page", limit)
-                .put("page_num", 1)
-                .put("highlight", 0)
-                .put("nqc_flag", 0)
-                .put("page_id", 1)
-                .put("grp", 1),
-        )
-        val arr = data.optJSONObject("body")?.optJSONArray("item_song") ?: return@withContext emptyList()
+    /**
+     * 单曲搜索（兼容旧接口，内部走 [search]）。
+     */
+    suspend fun searchSongs(keyword: String, limit: Int = 30): List<MusicTrack> =
+        search(keyword, SearchType.SONG, 1, limit).tracks
+
+    /**
+     * 多类型分页搜索：单曲走 Lite 接口，专辑 / 歌手 / 歌单走桌面端检索接口。
+     * 桌面端接口在未登录或被风控时会返回空列表，此时返回空的 [SearchResult]。
+     */
+    override suspend fun search(
+        query: String,
+        type: SearchType,
+        page: Int,
+        pageSize: Int,
+    ): SearchResult = withContext(Dispatchers.IO) {
+        val q = query.trim()
+        if (q.isEmpty()) return@withContext SearchResult(type = type, page = page, pageSize = pageSize)
+        if (type == SearchType.SONG) {
+            val tracks = searchSongsInternal(q, pageSize, page)
+            return@withContext SearchResult(
+                type = type,
+                tracks = tracks,
+                page = page,
+                pageSize = pageSize,
+                total = tracks.size,
+            )
+        }
+        val data = runCatching {
+            callMusicu(
+                module = "music.search.SearchCgiService",
+                method = "DoSearchForQQMusicDesktop",
+                param = JSONObject()
+                    .put("search_id", newSearchId())
+                    .put("remoteplace", "txt.yqq.top")
+                    .put("query", q)
+                    .put("search_type", desktopSearchType(type))
+                    .put("num_per_page", pageSize)
+                    .put("page_num", page)
+                    .put("highlight", 0)
+                    .put("nqc_flag", 0)
+                    .put("page_id", 1)
+                    .put("grp", 1)
+                    .put("grp2", 1),
+            )
+        }.getOrNull() ?: return@withContext SearchResult(type = type, page = page, pageSize = pageSize)
+        val body = data.optJSONObject("body")
+        when (type) {
+            SearchType.ALBUM -> {
+                val albums = parseDesktopAlbums(body?.optJSONObject("album")?.optJSONArray("list"))
+                SearchResult(type = type, albums = albums, page = page, pageSize = pageSize, total = albums.size)
+            }
+            SearchType.ARTIST -> {
+                val artists = parseDesktopArtists(body?.optJSONObject("singer")?.optJSONArray("list"))
+                SearchResult(type = type, artists = artists, page = page, pageSize = pageSize, total = artists.size)
+            }
+            SearchType.PLAYLIST -> {
+                val playlists = parseDesktopPlaylists(body?.optJSONObject("songlist")?.optJSONArray("list"))
+                SearchResult(type = type, playlists = playlists, page = page, pageSize = pageSize, total = playlists.size)
+            }
+            else -> SearchResult(type = type, page = page, pageSize = pageSize)
+        }
+    }
+
+    /**
+     * 歌单曲目（legacy fcg_v8_playlist_read 接口，失败时返回空列表）。
+     */
+    override suspend fun fetchPlaylistTracks(playlistId: String): List<MusicTrack> = withContext(Dispatchers.IO) {
+        val id = playlistId.trim()
+        if (id.isEmpty()) return@withContext emptyList()
+        val url = "https://c.y.qq.com/q/base/fcgi-bin/fcg_v8_playlist_read.fcg" +
+            "?disstid=$id&format=json&inCharset=utf8&outCharset=utf-8"
+        val body = runCatching { getJsonText(url) }.getOrDefault("")
+        if (body.isBlank()) return@withContext emptyList()
+        val data = runCatching { JSONObject(body).optJSONObject("data") }.getOrNull()
+            ?: return@withContext emptyList()
+        val arr = data.optJSONArray("songlist") ?: return@withContext emptyList()
         parseMusicuSongs(arr)
+    }
+
+    /**
+     * 专辑曲目（fcg_v8_album_info_cp 接口）。
+     */
+    override suspend fun fetchAlbumTracks(albumId: String): List<MusicTrack> = withContext(Dispatchers.IO) {
+        val id = albumId.trim()
+        if (id.isEmpty()) return@withContext emptyList()
+        val url = "https://c.y.qq.com/v8/fcg-bin/fcg_v8_album_info_cp.fcg?albummid=$id&format=json"
+        val body = runCatching { getJsonText(url) }.getOrDefault("")
+        if (body.isBlank()) return@withContext emptyList()
+        val data = runCatching { JSONObject(body).optJSONObject("data") }.getOrNull()
+            ?: return@withContext emptyList()
+        val arr = data.optJSONArray("list") ?: return@withContext emptyList()
+        parseMusicuSongs(arr)
+    }
+
+    /**
+     * 歌手歌曲（musicu SingerSongList 接口，未登录或被风控时返回空结果）。
+     */
+    override suspend fun fetchArtistSongs(
+        artistId: String,
+        page: Int,
+        pageSize: Int,
+    ): SearchResult = withContext(Dispatchers.IO) {
+        val id = artistId.trim()
+        if (id.isEmpty()) return@withContext SearchResult(type = SearchType.SONG, page = page, pageSize = pageSize)
+        val data = runCatching {
+            callMusicu(
+                module = "music.singer.SingerSongList",
+                method = "GetSingerSongList",
+                param = JSONObject()
+                    .put("singerMid", id)
+                    .put("begin", (page - 1).coerceAtLeast(0) * pageSize)
+                    .put("num", pageSize)
+                    .put("order", 1)
+                    .put("search", 0)
+                    .put("song_begin", (page - 1).coerceAtLeast(0) * pageSize)
+                    .put("song_num", pageSize),
+            )
+        }.getOrNull() ?: return@withContext SearchResult(type = SearchType.SONG, page = page, pageSize = pageSize)
+        val arr = data.optJSONArray("songList")
+            ?: data.optJSONArray("songlist")
+            ?: data.optJSONArray("list")
+        val tracks = arr?.let { parseMusicuSongs(it) }.orEmpty()
+        SearchResult(type = SearchType.SONG, tracks = tracks, page = page, pageSize = pageSize, total = tracks.size)
+    }
+
+    /**
+     * QQ 暂未提供稳定的歌手专辑接口，返回空结果。
+     */
+    override suspend fun fetchArtistAlbums(
+        artistId: String,
+        page: Int,
+        pageSize: Int,
+    ): SearchResult = withContext(Dispatchers.IO) {
+        SearchResult(type = SearchType.ALBUM, page = page, pageSize = pageSize)
+    }
+
+    /**
+     * QQ 评论接口需要登录态与风控参数，当前返回空列表。
+     */
+    override suspend fun fetchComments(
+        trackId: String,
+        hot: Boolean,
+        page: Int,
+        pageSize: Int,
+    ): List<MusicComment> = withContext(Dispatchers.IO) {
+        emptyList()
+    }
+
+    private suspend fun searchSongsInternal(keyword: String, limit: Int, page: Int): List<MusicTrack> {
+        val q = keyword.trim()
+        if (q.isEmpty()) return emptyList()
+        val searchType = if (hasCredential()) 0 else 7
+        val data = runCatching {
+            callMusicu(
+                module = "music.search.SearchCgiService",
+                method = "DoSearchForQQMusicLite",
+                param = JSONObject()
+                    .put("search_id", newSearchId())
+                    .put("remoteplace", "search.android.keyboard")
+                    .put("query", q)
+                    .put("search_type", searchType)
+                    .put("num_per_page", limit)
+                    .put("page_num", page.coerceAtLeast(1))
+                    .put("highlight", 0)
+                    .put("nqc_flag", 0)
+                    .put("page_id", 1)
+                    .put("grp", 1),
+            )
+        }.getOrNull() ?: return emptyList()
+        val arr = data.optJSONObject("body")?.optJSONArray("item_song") ?: return emptyList()
+        return parseMusicuSongs(arr)
+    }
+
+    private fun newSearchId(): String =
+        "${(1..9).random()}${(1..17).map { (0..9).random() }.joinToString("")}"
+
+    private fun desktopSearchType(type: SearchType): Int = when (type) {
+        SearchType.SONG -> 0
+        SearchType.ARTIST -> 2
+        SearchType.PLAYLIST -> 3
+        SearchType.ALBUM -> 8
     }
 
     suspend fun resolvePlayback(track: MusicTrack, quality: SoundQuality): ResolvedPlaybackSource =
@@ -179,13 +433,14 @@ class QqMusicApiClient(
                 }
             }
 
-            val lrc = runCatching { fetchLyrics(mid) }.getOrDefault("")
+            val document = runCatching { fetchLyricDocument(mid) }.getOrDefault(LyricDocument.EMPTY)
             ResolvedPlaybackSource(
                 streamUrl = resolvedUrl,
                 coverUrl = track.coverUrl,
                 albumName = track.album,
-                lrcText = lrc,
+                lrcText = document.raw,
                 qualityTag = tag,
+                lyrics = document,
             )
         }
 
@@ -222,7 +477,26 @@ class QqMusicApiClient(
         return "$domain$purl"
     }
 
+    /**
+     * 拉取歌曲歌词（base64 编码的主 LRC）。
+     */
     suspend fun fetchLyrics(songmid: String): String = withContext(Dispatchers.IO) {
+        val obj = runCatching { fetchLyricResponse(songmid) }.getOrNull() ?: return@withContext ""
+        decodeBase64Text(obj.optString("lyric"))
+    }
+
+    /**
+     * 拉取歌曲歌词文档：主 LRC（lyric）+ 翻译（trans）。
+     */
+    suspend fun fetchLyricDocument(songmid: String): LyricDocument = withContext(Dispatchers.IO) {
+        val obj = runCatching { fetchLyricResponse(songmid) }.getOrNull()
+            ?: return@withContext LyricDocument.EMPTY
+        val lyric = decodeBase64Text(obj.optString("lyric"))
+        val translation = decodeBase64Text(obj.optString("trans"))
+        LyricsParser.parse(raw = lyric, translationRaw = translation)
+    }
+
+    private suspend fun fetchLyricResponse(songmid: String): JSONObject {
         val url = "$lyricUrl?songmid=${urlEnc(songmid)}&format=json&outCharset=utf-8&pcachetime=${System.currentTimeMillis()}"
         val req = Request.Builder()
             .url(url)
@@ -231,22 +505,30 @@ class QqMusicApiClient(
             .build()
         client.newCall(req).execute().use { res ->
             val body = res.body?.string().orEmpty()
-            if (!body.trimStart().startsWith("{")) return@withContext ""
-            val obj = JSONObject(body)
-            val b64 = obj.optString("lyric")
-            if (b64.isBlank()) return@withContext ""
-            runCatching {
-                val cleanB64 = b64.replace("\r", "").replace("\n", "").trim()
-                String(Base64.getDecoder().decode(cleanB64), Charsets.UTF_8)
-            }.getOrDefault("")
+            if (!body.trimStart().startsWith("{")) return JSONObject()
+            return JSONObject(body)
         }
     }
 
+    private suspend fun getJsonText(url: String): String {
+        val req = Request.Builder()
+            .url(url)
+            .header("Referer", "https://y.qq.com/")
+            .header("User-Agent", "Mozilla/5.0")
+            .build()
+        return client.newCall(req).execute().use { res -> res.body?.string().orEmpty() }
+    }
+
+    private fun decodeBase64Text(raw: String): String {
+        if (raw.isBlank()) return ""
+        return runCatching {
+            val clean = raw.replace("\r", "").replace("\n", "").trim()
+            String(Base64.getDecoder().decode(clean), Charsets.UTF_8)
+        }.getOrDefault("")
+    }
+
     suspend fun createPtloginQr(): QqQrChallenge = withContext(Dispatchers.IO) {
-        val url = "$ptloginHost/ssl/ptqrshow?appid=$ptloginAppId&e=2&l=M&s=3&d=72&v=4" +
-            "&t=${Math.random()}&daid=383&pt_3rd_aid=$connectClientId" +
-            "&u1=${urlEnc("https://graph.qq.com/oauth2.0/login_jump")}"
-        val req = Request.Builder().url(url).build()
+        val req = Request.Builder().url(ptqrShowUrl(Math.random())).build()
         client.newCall(req).execute().use { res ->
             val qrSig = res.headers("Set-Cookie")
                 .firstNotNullOfOrNull { line ->
@@ -255,14 +537,16 @@ class QqMusicApiClient(
                 }.orEmpty()
             val bytes = res.body?.bytes()
             val bmp = bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+            check(qrSig.isNotBlank() && bmp != null) {
+                "QQ 未返回登录二维码（HTTP ${res.code}），请重试或改用 Cookie 导入"
+            }
             QqQrChallenge(qrSig = qrSig, bitmap = bmp)
         }
     }
 
     suspend fun checkPtloginQr(qrSig: String): NeteaseQrCheckResult = withContext(Dispatchers.IO) {
         if (qrSig.isBlank()) return@withContext NeteaseQrCheckResult(800, "二维码参数无效")
-        val url = "$ptloginHost/ssl/ptqrlogin?u1=${urlEnc("https://graph.qq.com/oauth2.0/login_jump")}" +
-            "&from_ui=1&aid=$ptloginAppId&daid=383&pt_3rd_aid=$connectClientId&ptqrtoken=${hash33(qrSig, 0)}"
+        val url = ptqrLoginUrl(qrSig)
         val req = Request.Builder()
             .url(url)
             .header("Cookie", "qrsig=$qrSig")
@@ -354,8 +638,32 @@ class QqMusicApiClient(
         return "uin=$mid; qm_keyst=$mkey"
     }
 
-    private fun callMusicu(module: String, method: String, param: JSONObject): JSONObject {
-        val comm = if (hasCredential()) {
+    private fun callMusicu(module: String, method: String, param: JSONObject): JSONObject =
+        callMusicuRaw(module, method, param).optJSONObject("data") ?: JSONObject()
+
+    /** 取整个 `req_0`（含 code / msg），写操作需要判定成功与否。 */
+    private fun callMusicuRaw(
+        module: String,
+        method: String,
+        param: JSONObject,
+        androidAuth: Boolean = false,
+    ): JSONObject {
+        val comm = if (hasCredential() && androidAuth) {
+            // 官方 Android 身份：写接口只认这条通道（网页/明文身份会返回 80105）。
+            JSONObject()
+                .put("ct", 11)
+                .put("cv", 14090008)
+                .put("v", 14090008)
+                .put("chid", "10003505")
+                .put("tmeAppID", "qqmusic")
+                .put("qq", uin)
+                .put("uin", uin)
+                .put("authst", musicKey)
+                .put("tmeLoginType", 1)
+                .put("format", "json")
+                .put("inCharset", "utf-8")
+                .put("outCharset", "utf-8")
+        } else if (hasCredential()) {
             JSONObject()
                 .put("ct", 20)
                 .put("cv", 1803)
@@ -402,11 +710,35 @@ class QqMusicApiClient(
             val raw = res.body?.string().orEmpty()
             if (!raw.trimStart().startsWith("{")) return JSONObject()
             val root = JSONObject(raw)
-            return root.optJSONObject("req_0")?.optJSONObject("data") ?: JSONObject()
+            return root.optJSONObject("req_0") ?: JSONObject()
         }
     }
 
     companion object {
+        private const val FAV_WRITE_MODULE = "music.musicasset.PlaylistDetailWrite"
+
+        /** "我喜欢"在 QQ 音乐里是系统歌单 201（202–206 是其它系统歌单）。 */
+        private const val FAV_DIR_ID = 201
+        private const val PTLOGIN_HOST = "https://ssl.ptlogin2.qq.com"
+        private const val CONNECT_CLIENT_ID = "100497308"
+        private const val PTLOGIN_APP_ID = "716027609"
+        private const val LOGIN_JUMP = "https://graph.qq.com/oauth2.0/login_jump"
+
+        /**
+         * 扫码二维码地址。路径必须是 `/ptqrshow`：带 `/ssl` 前缀的旧写法（2026-12-06 实测）
+         * 会被 302 到 https://www.qq.com，既没有 qrsig 也没有图片，表现为「二维码加载不出来」。
+         */
+        fun ptqrShowUrl(randomT: Double): String =
+            "$PTLOGIN_HOST/ptqrshow?appid=$PTLOGIN_APP_ID&e=2&l=M&s=3&d=72&v=4" +
+                "&t=$randomT&daid=383&pt_3rd_aid=$CONNECT_CLIENT_ID" +
+                "&u1=${urlEnc(LOGIN_JUMP)}"
+
+        /** 扫码轮询地址。路径必须是 `/ptqrlogin`（`/ssl/ptqrlogin` 同样被 302）。 */
+        fun ptqrLoginUrl(qrSig: String): String =
+            "$PTLOGIN_HOST/ptqrlogin?u1=${urlEnc(LOGIN_JUMP)}" +
+                "&from_ui=1&aid=$PTLOGIN_APP_ID&daid=383&pt_3rd_aid=$CONNECT_CLIENT_ID" +
+                "&ptqrtoken=${hash33(qrSig, 0)}"
+
         fun parseMusicuSongs(arr: JSONArray): List<MusicTrack> {
             val out = ArrayList<MusicTrack>(arr.length())
             for (i in 0 until arr.length()) {
@@ -422,6 +754,8 @@ class QqMusicApiClient(
                 } else {
                     d.optString("singerName").ifBlank { "QQ 音乐" }
                 }
+                val singerMid = singersArr?.optJSONObject(0)?.optString("mid").orEmpty()
+                    .ifBlank { singersArr?.optJSONObject(0)?.optString("id").orEmpty() }
                 val albumObj = d.optJSONObject("album")
                 val albumName = albumObj?.optString("name").orEmpty().ifBlank { d.optString("albumname") }
                 val albumMid = albumObj?.optString("mid").orEmpty().ifBlank { d.optString("albummid") }
@@ -443,6 +777,93 @@ class QqMusicApiClient(
                     durationMs = durationMs,
                     platform = MusicPlatform.QQ,
                     mediaMid = mediaMid,
+                    artistId = singerMid,
+                    platformSongId = (
+                        d.optLong("id", 0L).takeIf { it > 0L }
+                            ?: d.optLong("songId", 0L).takeIf { it > 0L }
+                            ?: (d.optJSONObject("file")?.optLong("id", 0L) ?: 0L).takeIf { it > 0L }
+                        )?.toString().orEmpty(),
+                )
+            }
+            return out
+        }
+
+        /**
+         * 解析桌面端检索返回的专辑数组。
+         */
+        fun parseDesktopAlbums(arr: JSONArray?): List<MusicAlbum> {
+            if (arr == null) return emptyList()
+            val out = ArrayList<MusicAlbum>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("albumMid").ifBlank { obj.optString("mid") }.ifBlank { obj.optString("albumid") }
+                if (id.isBlank()) continue
+                val artist = obj.optString("singerName")
+                    .ifBlank { obj.optJSONArray("singer")?.optJSONObject(0)?.optString("name").orEmpty() }
+                    .ifBlank { obj.optString("artistName") }
+                val cover = obj.optString("picUrl")
+                    .ifBlank { obj.optString("albumPic") }
+                    .ifBlank { obj.optString("pic") }
+                    .replace("http://", "https://")
+                out += MusicAlbum(
+                    id = id,
+                    title = obj.optString("albumName").ifBlank { obj.optString("name") }.ifBlank { "未命名专辑" },
+                    artist = artist.ifBlank { "未知艺术家" },
+                    coverUrl = cover,
+                    platform = MusicPlatform.QQ,
+                    trackCount = obj.optInt("songNum", obj.optInt("songnum", 0)),
+                )
+            }
+            return out
+        }
+
+        /**
+         * 解析桌面端检索返回的歌手数组。
+         */
+        fun parseDesktopArtists(arr: JSONArray?): List<MusicArtist> {
+            if (arr == null) return emptyList()
+            val out = ArrayList<MusicArtist>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("singerMid").ifBlank { obj.optString("mid") }.ifBlank { obj.optString("singerid") }
+                if (id.isBlank()) continue
+                val cover = obj.optString("picUrl")
+                    .ifBlank { obj.optString("singerPic") }
+                    .ifBlank { obj.optString("pic") }
+                    .replace("http://", "https://")
+                out += MusicArtist(
+                    id = id,
+                    name = obj.optString("singerName").ifBlank { obj.optString("name") }.ifBlank { "未知歌手" },
+                    coverUrl = cover,
+                    platform = MusicPlatform.QQ,
+                    songCount = obj.optInt("songNum", obj.optInt("songnum", 0)),
+                    albumCount = obj.optInt("albumNum", obj.optInt("albumnum", 0)),
+                )
+            }
+            return out
+        }
+
+        /**
+         * 解析桌面端检索返回的歌单数组。
+         */
+        fun parseDesktopPlaylists(arr: JSONArray?): List<MusicPlaylistSummary> {
+            if (arr == null) return emptyList()
+            val out = ArrayList<MusicPlaylistSummary>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("dissid").ifBlank { obj.optString("disstid") }.ifBlank { obj.optString("id") }
+                if (id.isBlank()) continue
+                val cover = obj.optString("pic")
+                    .ifBlank { obj.optString("picUrl") }
+                    .ifBlank { obj.optString("logo") }
+                    .replace("http://", "https://")
+                out += MusicPlaylistSummary(
+                    id = id,
+                    title = obj.optString("dissname").ifBlank { obj.optString("name") }.ifBlank { "未命名歌单" },
+                    creator = obj.optString("creator_name").ifBlank { obj.optString("nickname") }.ifBlank { "QQ 音乐" },
+                    coverUrl = cover,
+                    trackCount = obj.optInt("song_num", obj.optInt("songnum", 0)),
+                    platform = MusicPlatform.QQ,
                 )
             }
             return out

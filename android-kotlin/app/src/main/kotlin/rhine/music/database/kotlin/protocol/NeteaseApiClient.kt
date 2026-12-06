@@ -24,7 +24,9 @@ class NeteaseApiClient(
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .build(),
-) {
+) : MusicSource, LikeCapable {
+    override val platform: MusicPlatform = MusicPlatform.NETEASE
+
     private val webOrigin = "https://music.163.com"
     private val eapiOrigin = "https://interface.music.163.com"
     private val webUa =
@@ -218,19 +220,44 @@ class NeteaseApiClient(
         parseSongArray(songs).take(30)
     }
 
-    suspend fun fetchLikedSongs(uid: Long): List<MusicTrack> = withContext(Dispatchers.IO) {
+    /**
+     * 拉取用户「我喜欢的音乐」的全部歌曲 id（不做 40 条截断）。
+     */
+    suspend fun fetchLikedSongIds(uid: Long): List<String> = withContext(Dispatchers.IO) {
         if (uid <= 0L) return@withContext emptyList()
-        val resp = weapiPost("/api/song/like/get", JSONObject().put("uid", uid))
+        val resp = runCatching { weapiPost("/api/song/like/get", JSONObject().put("uid", uid)) }.getOrNull()
+            ?: return@withContext emptyList()
         val ids = resp.optJSONArray("ids") ?: return@withContext emptyList()
-        val idList = ArrayList<String>()
-        for (i in 0 until minOf(40, ids.length())) {
-            idList += ids.optLong(i).toString()
+        val out = ArrayList<String>(ids.length())
+        for (i in 0 until ids.length()) {
+            val raw = ids.opt(i)
+            val text = when (raw) {
+                is Number -> raw.toLong().toString()
+                else -> raw?.toString()?.trim().orEmpty()
+            }
+            if (text.isNotEmpty()) out += text
         }
-        if (idList.isEmpty()) return@withContext emptyList()
-        fetchSongDetails(idList)
+        out
     }
 
-    suspend fun fetchPlaylistTracks(playlistId: String): List<MusicTrack> = withContext(Dispatchers.IO) {
+    /**
+     * 拉取用户「我喜欢的音乐」（分页，page 从 1 开始）。
+     */
+    suspend fun fetchLikedSongs(uid: Long, page: Int = 1, pageSize: Int = 50): List<MusicTrack> =
+        withContext(Dispatchers.IO) {
+            val allIds = fetchLikedSongIds(uid)
+            if (allIds.isEmpty()) return@withContext emptyList()
+            val offset = (page - 1).coerceAtLeast(0) * pageSize
+            val slice = allIds.drop(offset).take(pageSize)
+            if (slice.isEmpty()) return@withContext emptyList()
+            val out = ArrayList<MusicTrack>(slice.size)
+            slice.chunked(50).forEach { chunk ->
+                out += runCatching { fetchSongDetails(chunk) }.getOrDefault(emptyList())
+            }
+            out
+        }
+
+    override suspend fun fetchPlaylistTracks(playlistId: String): List<MusicTrack> = withContext(Dispatchers.IO) {
         val resp = weapiPost(
             "/api/v6/playlist/detail",
             JSONObject().put("id", playlistId).put("n", 1000).put("s", 8),
@@ -258,31 +285,370 @@ class NeteaseApiClient(
         parseSongArray(songs)
     }
 
-    suspend fun searchSongs(keywords: String, limit: Int = 35): List<MusicTrack> = withContext(Dispatchers.IO) {
-        val query = keywords.trim()
-        if (query.isEmpty()) return@withContext emptyList()
+    /**
+     * 单曲搜索（兼容旧接口，内部走 [search]）。
+     */
+    suspend fun searchSongs(keywords: String, limit: Int = 35): List<MusicTrack> =
+        search(keywords, SearchType.SONG, 1, limit).tracks
+
+    /**
+     * 多类型分页搜索：单曲(1) / 专辑(10) / 歌手(100) / 歌单(1000)。
+     * 依次尝试 cloudsearch/pc 与 search/get，失败时返回空结果而不抛异常。
+     */
+    override suspend fun search(
+        query: String,
+        type: SearchType,
+        page: Int,
+        pageSize: Int,
+    ): SearchResult = withContext(Dispatchers.IO) {
+        val q = query.trim()
+        if (q.isEmpty()) return@withContext SearchResult(type = type, page = page, pageSize = pageSize)
+        val offset = (page - 1).coerceAtLeast(0) * pageSize
+        val neteaseType = when (type) {
+            SearchType.SONG -> 1
+            SearchType.ALBUM -> 10
+            SearchType.ARTIST -> 100
+            SearchType.PLAYLIST -> 1000
+        }
         val payload = JSONObject()
-            .put("s", query)
-            .put("type", 1)
-            .put("limit", limit)
-            .put("offset", 0)
+            .put("s", q)
+            .put("type", neteaseType)
+            .put("limit", pageSize)
+            .put("offset", offset)
             .put("total", true)
 
-        val pcResp = runCatching { eapiPost("/api/cloudsearch/pc", payload) }.getOrNull()
-        val pcSongs = pcResp?.optJSONObject("result")?.optJSONArray("songs")
-        if (pcSongs != null && pcSongs.length() > 0) {
-            return@withContext parseSongArray(pcSongs)
+        val calls = listOf<(JSONObject) -> JSONObject>(
+            { body -> eapiPost("/api/cloudsearch/pc", body) },
+            { body -> weapiPost("/api/cloudsearch/pc", body) },
+            { body -> weapiPost("/api/search/get", body) },
+        )
+        val result = calls.firstNotNullOfOrNull { call ->
+            runCatching { call(payload) }.getOrNull()?.optJSONObject("result")
+        } ?: return@withContext SearchResult(type = type, page = page, pageSize = pageSize)
+
+        val tracks = result.optJSONArray("songs")?.let { parseSongArray(it) }.orEmpty()
+        val albums = result.optJSONArray("albums")?.let { parseAlbumArray(it) }.orEmpty()
+        val artists = result.optJSONArray("artists")?.let { parseArtistArray(it) }.orEmpty()
+        val playlists = result.optJSONArray("playlists")?.let { parsePlaylistArray(it) }.orEmpty()
+        val total = when (type) {
+            SearchType.SONG -> result.optInt("songCount", 0)
+            SearchType.ALBUM -> result.optInt("albumCount", 0)
+            SearchType.ARTIST -> result.optInt("artistCount", 0)
+            SearchType.PLAYLIST -> result.optInt("playlistCount", 0)
+        }
+        SearchResult(
+            type = type,
+            tracks = tracks,
+            albums = albums,
+            artists = artists,
+            playlists = playlists,
+            page = page,
+            pageSize = pageSize,
+            total = total,
+        )
+    }
+
+    /**
+     * 歌手的歌曲列表（分页）；/api/artist/songs 无数据时回退 /api/v1/artist/{id} 的 hotSongs。
+     */
+    override suspend fun fetchArtistSongs(
+        artistId: String,
+        page: Int,
+        pageSize: Int,
+    ): SearchResult = withContext(Dispatchers.IO) {
+        val id = artistId.trim()
+        if (id.isEmpty()) return@withContext SearchResult(type = SearchType.SONG, page = page, pageSize = pageSize)
+        val offset = (page - 1).coerceAtLeast(0) * pageSize
+        val payload = JSONObject()
+            .put("id", id)
+            .put("limit", pageSize)
+            .put("offset", offset)
+            .put("order", "hot")
+        val resp = runCatching { weapiPost("/api/artist/songs", payload) }.getOrNull()
+        val songs = resp?.optJSONArray("songs")?.let { parseSongArray(it) }.orEmpty()
+        if (songs.isNotEmpty()) {
+            return@withContext SearchResult(
+                type = SearchType.SONG,
+                tracks = songs,
+                page = page,
+                pageSize = pageSize,
+                total = resp?.optInt("total", 0) ?: 0,
+            )
+        }
+        val fallback = runCatching { weapiPost("/api/v1/artist/$id", JSONObject()) }.getOrNull()
+        val hot = fallback?.optJSONArray("hotSongs")?.let { parseSongArray(it) }.orEmpty()
+        val total = fallback?.optJSONObject("artist")?.optInt("musicSize", 0) ?: 0
+        SearchResult(
+            type = SearchType.SONG,
+            tracks = hot.take(pageSize),
+            page = page,
+            pageSize = pageSize,
+            total = total,
+        )
+    }
+
+    /**
+     * 歌手的专辑列表（分页）。
+     */
+    override suspend fun fetchArtistAlbums(
+        artistId: String,
+        page: Int,
+        pageSize: Int,
+    ): SearchResult = withContext(Dispatchers.IO) {
+        val id = artistId.trim()
+        if (id.isEmpty()) return@withContext SearchResult(type = SearchType.ALBUM, page = page, pageSize = pageSize)
+        val offset = (page - 1).coerceAtLeast(0) * pageSize
+        val payload = JSONObject()
+            .put("id", id)
+            .put("limit", pageSize)
+            .put("offset", offset)
+        val resp = runCatching { weapiPost("/api/artist/albums/$id", payload) }.getOrNull()
+        val albums = resp?.optJSONArray("hotAlbums")?.let { parseAlbumArray(it) }.orEmpty()
+        val total = resp?.optJSONObject("artist")?.optInt("albumSize", 0) ?: albums.size
+        SearchResult(
+            type = SearchType.ALBUM,
+            albums = albums,
+            page = page,
+            pageSize = pageSize,
+            total = total,
+        )
+    }
+
+    /**
+     * 专辑内的曲目列表。
+     */
+    override suspend fun fetchAlbumTracks(albumId: String): List<MusicTrack> = withContext(Dispatchers.IO) {
+        val id = albumId.trim()
+        if (id.isEmpty()) return@withContext emptyList()
+        val resp = runCatching { weapiPost("/api/v1/album/$id", JSONObject()) }.getOrNull()
+            ?: return@withContext emptyList()
+        resp.optJSONArray("songs")?.let { parseSongArray(it) }.orEmpty()
+    }
+
+    /**
+     * 最新专辑列表（/api/top/album 不可用时回退 /api/discovery/newAlbum）。
+     */
+    suspend fun fetchNewAlbums(page: Int = 1, pageSize: Int = 30): List<MusicAlbum> = withContext(Dispatchers.IO) {
+        val offset = (page - 1).coerceAtLeast(0) * pageSize
+        val payload = JSONObject().put("offset", offset).put("limit", pageSize)
+        val topResp = runCatching { weapiPost("/api/top/album", payload) }.getOrNull()
+        val topAlbums = topResp?.optJSONArray("albums")?.let { parseAlbumArray(it) }.orEmpty()
+        if (topAlbums.isNotEmpty()) return@withContext topAlbums
+        val fallback = runCatching { weapiPost("/api/discovery/newAlbum", JSONObject()) }.getOrNull()
+        fallback?.optJSONArray("albums")?.let { parseAlbumArray(it) }.orEmpty().drop(offset).take(pageSize)
+    }
+
+    /**
+     * 分类歌单列表（分类名缺省为「全部」）。
+     */
+    suspend fun fetchCategoryPlaylists(
+        category: String = "全部",
+        page: Int = 1,
+        pageSize: Int = 30,
+    ): List<MusicPlaylistSummary> = withContext(Dispatchers.IO) {
+        val offset = (page - 1).coerceAtLeast(0) * pageSize
+        val payload = JSONObject()
+            .put("cat", category.ifBlank { "全部" })
+            .put("order", "hot")
+            .put("limit", pageSize)
+            .put("offset", offset)
+        val resp = runCatching { weapiPost("/api/playlist/list", payload) }.getOrNull()
+            ?: return@withContext emptyList()
+        resp.optJSONArray("playlists")?.let { parsePlaylistArray(it) }.orEmpty()
+    }
+
+    /**
+     * 排行榜歌单列表。
+     */
+    suspend fun fetchToplists(): List<MusicPlaylistSummary> = withContext(Dispatchers.IO) {
+        val resp = runCatching { weapiPost("/api/toplist/detail", JSONObject()) }.getOrNull()
+            ?: return@withContext emptyList()
+        resp.optJSONArray("list")?.let { parsePlaylistArray(it) }.orEmpty()
+    }
+
+    /**
+     * 歌曲评论：优先 /api/comment/resource/comments/get，回退 /api/v1/resource/comments/R_SO_4_{id}。
+     */
+    override suspend fun fetchComments(
+        songId: String,
+        hot: Boolean,
+        page: Int,
+        pageSize: Int,
+    ): List<MusicComment> = withContext(Dispatchers.IO) {
+        val id = songId.trim()
+        if (id.isEmpty()) return@withContext emptyList()
+        val offset = (page - 1).coerceAtLeast(0) * pageSize
+        val payload = JSONObject()
+            .put("resourceId", id)
+            .put("resourceType", 0)
+            .put("limit", pageSize)
+            .put("offset", offset)
+            .put("sortType", if (hot) 2 else 3)
+        val direct = runCatching { weapiPost("/api/comment/resource/comments/get", payload) }.getOrNull()
+        val directComments = direct?.optJSONArray("comments")?.let { parseCommentArray(it, hot) }.orEmpty()
+        if (directComments.isNotEmpty()) return@withContext directComments
+
+        val fallbackPayload = JSONObject().put("limit", pageSize).put("offset", offset)
+        val fallback = runCatching {
+            weapiPost("/api/v1/resource/comments/R_SO_4_$id", fallbackPayload)
+        }.getOrNull() ?: return@withContext emptyList()
+        val primary = if (hot) fallback.optJSONArray("hotComments") else fallback.optJSONArray("comments")
+        val comments = primary?.let { parseCommentArray(it, hot) }.orEmpty()
+        if (comments.isNotEmpty()) comments
+        else fallback.optJSONArray("comments")?.let { parseCommentArray(it, hot) }.orEmpty()
+    }
+
+    // ---------------- 收藏 / 歌单写操作 ----------------
+
+    /**
+     * 红心收藏 / 取消收藏歌曲。
+     *
+     * 2026-12-06 匿名 weapi 探测：`/api/like` 已下线，返回
+     * `{"code":404,"message":"接口未找到！"}`；现行接口为 `/api/song/like`，
+     * 且参数名必须是 `trackId`（传 `id` 会返回 `code=400 请求参数错误`）。
+     */
+    override suspend fun setSongLiked(track: MusicTrack, liked: Boolean): Result<Unit> =
+        setSongLiked(track.id, liked)
+
+    suspend fun setSongLiked(songId: String, liked: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
+        val id = songId.trim()
+        if (id.isEmpty()) return@withContext Result.failure(IllegalArgumentException("缺少歌曲 ID"))
+        runMutation(
+            { weapiPost(LIKE_ENDPOINT, likeRequestPayload(id, liked)) },
+        ) { }
+    }
+
+    /** 收藏 / 取消收藏歌单。 */
+    suspend fun setPlaylistSubscribed(playlistId: String, subscribed: Boolean): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runMutation(
+                {
+                    weapiPost(
+                        "/api/playlist/subscribe",
+                        JSONObject().put("id", playlistId).put("t", if (subscribed) 1 else 2),
+                    )
+                },
+            ) { }
         }
 
-        val searchResp = runCatching { eapiPost("/api/search/get", payload) }.getOrNull()
-        val searchSongsArr = searchResp?.optJSONObject("result")?.optJSONArray("songs")
-        if (searchSongsArr != null && searchSongsArr.length() > 0) {
-            val basic = parseSongArray(searchSongsArr)
-            val ids = basic.map { it.id }.take(25)
-            val detailed = runCatching { fetchSongDetails(ids) }.getOrDefault(emptyList())
-            return@withContext if (detailed.isNotEmpty()) detailed else basic
+    /** 收藏 / 取消收藏专辑。 */
+    suspend fun setAlbumSubscribed(albumId: String, subscribed: Boolean): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runMutation(
+                {
+                    weapiPost(
+                        "/api/album/sub",
+                        JSONObject().put("id", albumId).put("t", if (subscribed) 1 else 2),
+                    )
+                },
+            ) { }
         }
-        emptyList()
+
+    /** 关注 / 取关歌手。 */
+    suspend fun setArtistSubscribed(artistId: String, subscribed: Boolean): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runMutation(
+                {
+                    weapiPost(
+                        "/api/artist/sub",
+                        JSONObject().put("id", artistId).put("t", if (subscribed) 1 else 2),
+                    )
+                },
+            ) { }
+        }
+
+    /** 新建歌单（isPrivate=true 时 privacy=10）。 */
+    suspend fun createPlaylist(name: String, isPrivate: Boolean = false): Result<MusicPlaylistSummary> =
+        withContext(Dispatchers.IO) {
+            runMutation(
+                {
+                    weapiPost(
+                        "/api/playlist/create",
+                        JSONObject().put("name", name).put("privacy", if (isPrivate) 10 else 0),
+                    )
+                },
+            ) { resp ->
+                val playlist = resp.optJSONObject("playlist") ?: resp
+                MusicPlaylistSummary(
+                    id = playlist.optLong("id", 0L).toString(),
+                    title = playlist.optString("name", name),
+                    creator = playlist.optJSONObject("creator")?.optString("nickname").orEmpty().ifBlank { "我" },
+                    coverUrl = normalizeCoverUrl(playlist.optString("coverImgUrl")),
+                    trackCount = playlist.optInt("trackCount", 0),
+                    platform = MusicPlatform.NETEASE,
+                )
+            }
+        }
+
+    /** 重命名歌单。 */
+    suspend fun renamePlaylist(playlistId: String, name: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runMutation(
+            {
+                weapiPost(
+                    "/api/playlist/name/update",
+                    JSONObject().put("id", playlistId).put("name", name),
+                )
+            },
+        ) { }
+    }
+
+    /** 删除歌单。 */
+    suspend fun deletePlaylist(playlistId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runMutation(
+            { weapiPost("/api/playlist/delete", JSONObject().put("id", playlistId)) },
+        ) { }
+    }
+
+    /** 向歌单添加歌曲。 */
+    suspend fun addTracksToPlaylist(playlistId: String, songIds: List<String>): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runMutation(
+                { playlistTracksMutation(playlistId, songIds, "add") },
+            ) { }
+        }
+
+    /** 从歌单移除歌曲。 */
+    suspend fun removeTracksFromPlaylist(playlistId: String, songIds: List<String>): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runMutation(
+                { playlistTracksMutation(playlistId, songIds, "del") },
+            ) { }
+        }
+
+    private fun playlistTracksMutation(playlistId: String, songIds: List<String>, op: String): JSONObject {
+        return weapiPost(
+            "/api/playlist/tracks",
+            JSONObject()
+                .put("op", op)
+                .put("pid", playlistId)
+                .put("tracks", songIds.joinToString(prefix = "[", postfix = "]") { "\"$it\"" }),
+        )
+    }
+
+    /**
+     * 统一的写操作封装：未登录直接失败；网络异常或服务端 code != 200 时返回带服务端消息的失败结果。
+     */
+    private fun <T> runMutation(call: () -> JSONObject, transform: (JSONObject) -> T): Result<T> {
+        if (!hasLoginCookie()) return Result.failure(IllegalStateException("未登录"))
+        return try {
+            val resp = call()
+            val code = resp.optInt("code", -1)
+            if (code != 200) {
+                val serverMessage = resp.optString("message")
+                    .ifBlank { resp.optString("msg") }
+                val message = when {
+                    code == 301 || code == 302 -> "登录状态已失效，请重新登录"
+                    serverMessage.isBlank() -> "操作失败($code)"
+                    else -> serverMessage
+                }
+                throw IllegalStateException(message)
+            }
+            Result.success(transform(resp))
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 
     suspend fun resolvePlayback(track: MusicTrack, quality: SoundQuality): ResolvedPlaybackSource =
@@ -321,27 +687,40 @@ class NeteaseApiClient(
                 tag = "OUTER MP3"
             }
 
-            val lrc = runCatching { fetchLyrics(track.id) }.getOrDefault("")
+            val document = runCatching { fetchLyrics(track.id) }.getOrDefault(LyricDocument.EMPTY)
             ResolvedPlaybackSource(
                 streamUrl = streamUrl,
                 coverUrl = track.coverUrl,
                 albumName = track.album,
-                lrcText = lrc,
+                lrcText = document.raw,
                 qualityTag = tag,
+                lyrics = document,
             )
         }
 
-    suspend fun fetchLyrics(songId: String): String = withContext(Dispatchers.IO) {
-        val resp = weapiPost(
-            "/api/song/lyric",
-            JSONObject()
-                .put("id", songId)
-                .put("tv", -1)
-                .put("lv", -1)
-                .put("rv", -1)
-                .put("kv", -1),
-        )
-        resp.optJSONObject("lrc")?.optString("lyric").orEmpty()
+    /**
+     * 拉取歌曲歌词：主 LRC（lrc.lyric）+ 翻译（tlyric.lyric）+ 逐字（yrc.lyric，其次 klyric.lyric）。
+     */
+    suspend fun fetchLyrics(songId: String): LyricDocument = withContext(Dispatchers.IO) {
+        val resp = runCatching {
+            weapiPost(
+                "/api/song/lyric",
+                JSONObject()
+                    .put("id", songId)
+                    .put("tv", -1)
+                    .put("lv", -1)
+                    .put("rv", -1)
+                    .put("kv", -1)
+                    .put("yv", -1)
+                    .put("ytv", -1)
+                    .put("yrv", -1),
+            )
+        }.getOrNull() ?: return@withContext LyricDocument.EMPTY
+        val lrc = resp.optJSONObject("lrc")?.optString("lyric").orEmpty()
+        val translation = resp.optJSONObject("tlyric")?.optString("lyric").orEmpty()
+        val karaoke = resp.optJSONObject("yrc")?.optString("lyric").orEmpty()
+            .ifBlank { resp.optJSONObject("klyric")?.optString("lyric").orEmpty() }
+        LyricsParser.parse(raw = lrc, translationRaw = translation, karaokeRaw = karaoke)
     }
 
     private fun weapiPost(uri: String, data: JSONObject): JSONObject = weapiPostWithCookies(uri, data).first
@@ -428,6 +807,16 @@ class NeteaseApiClient(
     companion object {
         private val IGNORE_COOKIE_ATTRS = setOf("PATH", "EXPIRES", "MAX-AGE", "DOMAIN", "SECURE", "HTTPONLY", "SAMESITE")
 
+        /** 现行红心接口路径（`/api/like` 自 2026-12-06 起返回 404 接口未找到）。 */
+        const val LIKE_ENDPOINT = "/api/song/like"
+
+        /** 红心请求体：参数名必须是 `trackId`，传 `id` 会返回 400 请求参数错误。 */
+        fun likeRequestPayload(songId: String, liked: Boolean): JSONObject = JSONObject()
+            .put("trackId", songId.trim())
+            .put("like", liked)
+            .put("alg", "itembased")
+            .put("time", 3)
+
         fun parseSongArray(arr: JSONArray): List<MusicTrack> {
             val out = ArrayList<MusicTrack>(arr.length())
             for (i in 0 until arr.length()) {
@@ -442,6 +831,7 @@ class NeteaseApiClient(
                 } else {
                     "未知艺术家"
                 }
+                val artistId = artistsArr?.optJSONObject(0)?.optLong("id", 0L)?.takeIf { it > 0L }?.toString().orEmpty()
                 val alObj = obj.optJSONObject("al") ?: obj.optJSONObject("album")
                 val albumName = alObj?.optString("name").orEmpty()
                 val albumId = alObj?.optLong("id", 0L)?.toString().orEmpty()
@@ -456,6 +846,102 @@ class NeteaseApiClient(
                     coverUrl = coverUrl,
                     durationMs = durationMs,
                     platform = MusicPlatform.NETEASE,
+                    artistId = artistId,
+                )
+            }
+            return out
+        }
+
+        /**
+         * 解析专辑数组（搜索结果 / 歌手专辑列表 / 最新专辑）。
+         */
+        fun parseAlbumArray(arr: JSONArray): List<MusicAlbum> {
+            val out = ArrayList<MusicAlbum>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optLong("id", 0L)
+                if (id <= 0L) continue
+                val artist = obj.optJSONObject("artist")?.optString("name").orEmpty().ifBlank {
+                    obj.optJSONArray("artists")?.optJSONObject(0)?.optString("name").orEmpty()
+                }
+                out += MusicAlbum(
+                    id = id.toString(),
+                    title = obj.optString("name", "未命名专辑"),
+                    artist = artist.ifBlank { "未知艺术家" },
+                    coverUrl = normalizeCoverUrl(obj.optString("picUrl")),
+                    platform = MusicPlatform.NETEASE,
+                    trackCount = obj.optInt("size", 0),
+                    publishTimeMs = obj.optLong("publishTime", 0L),
+                )
+            }
+            return out
+        }
+
+        /**
+         * 解析歌手数组（搜索结果）。
+         */
+        fun parseArtistArray(arr: JSONArray): List<MusicArtist> {
+            val out = ArrayList<MusicArtist>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optLong("id", 0L)
+                if (id <= 0L) continue
+                val cover = obj.optString("picUrl")
+                    .ifBlank { obj.optString("img1v1Url") }
+                out += MusicArtist(
+                    id = id.toString(),
+                    name = obj.optString("name", "未知歌手"),
+                    coverUrl = normalizeCoverUrl(cover),
+                    platform = MusicPlatform.NETEASE,
+                    songCount = obj.optInt("musicSize", 0),
+                    albumCount = obj.optInt("albumSize", 0),
+                )
+            }
+            return out
+        }
+
+        /**
+         * 解析歌单数组（搜索结果 / 分类歌单 / 排行榜）。
+         */
+        fun parsePlaylistArray(arr: JSONArray): List<MusicPlaylistSummary> {
+            val out = ArrayList<MusicPlaylistSummary>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optLong("id", 0L)
+                if (id <= 0L) continue
+                val creator = obj.optJSONObject("creator")?.optString("nickname").orEmpty()
+                    .ifBlank { "网易云音乐" }
+                out += MusicPlaylistSummary(
+                    id = id.toString(),
+                    title = obj.optString("name", "未命名歌单"),
+                    creator = creator,
+                    coverUrl = normalizeCoverUrl(obj.optString("coverImgUrl")),
+                    trackCount = obj.optInt("trackCount", 0),
+                    platform = MusicPlatform.NETEASE,
+                )
+            }
+            return out
+        }
+
+        /**
+         * 解析评论数组（hot 标记用于区分热门评论）。
+         */
+        fun parseCommentArray(arr: JSONArray, hot: Boolean = false): List<MusicComment> {
+            val out = ArrayList<MusicComment>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val content = obj.optString("content")
+                if (content.isBlank()) continue
+                val user = obj.optJSONObject("user")
+                out += MusicComment(
+                    id = obj.optLong("commentId", 0L).toString(),
+                    userName = user?.optString("nickname").orEmpty().ifBlank { "网易云用户" },
+                    avatarUrl = user?.optString("avatarUrl").orEmpty().replace("http://", "https://"),
+                    content = content,
+                    likeCount = obj.optInt("likedCount", 0),
+                    timeMs = obj.optLong("time", 0L),
+                    hot = hot,
+                    replyCount = obj.optInt("replyCount", 0),
                 )
             }
             return out
@@ -476,6 +962,7 @@ class NeteaseApiClient(
                 } else {
                     "网易云音乐"
                 }
+                val artistId = artistsArr?.optJSONObject(0)?.optLong("id", 0L)?.takeIf { it > 0L }?.toString().orEmpty()
                 val al = song.optJSONObject("album") ?: song.optJSONObject("al")
                 val picUrl = normalizeCoverUrl(
                     wrapper.optString("picUrl").ifBlank { al?.optString("picUrl").orEmpty() },
@@ -489,6 +976,7 @@ class NeteaseApiClient(
                     coverUrl = picUrl,
                     durationMs = song.optLong("duration", 0L),
                     platform = MusicPlatform.NETEASE,
+                    artistId = artistId,
                 )
             }
             return out

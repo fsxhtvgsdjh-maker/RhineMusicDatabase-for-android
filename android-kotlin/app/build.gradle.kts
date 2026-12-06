@@ -69,26 +69,26 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "rhine.music.database"
+        applicationId = "com.rmdkotlin.app"
         minSdk = 28
         targetSdk = 36
-        versionCode = 10331
-        versionName = "1.3.31-kt"
+        versionCode = 116
+        versionName = "V1.1.6"
         ndk {
             abiFilters += "arm64-v8a"
         }
     }
 
-    val ksFile = File(repoRoot, "Rhine-Music-Database.key")
-    val ksPassFile = File(repoRoot, "Rhine-Music-Database.key.password.key")
+    val ksFile = File(repoRoot, "RMDKOTLIN-release.key")
+    val ksPassFile = File(repoRoot, "RMDKOTLIN-release.key.password.key")
     signingConfigs {
         if (ksFile.exists() && ksPassFile.exists()) {
-            create("rhineRelease") {
+            create("rmdKotlinRelease") {
                 val pass = ksPassFile.readText(Charsets.UTF_8).trim()
                 storeFile = ksFile
                 storeType = "PKCS12"
                 storePassword = pass
-                keyAlias = "rhine-release"
+                keyAlias = "rmdkotlin-release"
                 keyPassword = pass
             }
         }
@@ -102,12 +102,12 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            signingConfigs.findByName("rhineRelease")?.let {
+            signingConfigs.findByName("rmdKotlinRelease")?.let {
                 signingConfig = it
             }
         }
         debug {
-            signingConfigs.findByName("rhineRelease")?.let {
+            signingConfigs.findByName("rmdKotlinRelease")?.let {
                 signingConfig = it
             }
         }
@@ -124,7 +124,7 @@ android {
     }
 
     androidResources {
-        noCompress += listOf("bin", "otf")
+        noCompress += listOf("bin", "otf", "wav")
     }
 }
 
