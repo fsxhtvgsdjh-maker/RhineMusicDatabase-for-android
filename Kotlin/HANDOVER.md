@@ -1,19 +1,30 @@
 # 交接文档 · RMDKOTLIN（android-kotlin）
 
-> 更新时间：2026-12-06 11:38
+> 更新时间：2026-12-06 11:56
 > 工作区：`E:/antigravity/upstream-v1.3.25/android-kotlin`（仓库根 `E:/antigravity/upstream-v1.3.25`）
 
 ---
 
 ## 1. 当前状态一句话
 
-RMDKOTLIN V1.1.3 正式版已签名出包（V1.0.0 曾在真机验证通过；V1.1.1 ~ V1.1.3 已在 MuMu 模拟器验证、尚未上真机）；
+RMDKOTLIN V1.1.4 正式版已签名出包（V1.0.0 曾在真机验证通过；V1.1.1 ~ V1.1.4 已在 MuMu 模拟器验证、尚未上真机）；
 **下一步是 Vulkan 后端（尚未开始，有架构前提待决策）与背景架降级着色（见 4.3）**。
 
 ---
 
 ## 2. 本轮已完成
 
+### 2.0 V1.1.4（2026-12-06）
+
+- **快速拖动 3D 场景切换歌单卡顿（已修复）**：拖动时每跨一格都会触发一次 `loadAndPlayTrack`（网络解析播放地址 + 两张标签位图），
+  并让封面预取 effect 重启（一轮约 43 次）；渲染器又在一帧内把封面 / 标签队列全部上传完（`texImage2D` + `glGenerateMipmap`），
+  同一张封面位图还会被反复重传。
+- **修法**：渲染器按封面键记录已上传位图的弱引用，重复投递不再重传；每帧最多上传 2 张封面、生成 2 张标签，
+  队列没清空就主动要下一帧。宿主侧 `onCellChanged` 不再逐格解析曲目，改为停手 160 ms 后按当前栏与选中项解析一次
+  （点击卡片时取消待定加载）；选中音效节流 70 ms；封面预取在同步栏位后延迟 120 ms 形成防抖。
+- **实测**（MuMu，同一组 8 次横滑）：拖动中 HUD 帧率由 59 / 23 / 41 / 57 FPS 变为 59 / 60 / 61 / 60 FPS；
+  停手后回到 0 FPS；点击卡片仍立即播放；封面与标签正常。
+- 全量单测 95 项 0 失败；改动文件见 7.2。
 ### 2.0 V1.1.3（2026-12-06）
 
 - **资料库一选项一列 CD**：`ui/RhineTheme.kt` 的 `ArchiveSlotKey` 带 `archiveLane`（搜索 0 / 喜欢 1 / 每日 2 / 雷达 3 / 专辑 4），
@@ -71,7 +82,7 @@ RMDKOTLIN V1.1.3 正式版已签名出包（V1.0.0 曾在真机验证通过；V1
 |---|---|---|
 | applicationId | `rhine.music.database` | `com.rmdkotlin.app` |
 | 应用名（label） | Rhine Music | **RMDKOTLIN** |
-| versionCode / versionName | 10331 / `1.3.31-kt` | 113 / **`V1.1.3`** |
+| versionCode / versionName | 10331 / `1.3.31-kt` | 114 / **`V1.1.4`** |
 | 签名 | `Rhine-Music-Database.key` | **`RMDKOTLIN-release.key`**（新建） |
 
 - 新密钥在仓库根：`RMDKOTLIN-release.key` + `RMDKOTLIN-release.key.password.key`
@@ -194,8 +205,8 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 
 ### 4.4 正式包状态
 
-`output/RMDKOTLIN.V1.1.3-android-arm64-v8a-signed.apk` 在 V1.1.2 基础上加入资料库分栏、闲置 / 后台按需渲染、
-启动不续播与上下文重建修复（签名校验通过：`CN=RMDKOTLIN`，SHA-256 `2936b1d9…e3d70a`）。
+`output/RMDKOTLIN.V1.1.4-android-arm64-v8a-signed.apk` 在 V1.1.3 基础上加入快速拖动切换歌单的卡顿修复
+（签名校验通过：`CN=RMDKOTLIN`，SHA-256 `2936b1d9…e3d70a`）。
 
 ---
 
@@ -236,10 +247,10 @@ export MSYS_NO_PATHCONV=1
 cd E:/antigravity/upstream-v1.3.25/android-kotlin
 ./gradlew :app:assembleRelease
 cp app/build/outputs/apk/release/app-release.apk \
-   "E:/antigravity/upstream-v1.3.25/output/RMDKOTLIN.V1.1.3-android-arm64-v8a-signed.apk"
+   "E:/antigravity/upstream-v1.3.25/output/RMDKOTLIN.V1.1.4-android-arm64-v8a-signed.apk"
 
 # 安装 / 启动
-"$ADB" install -r "E:/antigravity/upstream-v1.3.25/output/RMDKOTLIN.V1.1.3-android-arm64-v8a-signed.apk"
+"$ADB" install -r "E:/antigravity/upstream-v1.3.25/output/RMDKOTLIN.V1.1.4-android-arm64-v8a-signed.apk"
 "$ADB" shell am start -W -n com.rmdkotlin.app/rhine.music.database.kotlin.MainActivity
 
 # 截图
@@ -270,7 +281,7 @@ cp app/build/outputs/apk/release/app-release.apk \
 | `.../scene3d/OpticalShaders.kt` | `FINAL_FRAG` 三 uniform；新增 `TAA_FRAG` / `EASU_FRAG` / `RCAS_FRAG` |
 | `.../scene3d/OpticalArchiveRenderer.kt` | 深度拷贝、抖动、LDR / TAA 历史 / FSR 目标与各 pass、按需创建着色器；**渲染剖析埋点**；**背景实例前向排序** |
 | `.../ui/TabScreens.kt` | 抗锯齿说明文案、FSR 锐化步进器、`onStepFsrSharpness`；新增「渲染剖析」行与 `onSelectRenderProfiling` |
-### 7.1 本轮（V1.1.3）改动文件清单
+### 7.1 V1.1.3 改动文件清单
 
 | 文件 | 改动 |
 |---|---|
@@ -282,10 +293,18 @@ cp app/build/outputs/apk/release/app-release.apk \
 | `.../audio/RhineMediaService.kt` | `lastPlayReadyAtMs` + `pauseLegacyPlayback(uiDestroyedAtMs)` |
 | `.../ui/RhineTheme.kt` | `ArchiveSlotKey.archiveLane` |
 | `app/src/test/.../OpticalSceneControllerTest.kt` | 按需渲染 / 开屏时钟相关用例 |
+### 7.2 本轮（V1.1.4）改动文件清单
+
+| 文件 | 改动 |
+|---|---|
+| `app/build.gradle.kts` | versionCode 114 / versionName `V1.1.4` |
+| `.../MainActivity.kt` | 拖动停手后加载（`scheduleScrollSettleLoad`）、选中音效节流、封面预取防抖、版本兜底 `V1.1.4` |
+| `.../scene3d/OpticalArchiveRenderer.kt` | 封面位图弱引用去重、每帧上传限额（封面 / 标签各 2）、队列未清空要下一帧 |
+
 
 
 **产物与临时文件**
-- `output/RMDKOTLIN.V1.1.3-android-arm64-v8a-signed.apk` — 正式版交付物
+- `output/RMDKOTLIN.V1.1.4-android-arm64-v8a-signed.apk` — 正式版交付物
 - `output/boot-test/` — 开屏验证截图
 - `output/aa-test/` — TAA / FSR / 帧率对比截图
 - `output/shader-check/` — 离线校验用的 GLSL 导出件（**可删**）

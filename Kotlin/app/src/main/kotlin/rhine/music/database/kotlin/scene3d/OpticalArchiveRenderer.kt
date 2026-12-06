@@ -37,6 +37,10 @@ class OpticalArchiveRenderer(
 ) : GLSurfaceView.Renderer {
     companion object {
         private const val TAG = "RhineOpticalGLES3"
+
+        /** 每帧最多上传的封面 / 标签纹理数：把切换栏位时的纹理洪峰摊到后面几帧。 */
+        private const val MAX_COVER_UPLOADS_PER_FRAME = 2
+        private const val MAX_LABEL_UPLOADS_PER_FRAME = 2
         private const val FLOATS_PER_VERTEX = 8
         private const val VERTEX_STRIDE_BYTES = FLOATS_PER_VERTEX * 4
         private const val FLOATS_PER_INSTANCE = 20
@@ -223,6 +227,7 @@ class OpticalArchiveRenderer(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, Int>): Boolean {
             if (size > 64) {
                 GLES30.glDeleteTextures(1, intArrayOf(eldest.value), 0)
+                uploadedCoverRefs.remove(eldest.key)
                 return true
             }
             return false
@@ -232,6 +237,10 @@ class OpticalArchiveRenderer(
     @Volatile
     private var pendingCoverBitmap: Bitmap? = null
     private val pendingSongCovers = ConcurrentLinkedQueue<Pair<Int, Bitmap>>()
+
+    /** 封面键 → 已上传位图的弱引用：同一张位图重复投递时不再重传（切换栏位时会重复投递几十张）。 */
+    private val uploadedCoverRefs = HashMap<Int, java.lang.ref.WeakReference<Bitmap>>()
+    private var activeCoverRef: java.lang.ref.WeakReference<Bitmap>? = null
 
     // ---- 曲目标签（CD 盒正面的贴纸）----
 
@@ -429,6 +438,8 @@ class OpticalArchiveRenderer(
     private fun resetCoverTexturesForNewContext() {
         activeCoverTex = 0
         coverTexBySong.clear()
+        uploadedCoverRefs.clear()
+        activeCoverRef = null
         clearCoversRequested = false
         coverTexturesLost = true
     }
@@ -773,21 +784,30 @@ class OpticalArchiveRenderer(
                 GLES30.glDeleteTextures(ids.size, ids, 0)
                 coverTexBySong.clear()
             }
+            uploadedCoverRefs.clear()
+            activeCoverRef = null
         }
         pendingCoverBitmap?.let { bmp ->
             pendingCoverBitmap = null
-            if (!bmp.isRecycled) {
+            // 同一张位图（宿主封面缓存命中）重复投递时不重传。
+            if (!bmp.isRecycled && !(activeCoverTex != 0 && activeCoverRef?.get() === bmp)) {
                 activeCoverTex = uploadBitmapToGlTexture(activeCoverTex, bmp)
+                activeCoverRef = java.lang.ref.WeakReference(bmp)
             }
         }
-        while (true) {
+        // 每帧只上传有限张：切换栏位时的封面洪峰摊到后面几帧，不让单帧卡住。
+        var uploads = 0
+        while (uploads < MAX_COVER_UPLOADS_PER_FRAME) {
             val pair = pendingSongCovers.poll() ?: break
             val (coverId, bmp) = pair
-            if (!bmp.isRecycled) {
-                val existing = coverTexBySong[coverId] ?: 0
-                coverTexBySong[coverId] = uploadBitmapToGlTexture(existing, bmp)
-            }
+            if (bmp.isRecycled) continue
+            if (coverTexBySong.containsKey(coverId) && uploadedCoverRefs[coverId]?.get() === bmp) continue
+            val existing = coverTexBySong[coverId] ?: 0
+            coverTexBySong[coverId] = uploadBitmapToGlTexture(existing, bmp)
+            uploadedCoverRefs[coverId] = java.lang.ref.WeakReference(bmp)
+            uploads++
         }
+        if (pendingSongCovers.isNotEmpty()) requestRedraw()
     }
 
     /**
@@ -810,7 +830,9 @@ class OpticalArchiveRenderer(
             activeLabelContent = null
             labelContentBySong.clear()
         }
-        while (true) {
+        // 每帧只生成有限张标签：位图渲染 + 上传 + mip 链都不便宜，切换栏位时不能一帧全做完。
+        var renders = 0
+        while (renders < MAX_LABEL_UPLOADS_PER_FRAME) {
             val request = pendingLabels.poll() ?: break
             val content = LabelContent(request.coverId, request.title, request.artist, request.kind, request.id)
             if (request.coverId == ACTIVE_LABEL_ID) {
@@ -827,7 +849,9 @@ class OpticalArchiveRenderer(
                 val existing = labelTexBySong[request.coverId] ?: 0
                 labelTexBySong[request.coverId] = renderLabelTexture(existing, content)
             }
+            renders++
         }
+        if (pendingLabels.isNotEmpty()) requestRedraw()
     }
 
     /**

@@ -1426,6 +1426,33 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
     val liveArchiveTracks by rememberUpdatedState(archiveTracks)
     val liveSceneColumns by rememberUpdatedState(sceneColumns)
 
+    // 拖动 3D 场景时每跨一格都会回调一次：曲目解析（网络）与封面预取都推迟到停手后，
+    // 否则快速划过几栏会连续发起几十次解析与几十轮纹理上传，主线程与 GL 线程都会被拖住。
+    val scrollSettleJob = remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var lastSelectionSoundAt by remember { mutableLongStateOf(0L) }
+
+    fun playSelectionThrottled() {
+        val now = System.currentTimeMillis()
+        if (now - lastSelectionSoundAt < 70L) return
+        lastSelectionSoundAt = now
+        uiSounds.playSelection()
+    }
+
+    fun scheduleScrollSettleLoad() {
+        scrollSettleJob.value?.cancel()
+        scrollSettleJob.value = scope.launch {
+            delay(160L)
+            if (controller.isUserScrolling) delay(200L)
+            if (controller.isUserScrolling) return@launch
+            val column = liveSceneColumns.firstOrNull { it.key == activeColumnKey }
+            if (column != null) {
+                loadAndPlayTrack(selectedIdx, autoPlay = false, overrideList = column.tracks)
+            } else {
+                loadAndPlayTrack(selectedIdx, autoPlay = false)
+            }
+        }
+    }
+
     DisposableEffect(Unit) {
         uiSounds.preload()
         audioPlayer.onStateChanged = { playing ->
@@ -1462,18 +1489,16 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
             val column = liveSceneColumns.firstOrNull { it.key == key }
             if (key != activeColumnKey && column != null) {
                 switchToColumn(column)
-                selectedIdx = idx
-                uiSounds.playSelection()
-                loadAndPlayTrack(idx, autoPlay = false, overrideList = column.tracks)
-            } else {
-                selectedIdx = idx
-                uiSounds.playSelection()
-                loadAndPlayTrack(idx, autoPlay = false)
             }
+            selectedIdx = idx
+            playSelectionThrottled()
+            // 曲目解析推迟到停手后：拖动时每跨一格都解析一次会把网络与主线程都拖住。
+            scheduleScrollSettleLoad()
         }
         controller.onCellTapped = { key, idx ->
             val column = liveSceneColumns.firstOrNull { it.key == key }
             if (column != null) {
+                scrollSettleJob.value?.cancel()
                 if (key != activeColumnKey) switchToColumn(column)
                 selectedIdx = idx
                 uiSounds.playSelection()
@@ -1580,6 +1605,9 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
         if (!controller.isUserScrolling) {
             controller.selectTrack(selectedIdx)
         }
+        // 预取推迟到选区稳定后：拖动时每跨一格都会重启本 effect，不推迟的话
+        // 一次快速划过会连续预取几十轮封面与标签。
+        delay(120L)
         // 当前栏：左 4 右 10 邻卡封面
         val active = sceneColumns.firstOrNull { it.key == currentColumnKey }
         if (active != null && active.tracks.isNotEmpty()) {
@@ -2299,8 +2327,8 @@ private fun SettingsTabHost(
     val renderScaleSteps = listOf(50, 60, 75, 85, 90, 100)
     val versionName = runCatching {
         @Suppress("DEPRECATION")
-        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "V1.1.3"
-    }.getOrDefault("V1.1.3")
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "V1.1.4"
+    }.getOrDefault("V1.1.4")
     SettingsScreen(
         colors = colors,
         fonts = fonts,
