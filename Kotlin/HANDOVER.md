@@ -1,19 +1,33 @@
 # 交接文档 · RMDKOTLIN（android-kotlin）
 
-> 更新时间：2026-12-06 13:10
+> 更新时间：2026-12-06 16:45
 > 工作区：`E:/antigravity/upstream-v1.3.25/android-kotlin`（仓库根 `E:/antigravity/upstream-v1.3.25`）
 
 ---
 
 ## 1. 当前状态一句话
 
-RMDKOTLIN V1.1.5 正式版已签名出包（V1.0.0 曾在真机验证通过；V1.1.1 ~ V1.1.5 已在 MuMu 模拟器验证、尚未上真机）；
-**下一步是 Vulkan 后端（尚未开始，有架构前提待决策）与背景架降级着色（见 4.3）**。
+RMDKOTLIN V1.1.6 正式版已签名出包（V1.0.0 曾在真机验证通过；V1.1.1 ~ V1.1.5 在 MuMu 模拟器验证；
+V1.1.6 的 QQ / 波点扫码登录修复已在真机验证）；**下一步是 Vulkan 后端（尚未开始，有架构前提待决策）与背景架降级着色（见 4.3）**。
 
 ---
 
 ## 2. 本轮已完成
 
+### 2.0 V1.1.6（2026-12-06）
+
+- **QQ 音乐扫码二维码加载不出来（已修复）**：`QqMusicApiClient` 把 ptlogin 路径写成 `/ssl/ptqrshow`、`/ssl/ptqrlogin`，
+  这两个路径现在一律 302 到 https://www.qq.com（空 body、无 `qrsig`），于是图片解不出来、轮询 key 为空，
+  界面只剩一个空框加一句误导性的「请使用手机 QQ 扫码确认」。改为 `/ptqrshow`、`/ptqrlogin` 后分别返回
+  200 image/png + `qrsig` 与 `ptuiCB('66',…)`；另外没取到二维码时直接报错，不再显示空框。
+- **波点音乐扫码后打不开（已修复）**：二维码本身能显示，但编码的 `h5app.kuwo.cn/m/bodian-qr/index.html`
+  已 404（COS NoSuchKey）。改用波点 App 现在识别的载荷
+  `https://bodian-oia.kuwo.cn/bodian/download.html?pageName=login_pc&pt=3&id=<qrCode>`；
+  「已扫码但手机端未确认」（业务码 11027）不再作废二维码，改为继续轮询并提示确认。
+- **真机实测**（覆盖安装）：QQ 与波点二维码均正常显示，截图解码核对载荷无误
+  （QQ 为 `http://txz.qq.com/p?k=…&f=716027609`，波点为上面的 bodian-oia 链接）；
+  未用账号实际扫码完成登录，「扫码 → 确认 → 换取凭据」后半段未验证。
+- 全量单测 110 项 0 失败；改动文件见 7.4。
 ### 2.0 V1.1.5（2026-12-06）
 
 - **红心「未找到接口」（已修复）**：`NeteaseApiClient.setSongLiked` 原走 weapi `/api/like`，该路径已下线，
@@ -100,7 +114,7 @@ RMDKOTLIN V1.1.5 正式版已签名出包（V1.0.0 曾在真机验证通过；V1
 |---|---|---|
 | applicationId | `rhine.music.database` | `com.rmdkotlin.app` |
 | 应用名（label） | Rhine Music | **RMDKOTLIN** |
-| versionCode / versionName | 10331 / `1.3.31-kt` | 115 / **`V1.1.5`** |
+| versionCode / versionName | 10331 / `1.3.31-kt` | 116 / **`V1.1.6`** |
 | 签名 | `Rhine-Music-Database.key` | **`RMDKOTLIN-release.key`**（新建） |
 
 - 新密钥在仓库根：`RMDKOTLIN-release.key` + `RMDKOTLIN-release.key.password.key`
@@ -223,7 +237,7 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 
 ### 4.4 正式包状态
 
-`output/RMDKOTLIN.V1.1.5-android-arm64-v8a-signed.apk` 在 V1.1.4 基础上加入红心接口修复与歌曲手动缓存
+`output/RMDKOTLIN.V1.1.6-android-arm64-v8a-signed.apk` 在 V1.1.5 基础上加入 QQ / 波点扫码登录修复
 （签名校验通过：`CN=RMDKOTLIN`，SHA-256 `2936b1d9…e3d70a`）。
 
 ---
@@ -265,10 +279,10 @@ export MSYS_NO_PATHCONV=1
 cd E:/antigravity/upstream-v1.3.25/android-kotlin
 ./gradlew :app:assembleRelease
 cp app/build/outputs/apk/release/app-release.apk \
-   "E:/antigravity/upstream-v1.3.25/output/RMDKOTLIN.V1.1.5-android-arm64-v8a-signed.apk"
+   "E:/antigravity/upstream-v1.3.25/output/RMDKOTLIN.V1.1.6-android-arm64-v8a-signed.apk"
 
 # 安装 / 启动
-"$ADB" install -r "E:/antigravity/upstream-v1.3.25/output/RMDKOTLIN.V1.1.5-android-arm64-v8a-signed.apk"
+"$ADB" install -r "E:/antigravity/upstream-v1.3.25/output/RMDKOTLIN.V1.1.6-android-arm64-v8a-signed.apk"
 "$ADB" shell am start -W -n com.rmdkotlin.app/rhine.music.database.kotlin.MainActivity
 
 # 截图
@@ -339,11 +353,21 @@ cp app/build/outputs/apk/release/app-release.apk \
 | `.../ui/DirectoryOverlay.kt` | 歌手 / 专辑浮层「⬇ 缓存全部」 |
 | `app/src/test/.../LikeProbeTest.kt`（新） | 喜欢接口端点与请求体回归（3 项） |
 | `app/src/test/.../SongCacheStoreTest.kt`（新） | 缓存键与清单读写回归（8 项） |
+### 7.4 本轮（V1.1.6）改动文件清单
+
+| 文件 | 改动 |
+|---|---|
+| `app/build.gradle.kts` | versionCode 116 / versionName `V1.1.6` |
+| `.../MainActivity.kt` | 版本兜底 `V1.1.6` |
+| `.../protocol/QqMusicApiClient.kt` | ptlogin 地址改用 `/ptqrshow`、`/ptqrlogin`（抽出 `ptqrShowUrl` / `ptqrLoginUrl`）；未取到二维码时报错 |
+| `.../protocol/BodianApiClient.kt` | 扫码载荷改用 `bodian-oia.kuwo.cn`（`qrScanUrl`）；`request` 拆出 `requestEnvelope`；11027 视为已扫码待确认 |
+| `app/src/test/.../QrEndpointTest.kt`（新） | 扫码端点与载荷回归（4 项） |
 
 
 
 **产物与临时文件**
-- `output/RMDKOTLIN.V1.1.5-android-arm64-v8a-signed.apk` — 正式版交付物
+- `output/RMDKOTLIN.V1.1.6-android-arm64-v8a-signed.apk` — 正式版交付物（本轮）
+- `output/RMDKOTLIN.V1.1.5-android-arm64-v8a-signed.apk` — 上一版正式包
 - `output/boot-test/` — 开屏验证截图
 - `output/aa-test/` — TAA / FSR / 帧率对比截图
 - `output/shader-check/` — 离线校验用的 GLSL 导出件（**可删**）
@@ -354,6 +378,6 @@ cp app/build/outputs/apk/release/app-release.apk \
 
 ## 8. 手机上的当前状态
 
-- `com.rmdkotlin.app`（RMDKOTLIN V1.0.0）：抗锯齿 = 关闭，渲染分辨率 = 60%，
-  **实时性能诊断面板 = 显示**（剖析/对比时打开的，不需要可关）。
+- `com.rmdkotlin.app`（RMDKOTLIN V1.1.5 修复包，versionCode 115，已含扫码登录修复；V1.1.6 正式包已出、未覆盖安装）：
+  抗锯齿 = 关闭，渲染分辨率 = 60%，**实时性能诊断面板 = 显示**（剖析/对比时打开的，不需要可关）。
 - `rhine.music.database`（Qt 版 1.3.26）：它的性能面板已关闭。
