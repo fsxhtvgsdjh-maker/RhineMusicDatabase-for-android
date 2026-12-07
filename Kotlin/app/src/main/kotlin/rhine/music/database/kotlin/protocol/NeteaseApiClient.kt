@@ -24,7 +24,7 @@ class NeteaseApiClient(
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .build(),
-) : MusicSource {
+) : MusicSource, LikeCapable {
     override val platform: MusicPlatform = MusicPlatform.NETEASE
 
     private val webOrigin = "https://music.163.com"
@@ -507,6 +507,9 @@ class NeteaseApiClient(
      * `{"code":404,"message":"接口未找到！"}`；现行接口为 `/api/song/like`，
      * 且参数名必须是 `trackId`（传 `id` 会返回 `code=400 请求参数错误`）。
      */
+    override suspend fun setSongLiked(track: MusicTrack, liked: Boolean): Result<Unit> =
+        setSongLiked(track.id, liked)
+
     suspend fun setSongLiked(songId: String, liked: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
         val id = songId.trim()
         if (id.isEmpty()) return@withContext Result.failure(IllegalArgumentException("缺少歌曲 ID"))

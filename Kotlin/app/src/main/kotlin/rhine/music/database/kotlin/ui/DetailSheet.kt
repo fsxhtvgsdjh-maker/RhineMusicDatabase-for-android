@@ -1,5 +1,7 @@
 package rhine.music.database.kotlin.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.keyframes
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -38,11 +40,16 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.rememberTextMeasurer
+import android.util.Log
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.launch
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -81,7 +88,10 @@ fun DetailSheet(
     playbackMode: PlaybackMode,
     queueCount: Int,
     isLiked: Boolean,
+    /** 库操作门控（「＋ 加入歌单」等 NetEase 写接口）。 */
     canLike: Boolean,
+    /** 红心门控：所有平台都可点（不支持服务端写入的平台落本地收藏，未登录时给出失败提示）。 */
+    canLikeTrack: Boolean = true,
     supportsComments: Boolean,
     hasArtist: Boolean,
     /** 手动缓存：能否缓存（本地曲目已在本机，不给缓存入口）。 */
@@ -99,6 +109,8 @@ fun DetailSheet(
     onOpenQueue: () -> Unit,
     onOpenLyrics: () -> Unit,
     onToggleLike: () -> Unit,
+    /** 喜欢失败事件：收到后心形图标闪红震动一下（不弹字）。 */
+    likeFailEvents: SharedFlow<Unit>,
     onAddToPlaylist: () -> Unit,
     onEnqueue: () -> Unit,
     onPlayNext: () -> Unit,
@@ -269,6 +281,50 @@ fun DetailSheet(
         )
 
         // 5. 喜欢按钮
+        // 失败反馈：图标闪红 + 横向抖动一下，不弹文字。
+        val likeShake = remember { Animatable(0f) }
+        val likeFlash = remember { Animatable(0f) }
+        LaunchedEffect(likeFailEvents) {
+            likeFailEvents.collect {
+            likeShake.snapTo(0f)
+            likeFlash.snapTo(1f)
+            // 必须用 coroutineScope 等子协程跑完：直接 launch 的话 block 一返回，
+            // 父协程完成会把两个动画协程立刻取消，图标就完全没反应。
+            coroutineScope {
+            launch {
+                likeShake.animateTo(
+                    0f,
+                    keyframes {
+                        durationMillis = 360
+                        0f at 0
+                        -5f at 45
+                        5f at 90
+                        -4f at 135
+                        4f at 180
+                        -2f at 225
+                        2f at 270
+                        0f at 360
+                    },
+                )
+            }
+            launch {
+                likeFlash.animateTo(
+                    0f,
+                    keyframes {
+                        durationMillis = 620
+                        1f at 0
+                        0.1f at 100
+                        1f at 200
+                        0.1f at 300
+                        1f at 400
+                        0f at 620
+                    },
+                )
+            }
+            }
+            }
+        }
+        val heartBase = if (isLiked) colors.amber else colors.ink
         Box(
             modifier = Modifier
                 .offset((343f * unit).dp, ((top + 35f) * unit).dp)
@@ -276,11 +332,11 @@ fun DetailSheet(
                 .border((1f * unit).dp, colors.line),
         )
         DetailHeartIcon(
-            color = if (isLiked) colors.amber else colors.ink,
+            color = lerp(heartBase, RhineLikeFailRed, likeFlash.value),
             filled = isLiked,
             size = (15f * unit).dp,
             strokeWidth = (1.4f * unit).dp,
-            modifier = Modifier.offset((352f * unit).dp, ((top + 45f) * unit).dp),
+            modifier = Modifier.offset(((352f + likeShake.value) * unit).dp, ((top + 45f) * unit).dp),
         )
         Box(
             modifier = Modifier
@@ -289,7 +345,7 @@ fun DetailSheet(
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = { if (canLike) onToggleLike() },
+                    onClick = { if (canLikeTrack) onToggleLike() },
                 ),
         )
 
@@ -881,21 +937,23 @@ private fun DetailModeIcon(
 ) {
     Box(modifier = modifier.size(size)) {
         when (mode) {
-            PlaybackMode.ORDER -> DetailRightArrowIcon(color = color, size = size)
-            PlaybackMode.LOOP_ALL -> DetailRepeatIcon(color = color, size = size)
+            PlaybackMode.ORDER -> RhineArrowRightIcon(
+                color = color,
+                size = size,
+                strokeWidth = size * (1.6f / 24f),
+            )
+            PlaybackMode.LOOP_ALL -> RhineRepeatIcon(color = color, size = size)
             PlaybackMode.LOOP_ONE -> {
-                DetailRepeatIcon(color = color, size = size)
+                RhineRepeatIcon(color = color, size = size)
                 Text(
                     text = "1",
                     color = color,
                     fontFamily = badgeFont,
-                    fontSize = (7f * unit).sp,
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .offset(x = (2f * unit).dp),
+                    fontSize = (6f * unit).sp,
+                    modifier = Modifier.align(Alignment.Center),
                 )
             }
-            PlaybackMode.SHUFFLE -> DetailShuffleIcon(color = color, size = size)
+            PlaybackMode.SHUFFLE -> RhineShuffleIcon(color = color, size = size)
         }
     }
 }
@@ -997,62 +1055,6 @@ private fun DetailQueueNoteIcon(
     }
 }
 
-/** 列表循环：上下两条反向箭头。 */
-@Composable
-private fun DetailRepeatIcon(
-    color: Color,
-    size: Dp,
-    modifier: Modifier = Modifier,
-) {
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val sw = h * 0.075f
-        drawLine(color, Offset(w * 0.10f, h * 0.23f), Offset(w * 0.78f, h * 0.23f), sw, StrokeCap.Round)
-        drawLine(color, Offset(w * 0.63f, h * 0.04f), Offset(w * 0.78f, h * 0.23f), sw, StrokeCap.Round)
-        drawLine(color, Offset(w * 0.78f, h * 0.23f), Offset(w * 0.78f, h * 0.40f), sw, StrokeCap.Round)
-        drawLine(color, Offset(w * 0.17f, h * 0.62f), Offset(w * 0.87f, h * 0.62f), sw, StrokeCap.Round)
-        drawLine(color, Offset(w * 0.17f, h * 0.48f), Offset(w * 0.17f, h * 0.62f), sw, StrokeCap.Round)
-        drawLine(color, Offset(w * 0.15f, h * 0.73f), Offset(w * 0.33f, h * 0.64f), sw, StrokeCap.Round)
-    }
-}
-
-/** 顺序播放：向右箭头。 */
-@Composable
-private fun DetailRightArrowIcon(
-    color: Color,
-    size: Dp,
-    modifier: Modifier = Modifier,
-) {
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val sw = h * 0.075f
-        drawLine(color, Offset(w * 0.08f, h * 0.50f), Offset(w * 0.82f, h * 0.50f), sw, StrokeCap.Round)
-        drawLine(color, Offset(w * 0.60f, h * 0.26f), Offset(w * 0.84f, h * 0.50f), sw, StrokeCap.Round)
-        drawLine(color, Offset(w * 0.84f, h * 0.50f), Offset(w * 0.60f, h * 0.74f), sw, StrokeCap.Round)
-    }
-}
-
-/** 随机播放：两条交叉箭头。 */
-@Composable
-private fun DetailShuffleIcon(
-    color: Color,
-    size: Dp,
-    modifier: Modifier = Modifier,
-) {
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val sw = h * 0.075f
-        drawLine(color, Offset(w * 0.08f, h * 0.26f), Offset(w * 0.62f, h * 0.26f), sw, StrokeCap.Round)
-        drawLine(color, Offset(w * 0.62f, h * 0.26f), Offset(w * 0.84f, h * 0.50f), sw, StrokeCap.Round)
-        drawLine(color, Offset(w * 0.84f, h * 0.50f), Offset(w * 0.66f, h * 0.74f), sw, StrokeCap.Round)
-        drawLine(color, Offset(w * 0.08f, h * 0.74f), Offset(w * 0.62f, h * 0.74f), sw, StrokeCap.Round)
-        drawLine(color, Offset(w * 0.62f, h * 0.74f), Offset(w * 0.84f, h * 0.50f), sw, StrokeCap.Round)
-        drawLine(color, Offset(w * 0.84f, h * 0.50f), Offset(w * 0.66f, h * 0.26f), sw, StrokeCap.Round)
-    }
-}
 
 /** mm:ss */
 private fun formatClockMs(ms: Long): String {

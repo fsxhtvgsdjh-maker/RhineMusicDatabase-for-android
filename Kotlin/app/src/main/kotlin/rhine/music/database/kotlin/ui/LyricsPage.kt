@@ -3,6 +3,7 @@ package rhine.music.database.kotlin.ui
 import android.graphics.Bitmap
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Easing
+import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -39,6 +40,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -59,6 +61,9 @@ import rhine.music.database.kotlin.protocol.LyricDocument
 import rhine.music.database.kotlin.protocol.LyricLine
 import rhine.music.database.kotlin.protocol.MusicTrack
 import rhine.music.database.kotlin.protocol.WordSpan
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.launch
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
@@ -164,6 +169,8 @@ fun LyricsPage(
     onNext: () -> Unit,
     onSeekTo: (Long) -> Unit,
     onToggleLike: () -> Unit,
+    /** 喜欢失败事件：收到后心形图标闪红震动一下（不弹字）。 */
+    likeFailEvents: SharedFlow<Unit>,
     onCycleMode: () -> Unit,
     onOpenQueue: () -> Unit,
     onAdjustOffset: (Long) -> Unit,
@@ -294,6 +301,7 @@ fun LyricsPage(
                     cover = cover,
                     isLiked = isLiked,
                     canLike = canLike,
+                    likeFailEvents = likeFailEvents,
                     onClose = onClose,
                     onToggleLike = onToggleLike,
                     onToggleSheet = { sheetOpen = !sheetOpen },
@@ -395,6 +403,7 @@ private fun LyricsHeader(
     cover: Bitmap?,
     isLiked: Boolean,
     canLike: Boolean,
+    likeFailEvents: SharedFlow<Unit>,
     onClose: () -> Unit,
     onToggleLike: () -> Unit,
     onToggleSheet: () -> Unit,
@@ -467,11 +476,54 @@ private fun LyricsHeader(
                 .width((208f * unit).dp),
         )
 
+        // 失败反馈：图标闪红 + 横向抖动一下，不弹文字。
+        val likeShake = remember { Animatable(0f) }
+        val likeFlash = remember { Animatable(0f) }
+        LaunchedEffect(likeFailEvents) {
+            likeFailEvents.collect {
+            likeShake.snapTo(0f)
+            likeFlash.snapTo(1f)
+            // 必须用 coroutineScope 等子协程跑完：直接 launch 的话 block 一返回，
+            // 父协程完成会把两个动画协程立刻取消，图标就完全没反应。
+            coroutineScope {
+            launch {
+                likeShake.animateTo(
+                    0f,
+                    keyframes {
+                        durationMillis = 360
+                        0f at 0
+                        -5f at 45
+                        5f at 90
+                        -4f at 135
+                        4f at 180
+                        -2f at 225
+                        2f at 270
+                        0f at 360
+                    },
+                )
+            }
+            launch {
+                likeFlash.animateTo(
+                    0f,
+                    keyframes {
+                        durationMillis = 620
+                        1f at 0
+                        0.1f at 100
+                        1f at 200
+                        0.1f at 300
+                        1f at 400
+                        0f at 620
+                    },
+                )
+            }
+            }
+            }
+        }
         LyricsHeartIcon(
-            color = if (isLiked) colors.ink else colors.muted,
+            color = lerp(if (isLiked) colors.ink else colors.muted, RhineLikeFailRed, likeFlash.value),
             filled = isLiked,
             iconSize = (20f * unit).dp,
-            modifier = Modifier.offset((310f * unit).dp, (98f * unit).dp),
+            modifier = Modifier.offset(((310f + likeShake.value) * unit).dp, (98f * unit).dp),
         )
         if (canLike) {
             LyricsHit(unit, 298f, 86f, 44f, 44f, onToggleLike)
@@ -816,14 +868,14 @@ private fun LyricsPlayer(
     )
     val modeModifier = Modifier.offset((186.5f * unit).dp, (utilityY * unit).dp)
     when (playbackMode) {
-        PlaybackMode.SHUFFLE -> LyricsShuffleIcon(colors.ink, (20f * unit).dp, modeModifier)
+        PlaybackMode.SHUFFLE -> RhineShuffleIcon(colors.ink, (20f * unit).dp, modeModifier)
         PlaybackMode.ORDER -> RhineArrowRightIcon(
             color = colors.ink,
             size = (20f * unit).dp,
             strokeWidth = (1.6f * unit).dp,
             modifier = modeModifier,
         )
-        else -> LyricsRepeatIcon(colors.ink, (20f * unit).dp, modeModifier)
+        else -> RhineRepeatIcon(colors.ink, (20f * unit).dp, modeModifier)
     }
     if (playbackMode == PlaybackMode.LOOP_ONE) {
         LyricsCenteredText(
@@ -1202,48 +1254,3 @@ private fun LyricsMoreIcon(color: Color, iconSize: Dp, modifier: Modifier = Modi
     }
 }
 
-/** 随机播放。 */
-@Composable
-private fun LyricsShuffleIcon(color: Color, iconSize: Dp, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier.size(iconSize)) {
-        val k = size.width / 24f
-        val path = Path().apply {
-            moveTo(3f * k, 5f * k)
-            lineTo(6f * k, 5f * k)
-            cubicTo(10f * k, 5f * k, 14f * k, 19f * k, 18f * k, 19f * k)
-            lineTo(22f * k, 19f * k)
-            lineTo(18f * k, 15f * k)
-            moveTo(22f * k, 19f * k)
-            lineTo(18f * k, 23f * k)
-            moveTo(3f * k, 19f * k)
-            lineTo(6f * k, 19f * k)
-            cubicTo(10f * k, 19f * k, 14f * k, 5f * k, 18f * k, 5f * k)
-            lineTo(22f * k, 5f * k)
-            lineTo(18f * k, 1f * k)
-            moveTo(22f * k, 5f * k)
-            lineTo(18f * k, 9f * k)
-        }
-        drawPath(path, color = color, style = Stroke(width = 1.5f * k, cap = StrokeCap.Butt, join = StrokeJoin.Miter))
-    }
-}
-
-/** 列表循环。 */
-@Composable
-private fun LyricsRepeatIcon(color: Color, iconSize: Dp, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier.size(iconSize)) {
-        val k = size.width / 24f
-        val path = Path().apply {
-            moveTo(3f * k, 7f * k)
-            lineTo(19f * k, 7f * k)
-            lineTo(15f * k, 3f * k)
-            moveTo(19f * k, 7f * k)
-            lineTo(19f * k, 11f * k)
-            moveTo(21f * k, 17f * k)
-            lineTo(5f * k, 17f * k)
-            lineTo(9f * k, 21f * k)
-            moveTo(5f * k, 17f * k)
-            lineTo(5f * k, 13f * k)
-        }
-        drawPath(path, color = color, style = Stroke(width = 1.5f * k, cap = StrokeCap.Butt, join = StrokeJoin.Miter))
-    }
-}

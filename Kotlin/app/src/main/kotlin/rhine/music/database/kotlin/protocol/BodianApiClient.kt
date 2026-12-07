@@ -23,7 +23,7 @@ class BodianApiClient(
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .build(),
-) : MusicSource {
+) : MusicSource, LikeCapable {
     override val platform: MusicPlatform = MusicPlatform.BODIAN
 
     private val apiOrigin = "https://bd-api.kuwo.cn/api/"
@@ -58,6 +58,58 @@ class BodianApiClient(
 
     @Synchronized
     fun hasCredential(): Boolean = uid.isNotBlank() && token.isNotBlank()
+
+    /** 「我喜欢」歌单 id（`playlist/fond`），登录后懒加载并缓存。 */
+    private var fondPlaylistId: String = ""
+
+    /**
+     * 红心 / 取消红心（波点「我喜欢」）。
+     *
+     * 波点没有单曲红心接口：红心 = 往系统「我喜欢」歌单（`playlist/fond`）增删曲目。
+     *  - 加：`POST service/playlist/music`，body `{playListId, musicIdList}`
+     *  - 删：`POST service/playlist/music/delete`，body 同上
+     * 两路都走桌面协议签名（[requestEnvelope] 的 signed 分支）。
+     */
+    override suspend fun setSongLiked(track: MusicTrack, liked: Boolean): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            if (!hasCredential()) {
+                return@withContext Result.failure(IllegalStateException("请先登录波点音乐"))
+            }
+            val musicId = track.id.trim()
+            if (musicId.isEmpty()) {
+                return@withContext Result.failure(IllegalStateException("缺少歌曲 ID"))
+            }
+            runCatching {
+                val fondId = ensureFondPlaylistId()
+                val idField: Any = musicId.toLongOrNull() ?: musicId
+                val playlistField: Any = fondId.toLongOrNull() ?: fondId
+                val env = requestEnvelope(
+                    path = if (liked) "service/playlist/music" else "service/playlist/music/delete",
+                    body = JSONObject()
+                        .put("playListId", playlistField)
+                        .put("musicIdList", JSONArray().put(idField)),
+                    signed = true,
+                )
+                val code = env.optInt("code", -1)
+                if (code != 200) {
+                    val msg = env.optString("message").ifBlank { env.optString("msg") }
+                    error(msg.ifBlank { if (code == 11012) "登录状态已失效，请重新登录" else "code=$code" })
+                }
+            }
+        }
+
+    private fun ensureFondPlaylistId(): String {
+        fondPlaylistId.takeIf { it.isNotBlank() }?.let { return it }
+        val data = request(
+            path = "service/playlist/fond",
+            query = mapOf("userId" to uid, "fromUid" to uid),
+            signed = true,
+        )
+        val id = data.optString("id").ifBlank { data.optString("playListId") }
+        if (id.isBlank()) error("未找到「我喜欢」歌单")
+        fondPlaylistId = id
+        return id
+    }
 
     suspend fun fetchCharts(): List<MusicPlaylistSummary> = listOf(
         MusicPlaylistSummary("16", "波点热歌榜", "官方榜单 · 热门金曲", "", 30, MusicPlatform.BODIAN),

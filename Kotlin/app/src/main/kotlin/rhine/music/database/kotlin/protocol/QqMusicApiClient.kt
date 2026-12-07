@@ -26,7 +26,7 @@ class QqMusicApiClient(
         .readTimeout(15, TimeUnit.SECONDS)
         .followRedirects(false)
         .build(),
-) : MusicSource {
+) : MusicSource, LikeCapable {
     override val platform: MusicPlatform = MusicPlatform.QQ
 
     private val musicuUrl = "https://u.y.qq.com/cgi-bin/musicu.fcg"
@@ -66,6 +66,100 @@ class QqMusicApiClient(
 
     @Synchronized
     fun hasCredential(): Boolean = uin.isNotBlank() && musicKey.isNotBlank()
+
+    /**
+     * 红心 / 取消红心（QQ 音乐「我喜欢」）。
+     *
+     * QQ 的"我喜欢"不是独立资源，而是系统歌单 `dirId = 201`：
+     *  - 写入：`music.musicasset.PlaylistDetailWrite` 的 AddSonglist / DelSonglist，
+     *    参数里要的是**数字 songId**（`v_songInfo[0].songId`），由 [MusicTrack.platformSongId] 携带；
+     *  - 读回：`music.musicasset.SongFavRead` 的 IsSongFanByMid，参数里要的是 **songmid**。
+     *
+     * 写接口存在"返回成功但未生效"的情况，因此成功后一定再读回确认。
+     */
+    override suspend fun setSongLiked(track: MusicTrack, liked: Boolean): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            if (!hasCredential()) {
+                return@withContext Result.failure(IllegalStateException("请先登录 QQ 音乐"))
+            }
+            val numericId = resolveNumericSongId(track)
+                ?: return@withContext Result.failure(IllegalStateException("缺少歌曲数字 ID"))
+            runCatching {
+                val req = callMusicuRaw(
+                    module = FAV_WRITE_MODULE,
+                    method = if (liked) "AddSonglist" else "DelSonglist",
+                    param = JSONObject()
+                        .put("dirId", FAV_DIR_ID)
+                        .put(
+                            "v_songInfo",
+                            JSONArray().put(
+                                JSONObject().put("songId", numericId).put("songType", 0),
+                            ),
+                        ),
+                    androidAuth = true,
+                )
+                val code = req.optInt("code", -1)
+                if (code != 0) {
+                    error(req.optString("msg").ifBlank { "code=$code" })
+                }
+                req.optJSONObject("data")?.optInt("retCode", 0)?.let { ret ->
+                    if (ret != 0) error("服务端返回 retCode=$ret")
+                }
+                // 写接口可能"返回 0 但没生效"，读回一次确认（读回失败不推翻已成功的写入）。
+                val confirmed = runCatching { isSongFav(track.id) }.getOrNull()
+                if (confirmed != null && confirmed != liked) {
+                    error(if (liked) "服务端未确认收藏结果" else "服务端未确认取消结果")
+                }
+            }
+        }
+
+    /**
+     * 解析写「我喜欢」需要的数字 songId。
+     *
+     * 列表里的主键是 songmid，且会话恢复后的曲目不带数字 id，
+     * 因此缺失时用 `music.pf_song_detail_svr/get_song_detail_yqq` 按 mid 反查。
+     */
+    private fun resolveNumericSongId(track: MusicTrack): Long? {
+        track.platformSongId.toLongOrNull()?.takeIf { it > 0L }?.let { return it }
+        track.id.toLongOrNull()?.takeIf { it > 0L }?.let { return it }
+        if (track.id.isBlank()) return null
+        val detail = callMusicuRaw(
+            module = "music.pf_song_detail_svr",
+            method = "get_song_detail_yqq",
+            param = JSONObject().put("song_type", 0).put("song_mid", track.id),
+        )
+        if (detail.optInt("code", -1) != 0) return null
+        val data = detail.optJSONObject("data") ?: return null
+        val info = data.optJSONObject("track_info")
+            ?: data.optJSONObject("trackInfo")
+            ?: data.optJSONObject("track")
+            ?: return null
+        return info.optLong("id", 0L).takeIf { it > 0L }
+    }
+
+    /** 读回红心状态；接口不可用时返回 null（不当作失败）。 */
+    private fun isSongFav(songMid: String): Boolean? {
+        if (songMid.isBlank()) return null
+        val req = callMusicuRaw(
+            module = "music.musicasset.SongFavRead",
+            method = "IsSongFanByMid",
+            param = JSONObject().put("v_songMid", JSONArray().put(songMid)),
+            androidAuth = true,
+        )
+        if (req.optInt("code", -1) != 0) return null
+        val data = req.optJSONObject("data") ?: return null
+        // 不同版本返回结构不一：优先取布尔字段，其次在数组里找同 mid 的条目。
+        data.optBoolean("isFan", false).let { if (data.has("isFan")) return it }
+        val arr = data.optJSONArray("v_songMid") ?: data.optJSONArray("list") ?: return null
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            if (item.optString("mid").ifBlank { item.optString("songMid") } == songMid) {
+                return item.optInt("isFan", item.optInt("fan", 0)) == 1 ||
+                    item.optBoolean("isFan", false)
+            }
+        }
+        return null
+    }
 
     suspend fun fetchToplists(): List<MusicPlaylistSummary> = withContext(Dispatchers.IO) {
         val resp = callMusicu(
@@ -544,8 +638,32 @@ class QqMusicApiClient(
         return "uin=$mid; qm_keyst=$mkey"
     }
 
-    private fun callMusicu(module: String, method: String, param: JSONObject): JSONObject {
-        val comm = if (hasCredential()) {
+    private fun callMusicu(module: String, method: String, param: JSONObject): JSONObject =
+        callMusicuRaw(module, method, param).optJSONObject("data") ?: JSONObject()
+
+    /** 取整个 `req_0`（含 code / msg），写操作需要判定成功与否。 */
+    private fun callMusicuRaw(
+        module: String,
+        method: String,
+        param: JSONObject,
+        androidAuth: Boolean = false,
+    ): JSONObject {
+        val comm = if (hasCredential() && androidAuth) {
+            // 官方 Android 身份：写接口只认这条通道（网页/明文身份会返回 80105）。
+            JSONObject()
+                .put("ct", 11)
+                .put("cv", 14090008)
+                .put("v", 14090008)
+                .put("chid", "10003505")
+                .put("tmeAppID", "qqmusic")
+                .put("qq", uin)
+                .put("uin", uin)
+                .put("authst", musicKey)
+                .put("tmeLoginType", 1)
+                .put("format", "json")
+                .put("inCharset", "utf-8")
+                .put("outCharset", "utf-8")
+        } else if (hasCredential()) {
             JSONObject()
                 .put("ct", 20)
                 .put("cv", 1803)
@@ -592,11 +710,15 @@ class QqMusicApiClient(
             val raw = res.body?.string().orEmpty()
             if (!raw.trimStart().startsWith("{")) return JSONObject()
             val root = JSONObject(raw)
-            return root.optJSONObject("req_0")?.optJSONObject("data") ?: JSONObject()
+            return root.optJSONObject("req_0") ?: JSONObject()
         }
     }
 
     companion object {
+        private const val FAV_WRITE_MODULE = "music.musicasset.PlaylistDetailWrite"
+
+        /** "我喜欢"在 QQ 音乐里是系统歌单 201（202–206 是其它系统歌单）。 */
+        private const val FAV_DIR_ID = 201
         private const val PTLOGIN_HOST = "https://ssl.ptlogin2.qq.com"
         private const val CONNECT_CLIENT_ID = "100497308"
         private const val PTLOGIN_APP_ID = "716027609"
@@ -656,6 +778,11 @@ class QqMusicApiClient(
                     platform = MusicPlatform.QQ,
                     mediaMid = mediaMid,
                     artistId = singerMid,
+                    platformSongId = (
+                        d.optLong("id", 0L).takeIf { it > 0L }
+                            ?: d.optLong("songId", 0L).takeIf { it > 0L }
+                            ?: (d.optJSONObject("file")?.optLong("id", 0L) ?: 0L).takeIf { it > 0L }
+                        )?.toString().orEmpty(),
                 )
             }
             return out

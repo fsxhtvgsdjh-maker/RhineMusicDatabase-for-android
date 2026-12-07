@@ -60,6 +60,8 @@ import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -72,6 +74,7 @@ import rhine.music.database.kotlin.audio.SongCacheKeys
 import rhine.music.database.kotlin.audio.UiSoundFeedback
 import rhine.music.database.kotlin.data.CachedSong
 import rhine.music.database.kotlin.data.CachedSongsStore
+import rhine.music.database.kotlin.data.LikedSongsStore
 import rhine.music.database.kotlin.data.LyricOffsetStore
 import rhine.music.database.kotlin.data.LyricsCacheStore
 import rhine.music.database.kotlin.data.PlaybackSession
@@ -93,6 +96,7 @@ import rhine.music.database.kotlin.protocol.BodianApiClient
 import rhine.music.database.kotlin.protocol.CdDetailScope
 import rhine.music.database.kotlin.protocol.KugouApiClient
 import rhine.music.database.kotlin.protocol.LocalMediaScanner
+import rhine.music.database.kotlin.protocol.LikeCapable
 import rhine.music.database.kotlin.protocol.LyricDocument
 import rhine.music.database.kotlin.protocol.LyricsParser
 import rhine.music.database.kotlin.protocol.MotionMode
@@ -265,6 +269,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
     val sessionStore = remember { RhineSessionStore(context) }
     val historyStore = remember { RhineHistoryStore(context) }
     val lyricsCache = remember { LyricsCacheStore(context) }
+    val likedStore = remember { LikedSongsStore(context) }
     val lyricOffsetStore = remember { LyricOffsetStore(context) }
     val uiSounds = remember { UiSoundFeedback(context) }
     val musicSource: MusicSource = when (settings.platform) {
@@ -398,6 +403,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
     var searchResult by remember { mutableStateOf<SearchResult?>(null) }
     var searchHistory by remember { mutableStateOf(historyStore.searchHistory()) }
     var playHistory by remember { mutableStateOf(historyStore.playHistory()) }
+    /** 统一红心状态：键为 `平台id:歌曲id`，与服务端成功写入后落本地（塞壬 / 本地音乐仅落本地）。 */
+    var likedKeys by remember { mutableStateOf(likedStore.likedKeys()) }
     var neteaseLikedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     var showComments by remember { mutableStateOf(false) }
@@ -425,9 +432,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
     var albumTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
     var albumLoading by remember { mutableStateOf(false) }
 
-    val neteaseLikedKeys = remember(neteaseLikedIds) {
-        neteaseLikedIds.map { "${MusicPlatform.NETEASE.id}:$it" }.toSet()
-    }
+    /** 红心图标的数据源（沿用既有参数名 neteaseLikedKeys，避免牵动各页面模板）。 */
+    val neteaseLikedKeys = likedKeys
     val supportsLibraryActions = settings.platform == MusicPlatform.NETEASE && neteaseClient.hasLoginCookie()
     val supportsComments = settings.platform.supportsLogin
 
@@ -1228,16 +1234,42 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
         loadComments(page = 1)
     }
 
+    /**
+     * 喜欢失败事件：详情页 / 歌词页的心形图标收到后闪红震动一下。
+     * 用 SharedFlow 而不是 state 计数：跨层 state 计数在实测中不会触发子层重组。
+     */
+    val likeFailFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val likeFailEvents: SharedFlow<Unit> = likeFailFlow
+
+    /**
+     * 红心 / 取消红心。
+     *
+     * 统一走当前音源的 [LikeCapable] 实现（网易云 / QQ / 酷狗 / 波点）；
+     * 没有账号体系的平台（塞壬唱片 / 本地音乐）只落本地清单，
+     * 红心反馈与在线平台保持一致。
+     */
     fun toggleLike(track: MusicTrack) {
-        if (track.platform != MusicPlatform.NETEASE) return
-        val liked = neteaseLikedIds.contains(track.id)
+        val liked = likedKeys.contains(track.cacheKey)
+        val source = musicSource
+        fun applyLocal() {
+            likedKeys = likedStore.setLiked(track.platform.id, track.id, !liked)
+            if (track.platform == MusicPlatform.NETEASE) {
+                neteaseLikedIds = if (liked) neteaseLikedIds - track.id else neteaseLikedIds + track.id
+            }
+            settingsBanner = if (liked) "已取消喜欢「${track.title}」" else "已添加到喜欢的歌曲"
+        }
+        if (source !is LikeCapable) {
+            applyLocal()
+            return
+        }
         scope.launch {
-            neteaseClient.setSongLiked(track.id, !liked)
-                .onSuccess {
-                    neteaseLikedIds = if (liked) neteaseLikedIds - track.id else neteaseLikedIds + track.id
-                    settingsBanner = if (liked) "已取消喜欢「${track.title}」" else "已添加到喜欢的歌曲"
+            source.setSongLiked(track, !liked)
+                .onSuccess { applyLocal() }
+                // 失败不弹字：只让图标闪红震动一下。
+                .onFailure { err ->
+                    Log.i("RhineLike", "setSongLiked failed: ${err.message}")
+                    likeFailFlow.tryEmit(Unit)
                 }
-                .onFailure { err -> settingsBanner = "操作失败：${err.message ?: "请先登录"}" }
         }
     }
 
@@ -1471,7 +1503,11 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
                         }
                     }
                     runCatching { neteaseLikedTracks = neteaseClient.fetchLikedSongs(acc.uid) }
-                    runCatching { neteaseLikedIds = neteaseClient.fetchLikedSongIds(acc.uid).toSet() }
+                    runCatching {
+                        val ids = neteaseClient.fetchLikedSongIds(acc.uid).toSet()
+                        neteaseLikedIds = ids
+                        likedKeys = likedStore.mergePlatform(MusicPlatform.NETEASE.id, ids)
+                    }
                 }
             }
 
@@ -1634,38 +1670,50 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
         }
     }
 
+    // 播放器回调在 DisposableEffect(Unit) 里只注册一次：闭包若直接捕获 stepPlayback / archiveTracks，
+    // 拿到的是首次组合时的实例（那时列表还没加载完，archiveTracks 还是空的），结果就是「播完不自动下一首」，
+    // 通知栏 / 耳机线控的上一首、下一首同样失效。统一改为读最新一次组合的回调。
+    val latestOnTrackEnded by rememberUpdatedState<() -> Unit> {
+        Log.i(
+            "RhinePlayback",
+            "track ended mode=$playbackMode idx=$selectedIdx size=${liveArchiveTracks.size}",
+        )
+        when (playbackMode) {
+            PlaybackMode.LOOP_ONE -> audioPlayer.replayCurrent()
+            PlaybackMode.ORDER -> {
+                if (selectedIdx >= liveArchiveTracks.lastIndex) {
+                    isPlaying = false
+                    controller.isPlaying = false
+                } else {
+                    stepPlayback(1, userInitiated = false)
+                }
+            }
+            else -> stepPlayback(1, userInitiated = false)
+        }
+    }
+    val latestOnNext by rememberUpdatedState<() -> Unit> { stepPlayback(1) }
+    val latestOnPrev by rememberUpdatedState<() -> Unit> { stepPlayback(-1) }
+    val latestOnPlaybackError by rememberUpdatedState<(String) -> Unit> { message ->
+        playbackError = message
+        consecutiveErrors += 1
+        if (consecutiveErrors <= 2 && liveArchiveTracks.size > 1) {
+            stepPlayback(1, userInitiated = false)
+        } else {
+            isPlaying = false
+            controller.isPlaying = false
+        }
+    }
+
     DisposableEffect(Unit) {
         uiSounds.preload()
         audioPlayer.onStateChanged = { playing ->
             isPlaying = playing
             controller.isPlaying = playing
         }
-        audioPlayer.onTrackEnded = {
-            when (playbackMode) {
-                PlaybackMode.LOOP_ONE -> audioPlayer.replayCurrent()
-                PlaybackMode.ORDER -> {
-                    if (selectedIdx >= liveArchiveTracks.lastIndex) {
-                        isPlaying = false
-                        controller.isPlaying = false
-                    } else {
-                        stepPlayback(1, userInitiated = false)
-                    }
-                }
-                else -> stepPlayback(1, userInitiated = false)
-            }
-        }
-        audioPlayer.onNextRequested = { stepPlayback(1) }
-        audioPlayer.onPrevRequested = { stepPlayback(-1) }
-        audioPlayer.onPlaybackError = { message ->
-            playbackError = message
-            consecutiveErrors += 1
-            if (consecutiveErrors <= 2 && liveArchiveTracks.size > 1) {
-                stepPlayback(1, userInitiated = false)
-            } else {
-                isPlaying = false
-                controller.isPlaying = false
-            }
-        }
+        audioPlayer.onTrackEnded = { latestOnTrackEnded() }
+        audioPlayer.onNextRequested = { latestOnNext() }
+        audioPlayer.onPrevRequested = { latestOnPrev() }
+        audioPlayer.onPlaybackError = { message -> latestOnPlaybackError(message) }
         controller.onCellChanged = { key, idx ->
             val column = liveSceneColumns.firstOrNull { it.key == key }
             if (key != activeColumnKey && column != null) {
@@ -2002,7 +2050,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
                 supportsLibraryActions = supportsLibraryActions, supportsComments = supportsComments, detailBody = detailBody, settings = settings,
                 controller = controller, audioPlayer = audioPlayer, uiSounds = uiSounds, onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) },
                 onLoadAndPlayTrackIn = { idx, autoPlay, list -> loadAndPlayTrack(idx, autoPlay, overrideList = list) },
-                onStepPlayback = { delta -> stepPlayback(delta) }, onToggleLikeTrack = { track -> toggleLike(track) },
+                onStepPlayback = { delta -> stepPlayback(delta) }, onToggleLikeTrack = { track -> toggleLike(track) }, likeFailEvents = likeFailEvents,
                 onRefreshUserPlaylists = { refreshUserPlaylists() }, onEnqueueTrack = { track, playNext -> enqueueTrack(track, playNext) },
                 onOpenArtistForTrack = { track -> openArtistForTrack(track) }, onOpenCommentsTrack = { track -> openComments(track) },
                 onIsDetail = { value -> isDetail = value }, onPlaybackMode = { value -> playbackMode = value }, onPositionMs = { value -> positionMs = value },
@@ -2078,7 +2126,10 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
                                 onShowLoginOverlay = { showLoginOverlay = true }, onShowPlaylistManager = { showPlaylistManager = true },
                                 onShowInitOverlay = { showInitOverlay = true }, onActiveNavTab = { tab -> activeNavTab = tab }, onSearchHistory = { list -> searchHistory = list },
                                 onPlayHistory = { list -> playHistory = list }, onAudioCacheBytes = { bytes -> audioCacheBytes = bytes },
-                                onOnlineSearchResults = { list -> onlineSearchResults = list }, onNeteaseLikedIds = { ids -> neteaseLikedIds = ids },
+                                onOnlineSearchResults = { list -> onlineSearchResults = list }, onNeteaseLikedIds = { ids ->
+                                    neteaseLikedIds = ids
+                                    likedKeys = likedStore.mergePlatform(MusicPlatform.NETEASE.id, ids)
+                                },
                                 onNeteaseLikedTracks = { list -> neteaseLikedTracks = list }, onNeteaseUserPlaylists = { list -> neteaseUserPlaylists = list },
                                 onUpdateSettings = { transform -> updateSettings(transform) }, onLoadPlatformData = { platform -> loadPlatformData(platform) },
                                 onStartQrFlow = { platform -> startQrFlow(platform) }, onStepVolumeAction = { delta -> stepVolume(delta) },
@@ -2114,7 +2165,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
                 playbackLoading = playbackLoading, neteaseLikedKeys = neteaseLikedKeys, supportsLibraryActions = supportsLibraryActions,
                 currentQualityTag = currentQualityTag, playbackMode = playbackMode, lyricMessage = lyricMessage, lyricOffsetMs = lyricOffsetMs,
                 audioPlayer = audioPlayer, detailIdx = detailIdx, uiSounds = uiSounds, onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) },
-                onStepPlayback = { delta -> stepPlayback(delta) }, onPositionMs = { value -> positionMs = value }, onToggleLikeTrack = { track -> toggleLike(track) },
+                onStepPlayback = { delta -> stepPlayback(delta) }, onPositionMs = { value -> positionMs = value }, onToggleLikeTrack = { track -> toggleLike(track) }, likeFailEvents = likeFailEvents,
                 onPlaybackMode = { value -> playbackMode = value }, onShowQueue = { showQueue = true }, onAdjustLyricOffset = { delta -> adjustLyricOffset(delta) },
                 onRefetchLyrics = { refetchLyrics() }, onShowLyricsPage = { value -> showLyricsPage = value },
             )
@@ -2296,6 +2347,7 @@ private fun DetailHudHost(
     onLoadAndPlayTrackIn: (Int, Boolean, List<MusicTrack>) -> Unit,
     onStepPlayback: (Int) -> Unit,
     onToggleLikeTrack: (MusicTrack) -> Unit,
+    likeFailEvents: SharedFlow<Unit>,
     onRefreshUserPlaylists: () -> Unit,
     onEnqueueTrack: (MusicTrack, Boolean) -> Unit,
     onOpenArtistForTrack: (MusicTrack) -> Unit,
@@ -2327,6 +2379,7 @@ private fun DetailHudHost(
         isLiked = detailTrack != null &&
             neteaseLikedKeys.contains("${detailTrack.platform.id}:${detailTrack.id}"),
         canLike = supportsLibraryActions,
+        canLikeTrack = true,
         supportsComments = supportsComments,
         hasArtist = detailTrack?.artistId?.isNotBlank() == true,
         canCache = canCache,
@@ -2362,6 +2415,7 @@ private fun DetailHudHost(
         },
         onOpenLyrics = { onShowLyricsPage() },
         onToggleLike = { detailTrack?.let { track -> onToggleLikeTrack(track) } },
+        likeFailEvents = likeFailEvents,
         onAddToPlaylist = {
             detailTrack?.let { track ->
                 onPlaylistPickerTrack(track)
@@ -2657,8 +2711,8 @@ private fun SettingsTabHost(
     val renderScaleSteps = listOf(50, 60, 75, 85, 90, 100)
     val versionName = runCatching {
         @Suppress("DEPRECATION")
-        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "V1.1.6"
-    }.getOrDefault("V1.1.6")
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "V1.1.8"
+    }.getOrDefault("V1.1.8")
     SettingsScreen(
         colors = colors,
         fonts = fonts,
@@ -2962,6 +3016,7 @@ private fun LyricsPageHost(
     onStepPlayback: (Int) -> Unit,
     onPositionMs: (Long) -> Unit,
     onToggleLikeTrack: (MusicTrack) -> Unit,
+    likeFailEvents: SharedFlow<Unit>,
     onPlaybackMode: (PlaybackMode) -> Unit,
     onShowQueue: () -> Unit,
     onAdjustLyricOffset: (Long) -> Unit,
@@ -2984,7 +3039,7 @@ private fun LyricsPageHost(
         isLoading = playbackLoading,
         isLiked = lyricsTrack != null &&
             neteaseLikedKeys.contains("${lyricsTrack.platform.id}:${lyricsTrack.id}"),
-        canLike = supportsLibraryActions,
+        canLike = true,
         qualityTag = currentQualityTag,
         playbackMode = playbackMode,
         lyricMessage = lyricMessage,
@@ -3006,6 +3061,7 @@ private fun LyricsPageHost(
             onPositionMs(ms)
         },
         onToggleLike = { lyricsTrack?.let { track -> onToggleLikeTrack(track) } },
+        likeFailEvents = likeFailEvents,
         onCycleMode = { onPlaybackMode(playbackMode.next()) },
         onOpenQueue = {
             onShowQueue()

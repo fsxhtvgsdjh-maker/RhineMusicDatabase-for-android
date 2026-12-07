@@ -1,18 +1,77 @@
 # 交接文档 · RMDKOTLIN（android-kotlin）
 
-> 更新时间：2026-12-06 16:45
+> 更新时间：2026-12-07 21:20
 > 工作区：`E:/antigravity/upstream-v1.3.25/android-kotlin`（仓库根 `E:/antigravity/upstream-v1.3.25`）
 
 ---
 
 ## 1. 当前状态一句话
 
-RMDKOTLIN V1.1.6 正式版已签名出包（V1.0.0 曾在真机验证通过；V1.1.1 ~ V1.1.5 在 MuMu 模拟器验证；
-V1.1.6 的 QQ / 波点扫码登录修复已在真机验证）；**下一步是 Vulkan 后端（尚未开始，有架构前提待决策）与背景架降级着色（见 4.3）**。
+RMDKOTLIN V1.1.8 正式版已签名出包（V1.0.0 曾在真机验证通过；V1.1.1 ~ V1.1.5 在 MuMu 模拟器验证；
+V1.1.6 的 QQ / 波点扫码登录修复、V1.1.7 的红心跨平台修复、V1.1.8 的三个缺陷修复与喜欢按钮反馈均已在真机验证）；
+**下一步是 Vulkan 后端（尚未开始，有架构前提待决策）与背景架降级着色（见 4.3）**。
 
 ---
 
 ## 2. 本轮已完成
+
+### 2.0 V1.1.8（2026-12-07）
+
+- 版本号提升到 versionCode **118** / versionName **`V1.1.8`**。
+- **播完一首不跳下一首（已修复）**：`DisposableEffect(Unit)` 只注册一次播放器回调，闭包捕获的是首次组合时的
+  `stepPlayback` / `archiveTracks`（那时列表还是空的），`stepPlayback` 首行 `if (archiveTracks.isEmpty()) return`
+  直接返回。现在用 `rememberUpdatedState` 让回调读「最新一次组合」的闭包（`latestOnTrackEnded` / `latestOnNext` /
+  `latestOnPrev` / `latestOnPlaybackError`），不改 `stepPlayback` 内部引用，避免影响 3D 场景的
+  `controller.onCellChanged / onCellTapped`。真机实测 `track ended mode=SHUFFLE idx=1 size=30`，并观测到 02/30 → 21/30 跳曲。
+- **详情页播放顺序图标画错（已修复）**：详情页「随机播放」两条路径都经过同一点（`w*0.84, h*0.50`）没有交叉，
+  画成了「>」；列表循环 / 单曲循环箭头不对称；「1」角标压在图标右下。现在详情页与歌词页统一用
+  `ui/RhineTheme.kt` 的共用图标 `RhineRepeatIcon` / `RhineShuffleIcon`（歌词页那套正确的 24 网格路径，
+  描边 `1.5f * k`，`StrokeCap.Butt` + `StrokeJoin.Miter`），「1」角标改 `Alignment.Center`、字号 `6f * unit`。
+  四张图标截图判读通过（顺序「→」、列表循环箭头对称、单曲循环「1」居中、随机播放真正的交叉「✕」）。
+- **被 B 站等应用打断后不恢复播放（已修复）**：ExoPlayer 收到 `AUDIO_FOCUS_LOSS` 后已放弃焦点并暂停，
+  而 B 站这类应用结束时不会再发 `AUDIOFOCUS_GAIN`，系统也不补发，所以自己盯着外部播放、等它停下来再续播。
+  按 Qt 版 `RhineMediaService.java` 移植状态机：`AudioPlaybackCallback` 事件驱动 + 必须先见过外部出声
+  （`sawExternalPlayback`）再安静满 1200 ms 才重新申请焦点，拿到 `GRANTED` 才 `player.play()`，
+  `DELAYED` 转等系统 GAIN，`FAILED` 有限次重试（5 次 × 1 s）后放弃。
+  - 外部忙判定：通话中 / 有导航·助手·语音通话·闹钟类活跃配置 /（`pauseConfirmed` 且过 450 ms 尾部窗口）且
+    `isMusicActive()`；故意跳过 `USAGE_MEDIA` / `GAME` / `UNKNOWN`（B 站视频内暂停会留 `state:paused` 配置，
+    公开 API 区分不了）。
+  - **Android 15 后台焦点限制（关键坑，见 5.9）**：targetSdk ≥ 35 的应用必须是「顶层应用」或「正在运行前台服务」
+    才能请求音频焦点，否则 `requestAudioFocus()` 直接返回 `AUDIOFOCUS_REQUEST_FAILED`。media3 在播放暂停后会
+    `stopForeground`，于是后台自动续播永远拿不到焦点（实测焦点栈空、`mode=0`、`isMusicActive=false` 仍返回 0；
+    切回前台立刻返回 1）。现在重写 `onUpdateNotification`，被打断等待期间把 `startInForegroundRequired`
+    钉成 `true`，恢复或放弃后交回 media3 默认判断。
+  - 真机实测（MI 5s Plus + B 站官方包 `tv.danmaku.bili`）两轮：打断后 20 秒内不抢焦点（B 站持续播放、
+    焦点栈只有 B 站）；退出视频后 `external audio playback ended` → `resume focus request result=1` → `resuming`，
+    我们的应用恢复 `PLAYING` 且 B 站仍在前台；媒体键主动暂停后 6 秒内不会被误恢复，服务正常退出前台。
+- **喜欢按钮反馈（已修复）**：成功变实心琥珀心；失败改为**闪红 + 震动，不再弹「操作失败」横幅**。
+  失败信号用 `SharedFlow<Unit>`（`likeFailFlow`）跨层传递 —— 用 `mutableStateOf` 计数时子层 `DetailSheet`
+  只收到 `tick=0` 不重组；动画必须在 `LaunchedEffect` 里用 `coroutineScope { launch {...}; launch {...} }` 包裹，
+  直接 `launch` 会被父协程完成立刻取消（0 反馈的根因之一）。震动 360 ms、闪红 620 ms。
+  录屏 140 帧中抓到 32 个红色帧（4 次失败对应 4 次闪烁），整屏无横幅。
+- 全量单测 110 项 0 失败；改动文件见 7.6。
+### 2.0 V1.1.7（2026-12-06）
+
+- 版本号提升到 versionCode **117** / versionName **`V1.1.7`**：V1.1.6 标签已推送，红心修复按正式版改为 1.1.7 重出包。
+- **红心「喜欢」跨平台失效（已修复）**：非网易云平台点红心**完全无反应**，原因是两处硬闸门——
+  `DetailSheet.kt` 的 `onClick = { if (canLike) onToggleLike() }`，而 `canLike = supportsLibraryActions`
+  只对「网易云且已登录网易云」为真；即便进了 `toggleLike`，`MainActivity` 里还有
+  `if (track.platform != MusicPlatform.NETEASE) return`，且红心状态只存在 `neteaseLikedIds`（键 `netease:<id>`）。
+  现在抽出 `LikeCapable` 接口 + `LikedSongsStore`（`平台id:歌曲id` 落 SharedPreferences），
+  红心门控改为 `canLikeTrack`（所有平台可点，未登录时给明确失败提示），
+  `canLike` 继续只门控「＋ 加入歌单」，K7 语义不变。
+  - **QQ 音乐**：`music.musicasset.PlaylistDetailWrite` 的 `AddSonglist` / `DelSonglist`（`dirId 201` 即「我喜欢」歌单）。
+    写入与读回必须用**官方 Android 身份 comm**（`ct=11` / `cv=v=14090008` / `chid=10003505` /
+    `tmeAppID=qqmusic` / `qq=<uin>` / `authst=<musickey>` / `tmeLoginType=1`）；网页身份
+    （`ct=20` / `cv=1803` / `tmeLoginType=2`）写接口一律返回 `code=80105`
+    （两套独立开源实现记录同一现象：2026 年起 QQ 对明文 musicu 写请求统一拦截，调参无效）。
+    写后用 `SongFavRead/IsSongFanByMid` 读回校验，避免「返回 0 但未生效」；
+    数字 songId 缺失时用 `pf_song_detail_svr/get_song_detail_yqq` 按 mid 反查。
+  - **波点音乐**：`playlist/fond` 取「我喜欢」歌单 id，`playlist/music`（加）/ `playlist/music/delete`（删），走桌面协议签名。
+  - **酷狗 / 塞壬 / 本地**：没有可用的服务端写接口，红心落本地清单，不伪造服务端成功。
+  - 真机实测（MI 5s Plus，QQ 音乐已登录）：点心形 →「已添加到喜欢的歌曲」且心形琥珀实心（琥珀像素 657，空心态 0）；
+    `am force-stop` 冷启动后仍实心；再点 →「已取消喜欢「연애의 조건 (LOVE OPTIONS) (恋爱的条件)」」且空心。
+- 全量单测 110 项 0 失败；改动文件见 7.5。
 
 ### 2.0 V1.1.6（2026-12-06）
 
@@ -114,7 +173,7 @@ V1.1.6 的 QQ / 波点扫码登录修复已在真机验证）；**下一步是 V
 |---|---|---|
 | applicationId | `rhine.music.database` | `com.rmdkotlin.app` |
 | 应用名（label） | Rhine Music | **RMDKOTLIN** |
-| versionCode / versionName | 10331 / `1.3.31-kt` | 116 / **`V1.1.6`** |
+| versionCode / versionName | 10331 / `1.3.31-kt` | 118 / **`V1.1.8`** |
 | 签名 | `Rhine-Music-Database.key` | **`RMDKOTLIN-release.key`**（新建） |
 
 - 新密钥在仓库根：`RMDKOTLIN-release.key` + `RMDKOTLIN-release.key.password.key`
@@ -237,8 +296,13 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 
 ### 4.4 正式包状态
 
-`output/RMDKOTLIN.V1.1.6-android-arm64-v8a-signed.apk` 在 V1.1.5 基础上加入 QQ / 波点扫码登录修复
-（签名校验通过：`CN=RMDKOTLIN`，SHA-256 `2936b1d9…e3d70a`）。
+`output/RMDKOTLIN.V1.1.8-android-arm64-v8a-signed.apk`（42,942,325 字节，versionCode **118** / **V1.1.8**）
+
+- 在 V1.1.7 基础上加入：播完自动下一首修复、详情页播放顺序图标修复、被外部应用打断后自动续播、喜欢按钮反馈改造
+- 签名校验通过：`CN=RMDKOTLIN, OU=Rhine Lab, O=Rhine Lab, C=CN`，
+  证书 SHA-256 `2936b1d9…e3d70a`（与 2.2 的发布密钥一致）
+- 包 SHA-256：`cc80bce1504460dad1e55d491454ed0e8bc227e8541b97f72397656cd223201c`
+- 全量单测 110 项 0 失败；真机（MI 5s Plus）覆盖安装验证三个缺陷修复与喜欢按钮反馈全部通过
 
 ---
 
@@ -264,6 +328,11 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
    直接乘进 `drawCircle` / `drawRect` 会让图形缩成 1/密度（密度越高越小）。
    要么 `dp.toPx()`（或 `unit * density.density`），要么用 `size.width / 设计宽` 的比例；
    `Modifier.size(x.dp)` 只决定画布大小，**不会**把内部坐标变成 dp。
+9. **Android 15 起后台应用拿不到音频焦点**。targetSdk ≥ 35 的应用必须是「顶层应用」或「正在运行前台服务」
+   才能 `requestAudioFocus()`，否则**不抛异常、直接返回 `AUDIOFOCUS_REQUEST_FAILED`**，logcat 里没有任何线索，
+   只能看返回值。media3 的 `MediaSessionService` 在播放暂停后会自动 `stopForeground`，
+   于是「被打断后在后台自动续播」必然失败；需要自己重写 `onUpdateNotification` 保持前台服务。
+   排查：`adb shell dumpsys activity services <包名>` 看 `isForeground`，配合 `dumpsys audio` 的焦点栈。
 
 ---
 
@@ -279,10 +348,10 @@ export MSYS_NO_PATHCONV=1
 cd E:/antigravity/upstream-v1.3.25/android-kotlin
 ./gradlew :app:assembleRelease
 cp app/build/outputs/apk/release/app-release.apk \
-   "E:/antigravity/upstream-v1.3.25/output/RMDKOTLIN.V1.1.6-android-arm64-v8a-signed.apk"
+   "E:/antigravity/upstream-v1.3.25/output/RMDKOTLIN.V1.1.8-android-arm64-v8a-signed.apk"
 
 # 安装 / 启动
-"$ADB" install -r "E:/antigravity/upstream-v1.3.25/output/RMDKOTLIN.V1.1.6-android-arm64-v8a-signed.apk"
+"$ADB" install -r "E:/antigravity/upstream-v1.3.25/output/RMDKOTLIN.V1.1.8-android-arm64-v8a-signed.apk"
 "$ADB" shell am start -W -n com.rmdkotlin.app/rhine.music.database.kotlin.MainActivity
 
 # 截图
@@ -365,9 +434,34 @@ cp app/build/outputs/apk/release/app-release.apk \
 
 
 
+### 7.5 本轮（V1.1.7）红心跨平台修复改动文件清单
+
+| 文件 | 改动 |
+|---|---|
+| `.../protocol/LikeCapable.kt`（新） | 跨平台红心接口 `setSongLiked(track, liked)`，失败 message 直接展示 |
+| `.../data/LikedSongsStore.kt`（新） | `平台id:歌曲id` 本地红心清单（SharedPreferences） |
+| `.../protocol/NeteaseApiClient.kt` | 实现 `LikeCapable`（委托原 `setSongLiked`，行为不变） |
+| `.../protocol/QqMusicApiClient.kt` | 实现 `LikeCapable`：`PlaylistDetailWrite` + `dirId 201`、`IsSongFanByMid` 读回、Android 身份 comm、`resolveNumericSongId()`、`callMusicuRaw()` |
+| `.../protocol/BodianApiClient.kt` | 实现 `LikeCapable`：`playlist/fond` + `playlist/music`（加）/ `music/delete`（删） |
+| `.../protocol/MusicModels.kt` | `MusicTrack.platformSongId`（QQ 写接口要的数字 songId） |
+| `.../ui/DetailSheet.kt` | 新增 `canLikeTrack` 专用于红心门控；`canLike` 只门控「＋ 加入歌单」 |
+| `.../MainActivity.kt` | `likedKeys` 统一红心状态（取代 `neteaseLikedIds` 驱动红心）；`toggleLike` 按音源分派；网易云登录/回调时合并服务端红心 |
+
+### 7.6 本轮（V1.1.8）改动文件清单
+
+| 文件 | 改动 |
+|---|---|
+| `app/build.gradle.kts` | versionCode 118 / versionName `V1.1.8` |
+| `.../MainActivity.kt` | 播放器回调改读最新组合闭包（4 个 `rememberUpdatedState`）；`likeFailFlow` 失败事件流、`toggleLike` 失败不再设横幅；版本兜底 `V1.1.8` |
+| `.../audio/RhineMediaService.kt` | Qt 版打断恢复状态机；`onUpdateNotification` 被打断期间保持前台服务；焦点重试与诊断日志 |
+| `.../ui/RhineTheme.kt` | 新增共用 `RhineRepeatIcon` / `RhineShuffleIcon`；`RhineLikeFailRed` |
+| `.../ui/DetailSheet.kt` | 模式图标改用共用图标、「1」角标居中；喜欢失败闪红震动 |
+| `.../ui/LyricsPage.kt` | 模式图标改用共用图标；喜欢失败闪红震动 |
+
 **产物与临时文件**
-- `output/RMDKOTLIN.V1.1.6-android-arm64-v8a-signed.apk` — 正式版交付物（本轮）
-- `output/RMDKOTLIN.V1.1.5-android-arm64-v8a-signed.apk` — 上一版正式包
+- `output/RMDKOTLIN.V1.1.8-android-arm64-v8a-signed.apk` — 正式版交付物（本轮）
+- `output/RMDKOTLIN.V1.1.7-android-arm64-v8a-signed.apk` — 上一版正式包（红心跨平台修复）
+- `output/RMDKOTLIN.V1.1.6-android-arm64-v8a-signed.apk` — 更早一版正式包
 - `output/boot-test/` — 开屏验证截图
 - `output/aa-test/` — TAA / FSR / 帧率对比截图
 - `output/shader-check/` — 离线校验用的 GLSL 导出件（**可删**）
@@ -378,6 +472,8 @@ cp app/build/outputs/apk/release/app-release.apk \
 
 ## 8. 手机上的当前状态
 
-- `com.rmdkotlin.app`（RMDKOTLIN V1.1.5 修复包，versionCode 115，已含扫码登录修复；V1.1.6 正式包已出、未覆盖安装）：
-  抗锯齿 = 关闭，渲染分辨率 = 60%，**实时性能诊断面板 = 显示**（剖析/对比时打开的，不需要可关）。
+- `com.rmdkotlin.app`（RMDKOTLIN **V1.1.8**，versionCode 118，已覆盖安装、数据与登录态保留）：
+  平台 = **QQ 音乐**（已登录 929904317），音质 = 无损 SQ，抗锯齿 = 关闭，渲染分辨率 = 85%，
+  **实时性能诊断面板 = 显示**（剖析/对比时打开的，不需要可关）；手动缓存上限 = 1024 MiB。
+  红心实测：QQ 单曲「연애의 조건 (LOVE OPTIONS)」经过「加 → 重启 → 取消」后当前为**未喜欢**。
 - `rhine.music.database`（Qt 版 1.3.26）：它的性能面板已关闭。

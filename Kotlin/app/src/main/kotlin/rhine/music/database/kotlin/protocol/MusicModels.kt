@@ -155,6 +155,8 @@ data class MusicTrack(
     val albumAudioId: String = "",
     /** 歌手 id（平台原生；平台没有歌手接口时为空，详情页据此决定是否给出「歌手作品」）。 */
     val artistId: String = "",
+    /** 平台的数字歌曲 id（QQ 音乐的写操作接口要求 songId；其他平台留空）。 */
+    val platformSongId: String = "",
 ) {
     val cacheKey: String get() = "${platform.id}:$id"
 }
