@@ -1350,12 +1350,12 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
             val result = if (settings.platform == MusicPlatform.QQ) {
                 qqClient.deletePlaylist(playlist.id)
             } else {
-                neteaseClient.deletePlaylist(playlist.id)
+                neteaseClient.deletePlaylist(playlist)
             }
             result
                 .onSuccess {
                     refreshUserPlaylists()
-                    settingsBanner = "已删除歌单「${playlist.title}」"
+                    settingsBanner = playlistDeleteBanner(playlist)
                 }
                 .onFailure { err -> settingsBanner = "删除失败：${err.message ?: "未知错误"}" }
             playlistBusy = false
@@ -3949,3 +3949,7 @@ private fun sliceLoop(source: List<MusicTrack>, start: Int, count: Int): List<Mu
         source[(start + offset) % source.size]
     }
 }
+
+/** 删除成功后的提示：收藏的歌单实际执行的是取消收藏。 */
+private fun playlistDeleteBanner(playlist: MusicPlaylistSummary): String =
+    if (playlist.subscribed) "已取消收藏「${playlist.title}」" else "已删除歌单「${playlist.title}」"

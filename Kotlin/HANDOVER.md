@@ -1,25 +1,41 @@
 # 交接文档 · RMDKOTLIN（android-kotlin）
 
-> 更新时间：2026-12-08 21:30
+> 更新时间：2026-12-08 22:30
 > 工作区：`E:/antigravity/upstream-v1.3.25/android-kotlin`（仓库根 `E:/antigravity/upstream-v1.3.25`）
 
 ---
 
 ## 1. 当前状态一句话
 
-RMDKOTLIN V1.5 正式版已签名出包（V1.0.0 曾在真机验证通过；V1.1.1 ~ V1.1.5 在 MuMu 模拟器验证；
+RMDKOTLIN V1.6 正式版已签名出包（V1.0.0 曾在真机验证通过；V1.1.1 ~ V1.1.5 在 MuMu 模拟器验证；
 V1.1.6 的 QQ / 波点扫码登录修复、V1.1.7 的红心跨平台修复、V1.1.8 的三个缺陷修复与喜欢按钮反馈均已在真机验证；
 V1.1.9 的透明主题、CD 盒透明度与歌曲目录滑动手感、V1.1.10 的发现页 Qt 窄屏改版、
 V1.2.0 的发现页布局优化与雷达歌单标签在 MuMu 模拟器验证；
 V1.3.0 的账号密码 / 短信验证码登录只验证了失败反馈，成功路径待真机或真实账号验证）；
 V1.4 的歌单同步 / 收藏 / 蓝牙媒体键 / 加载失败重试已在真机验证；
-V1.5 修复了网易云手机号发码一直报「手机号格式错误」的问题）；
+V1.5 修复了网易云手机号发码一直报「手机号格式错误」的问题；V1.6 修复了网易云删除歌单一直失败的问题）；
 **下一步是 Vulkan 后端（尚未开始，有架构前提待决策）与背景架降级着色（见 4.3）**。
 
 ---
 
 ## 2. 本轮已完成
 
+### 2.0 V1.6（2026-12-08）网易云删除歌单修复 + 歌单管理按类型区分
+
+- 版本号提升到 versionCode **125** / versionName **`V1.6`**。
+- **根因**：网易云删除接口 `/api/playlist/delete` 必须同时传 `id` 与 `pid`（都要数字）。
+  V1.4 起只把 `id` 从字符串改成数字，`pid` 一直没传，服务端对任何歌单都返回
+  `{"code":400,"message":"请求参数错误"}`，表现为「删除失败：请求参数错误」。
+  实测同一歌单：只传 `id` → 400；传 `id` + `pid` → `{"code":200,"id":...}`，歌单真的从列表消失。
+- **修复**：
+  - 删除请求体补上 `pid`（`id` / `pid` 同值、都是数字）。
+  - 歌单管理浮层按歌单类型区分动作（依据 `/api/user/playlist` 的 `subscribed` 与 `specialType`）：
+    - 自建歌单（`specialType=0`）→ 「重命名 / 删除」；
+    - 收藏的歌单（`subscribed=true`，`specialType=300`）→ 「取消收藏」，走 `/api/playlist/subscribe` 的 `t=2`；
+    - 系统歌单（`specialType=5` 我喜欢的音乐、`specialType=20` 年度 / 周年精选集）→ 只读，标注「系统歌单」。
+  - 删除成功提示区分「已删除歌单」与「已取消收藏」。
+- 验证：临时探针实测两种请求体的服务端返回（探针与临时日志已删除）；真机新建 → 删除成功；
+  全量单测 122 项 0 失败。改动文件见 7.14。
 ### 2.0 V1.5（2026-12-08）网易云手机号登录修复
 
 - 版本号提升到 versionCode **124** / versionName **`V1.5`**。
@@ -452,16 +468,16 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 
 ### 4.4 正式包状态
 
-`output/RMDKOTLIN.V1.5-android-arm64-v8a-signed.apk`（43,673,865 字节，versionCode **124** / **V1.5**）
+`output/RMDKOTLIN.V1.6-android-arm64-v8a-signed.apk`（43,673,865 字节，versionCode **125** / **V1.6**）
 
-- 在 V1.4 基础上加入：网易云手机号发码修复（`cellphone` 参数名）、手机号本地校验、失败文案改准
+- 在 V1.5 基础上加入：网易云删除歌单修复（`id` + `pid`）、歌单管理按类型区分动作
 - 签名校验通过：`CN=RMDKOTLIN, OU=Rhine Lab, O=Rhine Lab, C=CN`，
   证书 SHA-256 `2936b1d9…e3d70a`（与 2.2 的发布密钥一致，可直接覆盖升级）
-- 包 SHA-256：`7e4acb1098df6f0873874c83e70241d2e87dc1ab90d29d542accf4abad4f7124`
+- 包 SHA-256：`7e7cea364871b14b826abfc20d04647fdee04158fca2f069c0861d8115e52958`
 - 全量单测 122 项 0 失败
 
-上一版：`output/RMDKOTLIN.V1.4-android-arm64-v8a-signed.apk`（43,673,865 字节，versionCode 123 / V1.4，
-包 SHA-256 `58eef01c…e28e3c`）
+上一版：`output/RMDKOTLIN.V1.5-android-arm64-v8a-signed.apk`（43,673,865 字节，versionCode 124 / V1.5，
+包 SHA-256 `7e4acb10…f7124`）
 
 ---
 
@@ -698,8 +714,18 @@ cp app/build/outputs/apk/release/app-release.apk \
 | `.../protocol/NeteaseApiClient.kt` | 发码改用 `cellphone`；新增 `neteaseSmsSendPayload` / `neteaseServerMessage`；三处手机号入口加 `normalizePhone` |
 | `.../protocol/KugouApiClient.kt` | 发码 / 验证码登录加 `normalizePhone`；20006 / 20010 文案改准 |
 | `app/src/test/.../PlatformLoginTest.kt` | 新增参数名 / 服务端文案 / 号码规范化三组断言 |
+### 7.14 本轮（V1.6）改动文件清单
+
+| 文件 | 改动 |
+|---|---|
+| `app/build.gradle.kts` | versionCode 125 / versionName `V1.6` |
+| `.../protocol/MusicModels.kt` | `MusicPlaylistSummary` 增加 `subscribed` / `special` 字段 |
+| `.../protocol/NeteaseApiClient.kt` | 删除歌单补 `pid`；按 `subscribed` / `specialType` 分流；歌单列表填充新字段 |
+| `.../ui/PlaylistOverlay.kt` | 管理浮层按类型显示「重命名 / 删除」「取消收藏」「系统歌单」 |
+| `.../MainActivity.kt` | 删除入口改走新签名；提示文案区分删除 / 取消收藏 |
 **产物与临时文件**
-- `output/RMDKOTLIN.V1.5-android-arm64-v8a-signed.apk` — 正式版交付物（本轮）
+- `output/RMDKOTLIN.V1.6-android-arm64-v8a-signed.apk` — 正式版交付物（本轮）
+- `output/RMDKOTLIN.V1.5-android-arm64-v8a-signed.apk` — 上一版正式包
 - `output/RMDKOTLIN.V1.4-android-arm64-v8a-signed.apk` — 上一版正式包
 - `output/RMDKOTLIN.V1.3.0-android-arm64-v8a-signed.apk` — 上一版正式包
 - `output/RMDKOTLIN.V1.2.0-android-arm64-v8a-signed.apk` — 上一版正式包

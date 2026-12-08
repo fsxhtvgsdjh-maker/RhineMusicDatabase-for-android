@@ -191,6 +191,10 @@ data class MusicPlaylistSummary(
     val coverUrl: String,
     val trackCount: Int,
     val platform: MusicPlatform,
+    /** 网易云：true 表示这是收藏的歌单（不是自己建的），管理动作应走取消收藏。 */
+    val subscribed: Boolean = false,
+    /** 网易云：系统歌单（我喜欢的音乐等），服务端不允许重命名 / 删除。 */
+    val special: Boolean = false,
 )
 
 data class NeteaseAccount(

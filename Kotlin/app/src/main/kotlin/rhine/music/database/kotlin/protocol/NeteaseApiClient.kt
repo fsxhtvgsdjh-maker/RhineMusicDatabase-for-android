@@ -255,6 +255,7 @@ class NeteaseApiClient(
             val item = arr.optJSONObject(i) ?: continue
             if (subscribed != null && item.optBoolean("subscribed", false) != subscribed) continue
             val creatorName = item.optJSONObject("creator")?.optString("nickname").orEmpty()
+            val specialType = item.optInt("specialType", 0)
             out += MusicPlaylistSummary(
                 id = item.optLong("id").toString(),
                 title = item.optString("name"),
@@ -262,6 +263,8 @@ class NeteaseApiClient(
                 coverUrl = item.optString("coverImgUrl"),
                 trackCount = item.optInt("trackCount", 0),
                 platform = MusicPlatform.NETEASE,
+                subscribed = item.optBoolean("subscribed", false),
+                special = specialType != 0,
             )
         }
         out
@@ -665,13 +668,21 @@ class NeteaseApiClient(
         ) { }
     }
 
-    /** 删除歌单（`id` 必须是数字：传字符串会被服务端当成无效参数，表现为「删不掉」）。 */
-    suspend fun deletePlaylist(playlistId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        val id = playlistId.trim().toLongOrNull()
+    /**
+     * 删除歌单：自建歌单走 `/api/playlist/delete`（`id` 与 `pid` 都必须传数字，
+     * 只传 `id` 会被服务端判成「请求参数错误」）；收藏的歌单不是自己的，删除等价于取消收藏；
+     * 系统歌单服务端不允许删除。
+     */
+    suspend fun deletePlaylist(playlist: MusicPlaylistSummary): Result<Unit> = withContext(Dispatchers.IO) {
+        val id = playlist.id.trim().toLongOrNull()
             ?: return@withContext Result.failure(IllegalArgumentException("歌单 id 无效"))
-        runMutation(
-            { weapiPost("/api/playlist/delete", JSONObject().put("id", id)) },
-        ) { }
+        when {
+            playlist.subscribed -> setPlaylistSubscribed(playlist.id, false)
+            playlist.special -> Result.failure(IllegalStateException("系统歌单不能删除"))
+            else -> runMutation(
+                { weapiPost("/api/playlist/delete", JSONObject().put("id", id).put("pid", id)) },
+            ) { }
+        }
     }
 
     /** 向歌单添加歌曲。 */
