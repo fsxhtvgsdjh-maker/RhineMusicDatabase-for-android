@@ -96,8 +96,10 @@ class NeteaseApiClient(
 
     /** 手机号 + 密码登录（weapi `/api/login/cellphone`，密码按 md5 十六进制提交）。 */
     suspend fun loginWithPassword(phone: String, password: String): PlatformLoginResult = withContext(Dispatchers.IO) {
+        val mobile = normalizePhone(phone)
+            ?: return@withContext PlatformLoginResult(false, "请输入 11 位手机号（纯数字，可带 +86）")
         val payload = JSONObject()
-            .put("phone", phone.trim())
+            .put("phone", mobile)
             .put("password", loginMd5Hex(password))
             .put("countrycode", "86")
             .put("rememberLogin", "true")
@@ -106,21 +108,24 @@ class NeteaseApiClient(
 
     /** 发送登录短信验证码（weapi `/api/sms/captcha/sent`）。 */
     suspend fun sendLoginSms(phone: String): PlatformLoginResult = withContext(Dispatchers.IO) {
-        val resp = runCatching {
-            weapiPost("/api/sms/captcha/sent", JSONObject().put("phone", phone.trim()).put("ctcode", "86"))
-        }.getOrNull() ?: return@withContext PlatformLoginResult(false, "网络请求失败，请检查网络")
+        val mobile = normalizePhone(phone)
+            ?: return@withContext PlatformLoginResult(false, "请输入 11 位手机号（纯数字，可带 +86）")
+        val resp = runCatching { weapiPost("/api/sms/captcha/sent", neteaseSmsSendPayload(mobile)) }
+            .getOrNull() ?: return@withContext PlatformLoginResult(false, "网络请求失败，请检查网络")
         val code = resp.optInt("code", -1)
         if (code == 200) {
             PlatformLoginResult(true, "验证码已发送，请查看手机短信")
         } else {
-            PlatformLoginResult(false, neteaseSmsSendErrorMessage(code, resp.optString("message")))
+            PlatformLoginResult(false, neteaseSmsSendErrorMessage(code, neteaseServerMessage(resp)))
         }
     }
 
     /** 手机号 + 短信验证码登录。 */
     suspend fun loginWithSms(phone: String, code: String): PlatformLoginResult = withContext(Dispatchers.IO) {
+        val mobile = normalizePhone(phone)
+            ?: return@withContext PlatformLoginResult(false, "请输入 11 位手机号（纯数字，可带 +86）")
         val payload = JSONObject()
-            .put("phone", phone.trim())
+            .put("phone", mobile)
             .put("captcha", code.trim())
             .put("countrycode", "86")
             .put("rememberLogin", "true")
@@ -133,7 +138,7 @@ class NeteaseApiClient(
             ?: return PlatformLoginResult(false, "网络请求失败，请检查网络")
         val code = resp.optInt("code", -1)
         if (code != 200 || !hasLoginCookie()) {
-            return PlatformLoginResult(false, neteaseLoginErrorMessage(code, resp.optString("message"), sms))
+            return PlatformLoginResult(false, neteaseLoginErrorMessage(code, neteaseServerMessage(resp), sms))
         }
         return PlatformLoginResult(true, "${label}成功", getCookieString())
     }
@@ -1078,10 +1083,27 @@ internal fun neteaseLoginErrorMessage(code: Int, serverMessage: String, sms: Boo
     else -> serverMessage.ifBlank { "登录失败（code=$code）" }
 }
 
-/** 验证码发送失败文案。 */
-internal fun neteaseSmsSendErrorMessage(code: Int, serverMessage: String): String = when (code) {
-    400 -> "手机号格式错误"
-    505 -> "验证码发送过于频繁，请稍后再试"
-    501 -> "该手机号未注册"
-    else -> serverMessage.ifBlank { "验证码发送失败（code=$code）" }
+/** 网易云的提示有的放在 `message`、有的放在 `msg`，统一取非空的那个。 */
+internal fun neteaseServerMessage(resp: JSONObject): String =
+    resp.optString("message").ifBlank { resp.optString("msg") }
+
+/**
+ * 发码请求体：参数名必须是 `cellphone`。
+ * 传 `phone` 时服务端对任何号码都返回 `{"msg":"参数错误","code":400}`。
+ */
+internal fun neteaseSmsSendPayload(mobile: String): JSONObject =
+    JSONObject().put("cellphone", mobile).put("ctcode", "86")
+
+/** 验证码发送失败文案：优先用服务端原文，不把所有参数错误都说成「手机号格式不对」。 */
+internal fun neteaseSmsSendErrorMessage(code: Int, serverMessage: String): String = when {
+    serverMessage.isNotBlank() -> "验证码发送失败：$serverMessage（code=$code）"
+    code == 505 -> "验证码发送过于频繁，请稍后再试"
+    code == 400 -> "验证码发送失败：参数被拒绝（code=400），请确认手机号无误"
+    else -> "验证码发送失败（code=$code）"
+}
+
+/** 清理手机号：去掉空格 / 短横线 / +86 前缀，必须是 11 位且以 1 开头的数字。 */
+internal fun normalizePhone(raw: String): String? {
+    val digits = raw.filter { it.isDigit() }.removePrefix("86")
+    return if (digits.length == 11 && digits.startsWith("1")) digits else null
 }

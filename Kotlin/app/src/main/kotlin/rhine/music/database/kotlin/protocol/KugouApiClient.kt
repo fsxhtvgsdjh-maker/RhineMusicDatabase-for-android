@@ -527,9 +527,11 @@ class KugouApiClient(
 
     /** 发送登录短信验证码（`/v7/send_mobile_code`）。 */
     suspend fun sendLoginSms(mobile: String): PlatformLoginResult = withContext(Dispatchers.IO) {
+        val normalized = normalizePhone(mobile)
+            ?: return@withContext PlatformLoginResult(false, "请输入 11 位手机号（纯数字，可带 +86）")
         val body = JSONObject()
             .put("businessid", 5)
-            .put("mobile", mobile.trim())
+            .put("mobile", normalized)
             .put("plat", 3)
             .toString()
         val resp = runCatching {
@@ -545,9 +547,11 @@ class KugouApiClient(
 
     /** 手机号 + 短信验证码登录（`/v7/login_by_verifycode`）。 */
     suspend fun loginWithSms(mobile: String, code: String): PlatformLoginResult = withContext(Dispatchers.IO) {
+        val normalized = normalizePhone(mobile)
+            ?: return@withContext PlatformLoginResult(false, "请输入 11 位手机号（纯数字，可带 +86）")
         val now = System.currentTimeMillis()
         val tempKey = randomLoginKey()
-        val trimmed = mobile.trim()
+        val trimmed = normalized
         val plain = JSONObject().put("mobile", trimmed).put("code", code.trim()).toString()
         val body = JSONObject()
             .put("plat", 1)
@@ -1014,7 +1018,7 @@ class KugouApiClient(
         /** 酷狗验证码发送失败文案。 */
         internal fun kugouSmsSendErrorMessage(status: Int, errorCode: Int, serverMessage: String): String = when {
             serverMessage.isNotBlank() -> serverMessage
-            errorCode == 20006 || errorCode == 20010 -> "手机号格式错误，请检查后重试"
+            errorCode == 20006 || errorCode == 20010 -> "验证码发送失败：请求参数被拒绝（错误码 $errorCode）"
             else -> "验证码发送失败（status=$status，error_code=$errorCode），请检查手机号"
         }
 

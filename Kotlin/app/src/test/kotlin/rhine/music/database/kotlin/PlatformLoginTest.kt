@@ -1,11 +1,16 @@
 package rhine.music.database.kotlin
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import rhine.music.database.kotlin.protocol.KugouApiClient
 import rhine.music.database.kotlin.protocol.neteaseLoginErrorMessage
+import rhine.music.database.kotlin.protocol.neteaseServerMessage
 import rhine.music.database.kotlin.protocol.neteaseSmsSendErrorMessage
+import rhine.music.database.kotlin.protocol.neteaseSmsSendPayload
+import rhine.music.database.kotlin.protocol.normalizePhone
 
 /** 登录改版涉及的纯函数：酷狗参数加密 / 脱敏 / 签名，以及两家的失败文案映射。 */
 class PlatformLoginTest {
@@ -57,10 +62,39 @@ class PlatformLoginTest {
         assertEquals("服务端文案", neteaseLoginErrorMessage(999, "服务端文案"))
     }
 
+    /** 发码接口只认 `cellphone`；传 `phone` 会被服务端一律判成 400 参数错误。 */
+    @Test
+    fun neteaseSmsSendPayloadUsesCellphone() {
+        val payload = neteaseSmsSendPayload("13800138000")
+        assertEquals("13800138000", payload.optString("cellphone"))
+        assertEquals("86", payload.optString("ctcode"))
+        assertTrue(payload.isNull("phone"))
+    }
+
+    @Test
+    fun neteaseServerMessageFallsBackToMsg() {
+        assertEquals("手机号码不符合规范", neteaseServerMessage(JSONObject().put("message", "手机号码不符合规范")))
+        assertEquals("参数错误", neteaseServerMessage(JSONObject().put("msg", "参数错误")))
+        assertEquals("", neteaseServerMessage(JSONObject()))
+    }
+
     @Test
     fun neteaseSmsErrorMessages() {
+        assertEquals("验证码发送失败：手机号码不符合规范（code=400）", neteaseSmsSendErrorMessage(400, "手机号码不符合规范"))
+        assertEquals("验证码发送失败：参数被拒绝（code=400），请确认手机号无误", neteaseSmsSendErrorMessage(400, ""))
         assertEquals("验证码发送过于频繁，请稍后再试", neteaseSmsSendErrorMessage(505, ""))
-        assertEquals("服务端文案", neteaseSmsSendErrorMessage(999, "服务端文案"))
+        assertEquals("验证码发送失败（code=999）", neteaseSmsSendErrorMessage(999, ""))
+    }
+
+    @Test
+    fun normalizePhoneAcceptsCommonForms() {
+        assertEquals("13800138000", normalizePhone("13800138000"))
+        assertEquals("13800138000", normalizePhone(" 138 0013 8000 "))
+        assertEquals("13800138000", normalizePhone("+86 138-0013-8000"))
+        assertEquals("13800138000", normalizePhone("8613800138000"))
+        assertNull(normalizePhone("12345"))
+        assertNull(normalizePhone("23800138000"))
+        assertNull(normalizePhone("1380013800a"))
     }
 
     @Test
@@ -72,7 +106,7 @@ class PlatformLoginTest {
 
     @Test
     fun kugouSmsSendErrorMessages() {
-        assertEquals("手机号格式错误，请检查后重试", KugouApiClient.kugouSmsSendErrorMessage(0, 20010, ""))
+        assertEquals("验证码发送失败：请求参数被拒绝（错误码 20010）", KugouApiClient.kugouSmsSendErrorMessage(0, 20010, ""))
         assertEquals("验证码发送失败（status=0，error_code=999），请检查手机号", KugouApiClient.kugouSmsSendErrorMessage(0, 999, ""))
     }
 }

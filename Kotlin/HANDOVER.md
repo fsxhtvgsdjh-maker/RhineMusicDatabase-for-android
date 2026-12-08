@@ -1,23 +1,39 @@
 # 交接文档 · RMDKOTLIN（android-kotlin）
 
-> 更新时间：2026-12-08 19:25
+> 更新时间：2026-12-08 21:30
 > 工作区：`E:/antigravity/upstream-v1.3.25/android-kotlin`（仓库根 `E:/antigravity/upstream-v1.3.25`）
 
 ---
 
 ## 1. 当前状态一句话
 
-RMDKOTLIN V1.3.0 正式版已签名出包（V1.0.0 曾在真机验证通过；V1.1.1 ~ V1.1.5 在 MuMu 模拟器验证；
+RMDKOTLIN V1.5 正式版已签名出包（V1.0.0 曾在真机验证通过；V1.1.1 ~ V1.1.5 在 MuMu 模拟器验证；
 V1.1.6 的 QQ / 波点扫码登录修复、V1.1.7 的红心跨平台修复、V1.1.8 的三个缺陷修复与喜欢按钮反馈均已在真机验证；
 V1.1.9 的透明主题、CD 盒透明度与歌曲目录滑动手感、V1.1.10 的发现页 Qt 窄屏改版、
 V1.2.0 的发现页布局优化与雷达歌单标签在 MuMu 模拟器验证；
 V1.3.0 的账号密码 / 短信验证码登录只验证了失败反馈，成功路径待真机或真实账号验证）；
+V1.4 的歌单同步 / 收藏 / 蓝牙媒体键 / 加载失败重试已在真机验证；
+V1.5 修复了网易云手机号发码一直报「手机号格式错误」的问题）；
 **下一步是 Vulkan 后端（尚未开始，有架构前提待决策）与背景架降级着色（见 4.3）**。
 
 ---
 
 ## 2. 本轮已完成
 
+### 2.0 V1.5（2026-12-08）网易云手机号登录修复
+
+- 版本号提升到 versionCode **124** / versionName **`V1.5`**。
+- **根因**：网易云发码接口 `/api/sms/captcha/sent` 的参数名必须是 `cellphone`，V1.3.0 起一直传的是 `phone`，
+  服务端对任何号码都返回 `{"msg":"参数错误","code":400}`，而 V1.4 把 400 一律显示成「手机号格式错误」——
+  表现就是「手机号登录一直提示手机号码格式不对」。实测同一号码：`phone` → 400 参数错误；`cellphone` → `{"code":200,"data":true}`；
+  真·格式错误才返回 `{"code":400,"message":"手机号码不符合规范"}`。
+- **修复**：
+  - 发码请求体改为 `cellphone` + `ctcode`（抽出 `neteaseSmsSendPayload`，单测锁死参数名）。
+  - 网易云 / 酷狗的手机号入口（发码、验证码登录、密码登录）统一先过 `normalizePhone`：
+    去掉空格 / 短横线 / `+86` 前缀，必须是 11 位且以 1 开头的数字，否则本地直接提示「请输入 11 位手机号（纯数字，可带 +86）」。
+  - 失败文案不再把所有参数错误都说成手机号格式问题：优先显示服务端原文（`message` 或 `msg`），并带上业务码。
+  - 酷狗发码失败文案同步改准（20006 / 20010 从「手机号格式错误」改为「请求参数被拒绝（错误码 N）」）。
+- 验证：临时探针实测网易云与酷狗服务端真实返回（探针已删除）；全量单测 122 项 0 失败。改动文件见 7.13。
 ### 2.0 V1.4（2026-12-08）歌单同步 / 收藏 / 蓝牙 / 失败重试 / 心形统一
 
 - 版本号提升到 versionCode **123** / versionName **`V1.4`**。
@@ -436,14 +452,16 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 
 ### 4.4 正式包状态
 
-`output/RMDKOTLIN.V1.4-android-arm64-v8a-signed.apk`（43,673,865 字节，versionCode **123** / **V1.4**）
+`output/RMDKOTLIN.V1.5-android-arm64-v8a-signed.apk`（43,673,865 字节，versionCode **124** / **V1.5**）
 
-- 在 V1.3.0 基础上加入：QQ 歌单同步、发现页「我的歌单 / 收藏歌单」、蓝牙媒体按键、加载失败重试与设置项、
-  歌单收藏按钮（发现页 / 搜索页 / 播放队列）、心形样式统一、歌单删除修复（QQ + 网易云）
+- 在 V1.4 基础上加入：网易云手机号发码修复（`cellphone` 参数名）、手机号本地校验、失败文案改准
 - 签名校验通过：`CN=RMDKOTLIN, OU=Rhine Lab, O=Rhine Lab, C=CN`，
   证书 SHA-256 `2936b1d9…e3d70a`（与 2.2 的发布密钥一致，可直接覆盖升级）
-- 包 SHA-256：`58eef01c9ab032127f4a798eafa8c46ce01eb759f4c20ff5b39544baa6e28e3c`
-- 全量单测 119 项 0 失败
+- 包 SHA-256：`7e4acb1098df6f0873874c83e70241d2e87dc1ab90d29d542accf4abad4f7124`
+- 全量单测 122 项 0 失败
+
+上一版：`output/RMDKOTLIN.V1.4-android-arm64-v8a-signed.apk`（43,673,865 字节，versionCode 123 / V1.4，
+包 SHA-256 `58eef01c…e28e3c`）
 
 ---
 
@@ -672,8 +690,17 @@ cp app/build/outputs/apk/release/app-release.apk \
 | `.../MainActivity.kt` | 各平台歌单接线、门控、失败重试、版本兜底 |
 | `app/src/test/.../PlatformLoginTest.kt`（新） | 登录纯函数回归 |
 
+### 7.13 本轮（V1.5）改动文件清单
+
+| 文件 | 改动 |
+|---|---|
+| `app/build.gradle.kts` | versionCode 124 / versionName `V1.5` |
+| `.../protocol/NeteaseApiClient.kt` | 发码改用 `cellphone`；新增 `neteaseSmsSendPayload` / `neteaseServerMessage`；三处手机号入口加 `normalizePhone` |
+| `.../protocol/KugouApiClient.kt` | 发码 / 验证码登录加 `normalizePhone`；20006 / 20010 文案改准 |
+| `app/src/test/.../PlatformLoginTest.kt` | 新增参数名 / 服务端文案 / 号码规范化三组断言 |
 **产物与临时文件**
-- `output/RMDKOTLIN.V1.4-android-arm64-v8a-signed.apk` — 正式版交付物（本轮）
+- `output/RMDKOTLIN.V1.5-android-arm64-v8a-signed.apk` — 正式版交付物（本轮）
+- `output/RMDKOTLIN.V1.4-android-arm64-v8a-signed.apk` — 上一版正式包
 - `output/RMDKOTLIN.V1.3.0-android-arm64-v8a-signed.apk` — 上一版正式包
 - `output/RMDKOTLIN.V1.2.0-android-arm64-v8a-signed.apk` — 上一版正式包
 - `output/RMDKOTLIN.V1.1.10-android-arm64-v8a-signed.apk` — 更早一版正式包
