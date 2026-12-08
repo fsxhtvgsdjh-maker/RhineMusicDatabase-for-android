@@ -49,6 +49,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -2084,6 +2086,81 @@ fun PlatformPickerOverlay(
     }
 }
 
+/** 登录浮层内的结果反馈：成功 / 失败 + 文案。 */
+data class LoginFeedback(val message: String, val isError: Boolean)
+
+/** 登录浮层支持的登录方式。 */
+private enum class LoginMode(val label: String) {
+    QR("扫码"),
+    PASSWORD("账号密码"),
+    SMS("验证码"),
+}
+
+/** 登录浮层的单行输入框：空值时显示占位文案，密码用掩码显示。 */
+@Composable
+private fun LoginField(
+    value: String,
+    placeholder: String,
+    colors: RhineColors,
+    fonts: RhineFonts,
+    onValueChange: (String) -> Unit,
+    mask: Boolean = false,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.paper)
+            .border(0.7.dp, colors.line)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+    ) {
+        if (value.isEmpty()) {
+            Text(
+                text = placeholder,
+                color = colors.muted,
+                fontFamily = fonts.regular,
+                fontSize = 11.sp,
+            )
+        }
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            visualTransformation = if (mask) PasswordVisualTransformation() else VisualTransformation.None,
+            textStyle = TextStyle(
+                color = colors.ink,
+                fontFamily = fonts.regular,
+                fontSize = 11.sp,
+            ),
+            cursorBrush = SolidColor(colors.amber),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+/** 登录浮层的操作按钮：不可用时置灰且不响应点击。 */
+@Composable
+private fun LoginActionButton(
+    label: String,
+    enabled: Boolean,
+    colors: RhineColors,
+    fonts: RhineFonts,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .background(if (enabled) colors.amber else colors.line)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+    ) {
+        Text(
+            text = label,
+            color = if (enabled) colors.paper else colors.muted,
+            fontFamily = fonts.bold,
+            fontSize = 11.sp,
+        )
+    }
+}
+
 @Composable
 fun PlatformLoginOverlay(
     colors: RhineColors,
@@ -2091,16 +2168,35 @@ fun PlatformLoginOverlay(
     platform: MusicPlatform,
     qrBitmap: Bitmap?,
     statusText: String,
+    feedback: LoginFeedback?,
+    busy: Boolean,
+    supportsPassword: Boolean,
+    supportsSms: Boolean,
+    smsCooldownSeconds: Int,
     onRefreshQr: () -> Unit,
     onImportCookie: (String) -> Unit,
+    onPasswordLogin: (String, String) -> Unit,
+    onSendSms: (String) -> Unit,
+    onSmsLogin: (String, String) -> Unit,
     onClose: () -> Unit,
 ) {
     var cookieInput by remember { mutableStateOf("") }
+    var accountInput by remember { mutableStateOf("") }
+    var secretInput by remember { mutableStateOf("") }
+    var smsCodeInput by remember { mutableStateOf("") }
+    var mode by remember(platform, supportsPassword, supportsSms) { mutableStateOf(LoginMode.QR) }
     val placeholderHint = when (platform) {
         MusicPlatform.QQ -> "uin=123456; qm_keyst=..."
         MusicPlatform.KUGOU -> "userid=123456; token=..."
         MusicPlatform.BODIAN -> "bodian_uid=...; bodian_token=..."
         else -> "MUSIC_U=...;"
+    }
+    val modes = remember(supportsPassword, supportsSms) {
+        buildList {
+            add(LoginMode.QR)
+            if (supportsPassword) add(LoginMode.PASSWORD)
+            if (supportsSms) add(LoginMode.SMS)
+        }
     }
 
     Box(
@@ -2141,7 +2237,7 @@ fun PlatformLoginOverlay(
                         fontSize = 9.sp,
                     )
                     Text(
-                        text = "${platform.displayName}扫码登录",
+                        text = "${platform.displayName}${mode.label}登录",
                         color = colors.ink,
                         fontFamily = fonts.bold,
                         fontSize = 18.sp,
@@ -2157,109 +2253,198 @@ fun PlatformLoginOverlay(
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
 
-            Box(
-                modifier = Modifier
-                    .size(188.dp)
-                    .background(colors.raised)
-                    .border(1.dp, colors.line)
-                    .clickable(onClick = onRefreshQr),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (qrBitmap != null && !qrBitmap.isRecycled) {
-                    Image(
-                        bitmap = qrBitmap.asImageBitmap(),
-                        contentDescription = "${platform.displayName}登录二维码",
+            if (modes.size > 1) {
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    modes.forEach { item ->
+                        val selected = item == mode
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .background(if (selected) colors.raised else colors.surface)
+                                .border(0.7.dp, if (selected) colors.amber else colors.line)
+                                .clickable { mode = item }
+                                .padding(vertical = 9.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = item.label,
+                                color = if (selected) colors.ink else colors.muted,
+                                fontFamily = if (selected) fonts.bold else fonts.regular,
+                                fontSize = 11.sp,
+                            )
+                        }
+                        if (item != modes.last()) Spacer(Modifier.width(6.dp))
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+            }
+
+            when (mode) {
+                LoginMode.QR -> {
+                    Box(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .padding(8.dp),
-                    )
-                } else {
+                            .size(188.dp)
+                            .background(colors.raised)
+                            .border(1.dp, colors.line)
+                            .clickable(onClick = onRefreshQr),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (qrBitmap != null && !qrBitmap.isRecycled) {
+                            Image(
+                                bitmap = qrBitmap.asImageBitmap(),
+                                contentDescription = "${platform.displayName}登录二维码",
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(8.dp),
+                            )
+                        } else {
+                            Text(
+                                text = "点击生成二维码",
+                                color = colors.muted,
+                                fontFamily = fonts.regular,
+                                fontSize = 11.sp,
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
                     Text(
-                        text = "点击生成二维码",
+                        text = statusText,
+                        color = colors.amber,
+                        fontFamily = fonts.regular,
+                        fontSize = 11.5.sp,
+                    )
+
+                    Spacer(Modifier.height(16.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(0.7.dp)
+                            .background(colors.line),
+                    )
+                    Spacer(Modifier.height(12.dp))
+
+                    Text(
+                        text = "或直接粘贴 ${platform.displayName} 凭据导入会话：",
                         color = colors.muted,
                         fontFamily = fonts.regular,
-                        fontSize = 11.sp,
+                        fontSize = 10.sp,
+                        modifier = Modifier.fillMaxWidth(),
                     )
+                    Spacer(Modifier.height(6.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .background(colors.paper)
+                                .border(0.7.dp, colors.line)
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                        ) {
+                            if (cookieInput.isEmpty()) {
+                                Text(
+                                    text = placeholderHint,
+                                    color = colors.muted,
+                                    fontFamily = fonts.regular,
+                                    fontSize = 11.sp,
+                                )
+                            }
+                            BasicTextField(
+                                value = cookieInput,
+                                onValueChange = { cookieInput = it },
+                                singleLine = true,
+                                textStyle = TextStyle(
+                                    color = colors.ink,
+                                    fontFamily = fonts.regular,
+                                    fontSize = 11.sp,
+                                ),
+                                cursorBrush = SolidColor(colors.amber),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        LoginActionButton("导入", cookieInput.isNotBlank(), colors, fonts) {
+                            onImportCookie(cookieInput)
+                        }
+                    }
+                }
+
+                LoginMode.PASSWORD -> {
+                    LoginField(accountInput, "手机号 / 账号", colors, fonts, { accountInput = it })
+                    Spacer(Modifier.height(8.dp))
+                    LoginField(secretInput, "密码", colors, fonts, { secretInput = it }, mask = true)
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        LoginActionButton(
+                            if (busy) "登录中…" else "登录",
+                            !busy && accountInput.isNotBlank() && secretInput.isNotBlank(),
+                            colors,
+                            fonts,
+                        ) {
+                            onPasswordLogin(accountInput.trim(), secretInput)
+                        }
+                    }
+                }
+
+                LoginMode.SMS -> {
+                    LoginField(accountInput, "手机号", colors, fonts, { accountInput = it })
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            LoginField(smsCodeInput, "短信验证码", colors, fonts, { smsCodeInput = it })
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        LoginActionButton(
+                            when {
+                                busy -> "发送中…"
+                                smsCooldownSeconds > 0 -> "${smsCooldownSeconds}s 后重发"
+                                else -> "获取验证码"
+                            },
+                            !busy && smsCooldownSeconds <= 0 && accountInput.isNotBlank(),
+                            colors,
+                            fonts,
+                        ) {
+                            onSendSms(accountInput.trim())
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        LoginActionButton(
+                            if (busy) "登录中…" else "登录",
+                            !busy && accountInput.isNotBlank() && smsCodeInput.isNotBlank(),
+                            colors,
+                            fonts,
+                        ) {
+                            onSmsLogin(accountInput.trim(), smsCodeInput.trim())
+                        }
+                    }
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
-
-            Text(
-                text = statusText,
-                color = colors.amber,
-                fontFamily = fonts.regular,
-                fontSize = 11.5.sp,
-            )
-
-            Spacer(Modifier.height(16.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(0.7.dp)
-                    .background(colors.line),
-            )
-            Spacer(Modifier.height(12.dp))
-
-            Text(
-                text = "或直接粘贴 ${platform.displayName} 凭据导入会话：",
-                color = colors.muted,
-                fontFamily = fonts.regular,
-                fontSize = 10.sp,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(6.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .background(colors.paper)
-                        .border(0.7.dp, colors.line)
-                        .padding(horizontal = 10.dp, vertical = 10.dp),
-                ) {
-                    if (cookieInput.isEmpty()) {
-                        Text(
-                            text = placeholderHint,
-                            color = colors.muted,
-                            fontFamily = fonts.regular,
-                            fontSize = 11.sp,
-                        )
-                    }
-                    BasicTextField(
-                        value = cookieInput,
-                        onValueChange = { cookieInput = it },
-                        singleLine = true,
-                        textStyle = TextStyle(
-                            color = colors.ink,
-                            fontFamily = fonts.regular,
-                            fontSize = 11.sp,
-                        ),
-                        cursorBrush = SolidColor(colors.amber),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                Box(
-                    modifier = Modifier
-                        .background(colors.amber)
-                        .clickable {
-                            if (cookieInput.isNotBlank()) onImportCookie(cookieInput)
-                        }
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                ) {
-                    Text(
-                        text = "导入",
-                        color = colors.paper,
-                        fontFamily = fonts.bold,
-                        fontSize = 11.sp,
-                    )
-                }
+            if (feedback != null) {
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = feedback.message,
+                    color = if (feedback.isError) RhineLikeFailRed else colors.amber,
+                    fontFamily = fonts.regular,
+                    fontSize = 11.5.sp,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
     }

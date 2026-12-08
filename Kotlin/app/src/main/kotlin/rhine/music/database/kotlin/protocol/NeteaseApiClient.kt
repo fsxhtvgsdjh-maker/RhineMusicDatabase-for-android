@@ -12,6 +12,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -91,6 +92,50 @@ class NeteaseApiClient(
         val nickname = profile?.optString("nickname").orEmpty().ifBlank { "云音乐用户 $uid" }
         val avatar = profile?.optString("avatarUrl").orEmpty()
         NeteaseAccount(uid = uid, nickname = nickname, avatarUrl = avatar)
+    }
+
+    /** 手机号 + 密码登录（weapi `/api/login/cellphone`，密码按 md5 十六进制提交）。 */
+    suspend fun loginWithPassword(phone: String, password: String): PlatformLoginResult = withContext(Dispatchers.IO) {
+        val payload = JSONObject()
+            .put("phone", phone.trim())
+            .put("password", loginMd5Hex(password))
+            .put("countrycode", "86")
+            .put("rememberLogin", "true")
+        loginByCellphone(payload, "密码登录", sms = false)
+    }
+
+    /** 发送登录短信验证码（weapi `/api/sms/captcha/sent`）。 */
+    suspend fun sendLoginSms(phone: String): PlatformLoginResult = withContext(Dispatchers.IO) {
+        val resp = runCatching {
+            weapiPost("/api/sms/captcha/sent", JSONObject().put("phone", phone.trim()).put("ctcode", "86"))
+        }.getOrNull() ?: return@withContext PlatformLoginResult(false, "网络请求失败，请检查网络")
+        val code = resp.optInt("code", -1)
+        if (code == 200) {
+            PlatformLoginResult(true, "验证码已发送，请查看手机短信")
+        } else {
+            PlatformLoginResult(false, neteaseSmsSendErrorMessage(code, resp.optString("message")))
+        }
+    }
+
+    /** 手机号 + 短信验证码登录。 */
+    suspend fun loginWithSms(phone: String, code: String): PlatformLoginResult = withContext(Dispatchers.IO) {
+        val payload = JSONObject()
+            .put("phone", phone.trim())
+            .put("captcha", code.trim())
+            .put("countrycode", "86")
+            .put("rememberLogin", "true")
+        loginByCellphone(payload, "验证码登录", sms = true)
+    }
+
+    /** 手机号登录统一出口：成功时 weapi 已把 Set-Cookie 合并进 cookieJar。 */
+    private fun loginByCellphone(payload: JSONObject, label: String, sms: Boolean): PlatformLoginResult {
+        val resp = runCatching { weapiPost("/api/login/cellphone", payload) }.getOrNull()
+            ?: return PlatformLoginResult(false, "网络请求失败，请检查网络")
+        val code = resp.optInt("code", -1)
+        if (code != 200 || !hasLoginCookie()) {
+            return PlatformLoginResult(false, neteaseLoginErrorMessage(code, resp.optString("message"), sms))
+        }
+        return PlatformLoginResult(true, "${label}成功", getCookieString())
     }
 
     suspend fun createQrLogin(): NeteaseQrSession = withContext(Dispatchers.IO) {
@@ -1003,4 +1048,30 @@ class NeteaseApiClient(
             return if (https.contains("126.net") && !https.contains("?")) "$https?param=512y512" else https
         }
     }
+}
+
+/** 登录密码按 md5 十六进制提交（网易云手机号登录约定）。 */
+private fun loginMd5Hex(value: String): String {
+    val digest = MessageDigest.getInstance("MD5").digest(value.toByteArray(Charsets.UTF_8))
+    return digest.joinToString("") { "%02x".format(it) }
+}
+
+/** 手机号登录失败文案：优先用已知的网易云业务码，兜底用服务端 message。 */
+internal fun neteaseLoginErrorMessage(code: Int, serverMessage: String, sms: Boolean = false): String = when (code) {
+    400 -> "参数错误，请检查手机号"
+    501 -> "账号不存在"
+    502 -> if (sms) "验证码错误" else "密码错误"
+    503, 509 -> if (sms) "验证码错误或已过期，请重新获取" else "密码错误次数过多，请稍后再试"
+    401 -> "登录已失效，请重新登录"
+    461 -> "需要完成安全验证，请改用扫码登录"
+    250 -> if (sms) "登录失败，请检查手机号或验证码" else "登录失败，请检查账号或密码"
+    else -> serverMessage.ifBlank { "登录失败（code=$code）" }
+}
+
+/** 验证码发送失败文案。 */
+internal fun neteaseSmsSendErrorMessage(code: Int, serverMessage: String): String = when (code) {
+    400 -> "手机号格式错误"
+    505 -> "验证码发送过于频繁，请稍后再试"
+    501 -> "该手机号未注册"
+    else -> serverMessage.ifBlank { "验证码发送失败（code=$code）" }
 }

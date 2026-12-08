@@ -1,21 +1,41 @@
 # 交接文档 · RMDKOTLIN（android-kotlin）
 
-> 更新时间：2026-12-08 11:52
+> 更新时间：2026-12-08 19:25
 > 工作区：`E:/antigravity/upstream-v1.3.25/android-kotlin`（仓库根 `E:/antigravity/upstream-v1.3.25`）
 
 ---
 
 ## 1. 当前状态一句话
 
-RMDKOTLIN V1.2.0 正式版已签名出包（V1.0.0 曾在真机验证通过；V1.1.1 ~ V1.1.5 在 MuMu 模拟器验证；
+RMDKOTLIN V1.3.0 正式版已签名出包（V1.0.0 曾在真机验证通过；V1.1.1 ~ V1.1.5 在 MuMu 模拟器验证；
 V1.1.6 的 QQ / 波点扫码登录修复、V1.1.7 的红心跨平台修复、V1.1.8 的三个缺陷修复与喜欢按钮反馈均已在真机验证；
 V1.1.9 的透明主题、CD 盒透明度与歌曲目录滑动手感、V1.1.10 的发现页 Qt 窄屏改版、
-V1.2.0 的发现页布局优化与雷达歌单标签在 MuMu 模拟器验证）；
+V1.2.0 的发现页布局优化与雷达歌单标签在 MuMu 模拟器验证；
+V1.3.0 的账号密码 / 短信验证码登录只验证了失败反馈，成功路径待真机或真实账号验证）；
 **下一步是 Vulkan 后端（尚未开始，有架构前提待决策）与背景架降级着色（见 4.3）**。
 
 ---
 
 ## 2. 本轮已完成
+
+### 2.0 V1.3.0（2026-12-08）登录方式改版：账号密码 + 短信验证码
+
+- 版本号提升到 versionCode **122** / versionName **`V1.3.0`**（新增登录方式按次版本号走）。
+- **范围**：网易云、酷狗两个平台；波点与 QQ 音乐找不到可用的密码 / 验证码登录协议，保留扫码。
+- **登录浮层**（`ui/TabScreens.kt` 的 `PlatformLoginOverlay`）：新增方式切换（扫码 / 账号密码 / 验证码）、
+  单行输入框（密码掩码）、操作按钮（不可用时置灰）、验证码 60 秒倒计时、结果反馈行（失败红字、成功琥珀色）。
+- **网易云**（`protocol/NeteaseApiClient.kt`）：`loginWithPassword`（weapi `/api/login/cellphone`，密码 md5）、
+  `sendLoginSms`（weapi `/api/sms/captcha/sent`）、`loginWithSms`（验证码登录）；失败按业务码映射文案，验证码与密码分开提示。
+- **酷狗**（`protocol/KugouApiClient.kt`）：`loginWithPassword`（网关 `/v9/login_by_pwd` + `x-router`）、
+  `sendLoginSms`（网关 `/v7/send_mobile_code`）、`loginWithSms`（`loginserviceretry.kugou.com/v7/login_by_verifycode`）；
+  参数走 AES/CBC/PKCS7（随机 16 位 key → md5 作 key、末 16 位作 IV）与 RSA 原始模幂，JSON body 原样参与 android 签名。
+  - **踩坑**：`login.user.kugou.com` 的 HTTPS 证书不受信任，登录与发码都必须走 `gateway.kugou.com` 并带 `x-router` 头；
+    参考实现里 `login_by_pwd` 没写 baseURL，默认就是网关。
+- **反馈**：成功 → 浮层显示成功文案、落库凭据、1.2 秒后自动关闭并刷新数据；失败 → 浮层红字 + 状态文案。
+- 验证：模拟器上用酷狗实测密码登录与发码的失败反馈（服务端 `error_code` 20028 / 20010）；
+  网易云用临时探针单测真实调用三条失败路径（400 参数错误 / 400 手机号格式错误 / 503 验证码错误），探针已删除；
+  新增 `PlatformLoginTest` 覆盖 AES / RSA / 脱敏 / 签名与两家的失败文案；全量单测通过。
+- **未验证**：两个平台的成功登录路径（需要真实账号或手机验证码）。改动文件见 7.10。
 
 ### 2.0 V1.2.0（2026-12-08）
 
@@ -373,13 +393,13 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 
 ### 4.4 正式包状态
 
-`output/RMDKOTLIN.V1.2.0-android-arm64-v8a-signed.apk`（43,575,509 字节，versionCode **121** / **V1.2.0**）
+`output/RMDKOTLIN.V1.3.0-android-arm64-v8a-signed.apk`（43,624,661 字节，versionCode **122** / **V1.3.0**）
 
-- 在 V1.1.10 基础上加入：发现页布局优化（封面占满卡宽 / 序号与「▶ 全部」角标 / 标签吸顶 / 页眉收紧）+ 雷达歌单标签
+- 在 V1.2.0 基础上加入：网易云与酷狗的账号密码登录、手机号短信验证码登录，以及登录成功 / 失败反馈
 - 签名校验通过：`CN=RMDKOTLIN, OU=Rhine Lab, O=Rhine Lab, C=CN`，
   证书 SHA-256 `2936b1d9…e3d70a`（与 2.2 的发布密钥一致，可直接覆盖升级）
-- 包 SHA-256：`5753e93eb8d22981537be931d121f082c8879d5d0c0e522e608be51574bc1ce5`
-- 全量单测 110 项 0 失败；MuMu 模拟器（1440×2560）验证通过，真机未验证
+- 包 SHA-256：`8a0728342bc679c17cef7c03c1cca63f74bad3b8f7c85329aa5c7fd15ee0f1d3`
+- 全量单测 119 项 0 失败；失败反馈已在 MuMu 模拟器（酷狗）与真实请求探针（网易云）验证，成功登录路径未验证
 
 ---
 
@@ -567,9 +587,22 @@ cp app/build/outputs/apk/release/app-release.apk \
 | `.../ui/DiscoverScreen.kt` | 页眉并入 `LazyColumn`、标签改 `stickyHeader` 吸顶；封面占满卡宽（169pt）；新增 `DiscoverIndexBadge` / `DiscoverPlayBadge` 角标；精选卡标题区放宽到 236pt；页眉留白收紧 |
 | `.../MainActivity.kt` | `discoverTabsFor` 增加 `radar` 标签（网易云七标签）；`DiscoverTabHost` 新增雷达歌单状态与按需拉取、条目派生、标题 / 工具 / 状态；版本兜底 `V1.2.0` |
 
+### 7.10 本轮（V1.3.0）登录方式改版改动文件清单
+
+| 文件 | 改动 |
+|---|---|
+| `app/build.gradle.kts` | versionCode 122 / versionName `V1.3.0` |
+| `.../protocol/MusicModels.kt` | 新增 `PlatformLoginResult` |
+| `.../protocol/NeteaseApiClient.kt` | 密码 / 验证码登录与发码；失败文案映射（验证码与密码分开） |
+| `.../protocol/KugouApiClient.kt` | AES / RSA 登录加密与三个登录接口；错误码文案 |
+| `.../ui/TabScreens.kt` | 登录浮层方式切换、输入框、按钮、结果反馈 |
+| `.../MainActivity.kt` | `LoginOverlayHost` 接入三种登录动作、成功落库与自动关闭、验证码倒计时 |
+| `app/src/test/.../PlatformLoginTest.kt`（新） | 登录纯函数与文案回归 |
+
 **产物与临时文件**
-- `output/RMDKOTLIN.V1.2.0-android-arm64-v8a-signed.apk` — 正式版交付物（本轮）
-- `output/RMDKOTLIN.V1.1.10-android-arm64-v8a-signed.apk` — 上一版正式包
+- `output/RMDKOTLIN.V1.3.0-android-arm64-v8a-signed.apk` — 正式版交付物（本轮）
+- `output/RMDKOTLIN.V1.2.0-android-arm64-v8a-signed.apk` — 上一版正式包
+- `output/RMDKOTLIN.V1.1.10-android-arm64-v8a-signed.apk` — 更早一版正式包
 - `output/RMDKOTLIN.V1.1.8-android-arm64-v8a-signed.apk` — 上一版正式包
 - `output/RMDKOTLIN.V1.1.7-android-arm64-v8a-signed.apk` — 上一版正式包（红心跨平台修复）
 - `output/RMDKOTLIN.V1.1.6-android-arm64-v8a-signed.apk` — 更早一版正式包

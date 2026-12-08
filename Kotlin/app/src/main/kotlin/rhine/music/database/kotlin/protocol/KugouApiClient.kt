@@ -5,14 +5,24 @@ import java.util.Base64
 import java.util.zip.Inflater
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.math.BigInteger
 import java.net.URLEncoder
+import java.security.KeyFactory
 import java.security.MessageDigest
+import java.security.interfaces.RSAPublicKey
+import java.security.spec.X509EncodedKeySpec
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
+import kotlin.random.Random
 
 /**
  * 纯 Kotlin 酷狗音乐协议客户端（对标 Rhine-Plugin-Market plugins/kugou/plugin.cjs）。
@@ -489,6 +499,133 @@ class KugouApiClient(
         return ""
     }
 
+    /** 手机号 + 密码登录（`/v9/login_by_pwd`，参数经 AES + RSA 加密）。 */
+    suspend fun loginWithPassword(username: String, password: String): PlatformLoginResult = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val tempKey = randomLoginKey()
+        val plain = JSONObject()
+            .put("pwd", password)
+            .put("code", "")
+            .put("clienttime_ms", now)
+            .toString()
+        val body = JSONObject()
+            .put("plat", 1)
+            .put("support_multi", 1)
+            .put("clienttime_ms", now)
+            .put("t1", LOGIN_T1)
+            .put("t2", LOGIN_T2)
+            .put("t3", LOGIN_T3)
+            .put("username", username.trim())
+            .put("params", aesEncryptHex(plain, tempKey))
+            .put("pk", rsaRawEncryptHex(JSONObject().put("clienttime_ms", now).put("key", tempKey).toString()))
+            .toString()
+        val resp = runCatching {
+            loginPost(LOGIN_GATEWAY_ORIGIN, "/v9/login_by_pwd", body, mapOf("x-router" to "login.user.kugou.com"))
+        }.getOrNull() ?: return@withContext PlatformLoginResult(false, "网络请求失败，请检查网络")
+        parseLoginResponse(resp, tempKey, "密码登录")
+    }
+
+    /** 发送登录短信验证码（`/v7/send_mobile_code`）。 */
+    suspend fun sendLoginSms(mobile: String): PlatformLoginResult = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("businessid", 5)
+            .put("mobile", mobile.trim())
+            .put("plat", 3)
+            .toString()
+        val resp = runCatching {
+            loginPost(LOGIN_GATEWAY_ORIGIN, "/v7/send_mobile_code", body, mapOf("x-router" to "login.user.kugou.com"))
+        }.getOrNull() ?: return@withContext PlatformLoginResult(false, "网络请求失败，请检查网络")
+        val status = resp.optInt("status", -1)
+        if (status == 1) {
+            PlatformLoginResult(true, "验证码已发送，请查看手机短信")
+        } else {
+            PlatformLoginResult(false, kugouSmsSendErrorMessage(status, resp.optInt("error_code", 0), resp.optString("message")))
+        }
+    }
+
+    /** 手机号 + 短信验证码登录（`/v7/login_by_verifycode`）。 */
+    suspend fun loginWithSms(mobile: String, code: String): PlatformLoginResult = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val tempKey = randomLoginKey()
+        val trimmed = mobile.trim()
+        val plain = JSONObject().put("mobile", trimmed).put("code", code.trim()).toString()
+        val body = JSONObject()
+            .put("plat", 1)
+            .put("support_multi", 1)
+            .put("t1", 0)
+            .put("t2", 0)
+            .put("clienttime_ms", now)
+            .put("mobile", maskLoginMobile(trimmed))
+            .put("key", signParamsKey(now, appid, clientVer))
+            .put("pk", rsaRawEncryptHex(JSONObject().put("clienttime_ms", now).put("key", tempKey).toString()))
+            .put("params", aesEncryptHex(plain, tempKey))
+            .put("t3", LOGIN_T3)
+            .toString()
+        val resp = runCatching {
+            loginPost(
+                LOGIN_RETRY_ORIGIN,
+                "/v7/login_by_verifycode",
+                body,
+                mapOf("support-calm" to "1", "User-Agent" to LOGIN_SMS_UA),
+            )
+        }.getOrNull() ?: return@withContext PlatformLoginResult(false, "网络请求失败，请检查网络")
+        parseLoginResponse(resp, tempKey, "验证码登录")
+    }
+
+    /** 登录接口统一出口：查询参数带 android 签名，JSON body 原样参与签名。 */
+    private fun loginPost(origin: String, path: String, body: String, extraHeaders: Map<String, String>): JSONObject {
+        val ts = (System.currentTimeMillis() / 1000L).toString()
+        val params = linkedMapOf(
+            "dfid" to dfid,
+            "mid" to mid,
+            "uuid" to "-",
+            "appid" to appid.toString(),
+            "clientver" to clientVer.toString(),
+            "clienttime" to ts,
+        )
+        params["signature"] = signatureAndroidParams(params, body)
+        val qs = params.entries.joinToString("&") { "${it.key}=${urlEnc(it.value)}" }
+        val builder = Request.Builder()
+            .url("$origin$path?$qs")
+            .header("User-Agent", LOGIN_UA)
+            .header("dfid", dfid)
+            .header("mid", mid)
+            .header("clienttime", ts)
+            .header("kg-rc", "1")
+            .header("kg-thash", "5d816a0")
+            .header("kg-rec", "1")
+            .header("kg-rf", "B9EDA08A64250DEFFBCADDEE00F8F25F")
+        extraHeaders.forEach { (name, value) -> builder.header(name, value) }
+        val request = builder.post(body.toRequestBody("application/json".toMediaType())).build()
+        client.newCall(request).execute().use { res ->
+            val raw = res.body?.string().orEmpty()
+            return if (raw.trimStart().startsWith("{")) JSONObject(raw) else JSONObject()
+        }
+    }
+
+    /** 解析登录响应：`status=1` 时凭据在 `data.secu_params`（AES 加密）或直接给出。 */
+    private fun parseLoginResponse(resp: JSONObject, tempKey: String, label: String): PlatformLoginResult {
+        val status = resp.optInt("status", -1)
+        if (status != 1) {
+            return PlatformLoginResult(false, kugouLoginErrorMessage(status, resp.optInt("error_code", 0), resp.optString("message")))
+        }
+        val data = resp.optJSONObject("data") ?: return PlatformLoginResult(false, "登录响应缺少凭据数据")
+        val decrypted = data.optString("secu_params").takeIf { it.isNotBlank() }
+            ?.let { runCatching { aesDecryptHex(it, tempKey) }.getOrNull() }
+        val decryptedJson = decrypted?.takeIf { it.trimStart().startsWith("{") }
+            ?.let { runCatching { JSONObject(it) }.getOrNull() }
+        val token = data.optString("token")
+            .ifBlank { decryptedJson?.optString("token").orEmpty() }
+            .ifBlank { decrypted?.takeIf { decryptedJson == null }.orEmpty() }
+        val userId = data.optLong("userid", 0L).takeIf { it > 0L }
+            ?: decryptedJson?.optLong("userid", 0L)?.takeIf { it > 0L }
+            ?: 0L
+        if (token.isBlank() || userId <= 0L) return PlatformLoginResult(false, "登录成功但未取到凭据")
+        val credential = "userid=$userId; token=$token; dfid=$dfid"
+        setCredentialCookie(credential)
+        return PlatformLoginResult(true, "${label}成功", credential)
+    }
+
     suspend fun createQrLogin(): NeteaseQrSession = withContext(Dispatchers.IO) {
         val params = linkedMapOf(
             "appid" to "1001",
@@ -799,6 +936,86 @@ class KugouApiClient(
         fun md5Hex(input: String): String {
             val digest = MessageDigest.getInstance("MD5").digest(input.toByteArray(Charsets.UTF_8))
             return digest.joinToString("") { "%02x".format(it) }
+        }
+
+        /** 登录接口固定指纹串（与酷狗客户端一致）。 */
+        private const val LOGIN_T1 =
+            "562a6f12a6e803453647d16a08f5f0c2ff7eee692cba2ab74cc4c8ab47fc467561a7c6b586ce7dc46a63613b246737c03a1dc8f8d162d8ce1d2c71893d19f1d4b797685a4c6d3d81341cbde65e488c4829a9b4d42ef2df470eb102979fa5adcdd9b4eecfea8b909ff7599abeb49867640f10c3c70fc444effca9d15db44a9a6c907731e2bb0f22cd9b3536380169995693e5f0e2424e3378097d3813186e3fe96bbe7023808a0981b4e2b6135a76faac"
+        private const val LOGIN_T2 =
+            "31c4daf4cf480169ccea1cb7d4a209295865a9d2b788510301694db229b87807469ea0d41b4d4b9173c2151da7294aeebfc9738df154bbdf11a4e117bb5dff6a3af8ce5ce333e681c1f29a44038f27567d58992eb81283e080778ac77db1400fdf49b7cf7e26be2e5af4da7830cc3be4"
+        private const val LOGIN_T3 = "MCwwLDAsMCwwLDAsMCwwLDA="
+        private const val LOGIN_UA = "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi"
+        private const val LOGIN_SMS_UA = "Android16-1070-11440-130-0-LOGIN-wifi"
+        private const val LOGIN_GATEWAY_ORIGIN = "https://gateway.kugou.com"
+        private const val LOGIN_RETRY_ORIGIN = "https://loginserviceretry.kugou.com"
+        private const val PUBLIC_RAS_KEY =
+            "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDIAG7QOELSYoIJvTFJhMpe1s/gbjDJX51HBNnEl5HXqTW6lQ7LC8jr9fWZTwusknp+sVGzwd40MwP6U5yDE27M/X1+UR4tvOGOqp94TJtQ1EPnWGWXngpeIW5GxoQGao1rmYWAu6oi1z9XkChrsUdC6DJE5E221wf/4WLFxwAtRQIDAQAB"
+
+        /** 登录参数加密用的随机 16 位小写 key。 */
+        internal fun randomLoginKey(): String {
+            val pool = "abcdefghijklmnopqrstuvwxyz0123456789"
+            return (1..16).map { pool[Random.nextInt(pool.length)] }.joinToString("")
+        }
+
+        /** AES/CBC/PKCS7：key = md5(tempKey)，iv = key 末 16 字符，输出十六进制。 */
+        internal fun aesEncryptHex(plain: String, tempKey: String): String {
+            val cipher = loginAesCipher(Cipher.ENCRYPT_MODE, tempKey)
+            val out = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+            return out.joinToString("") { "%02x".format(it) }
+        }
+
+        /** 与 [aesEncryptHex] 对应的解密。 */
+        internal fun aesDecryptHex(hex: String, tempKey: String): String {
+            val cipher = loginAesCipher(Cipher.DECRYPT_MODE, tempKey)
+            val bytes = ByteArray(hex.length / 2) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+            return String(cipher.doFinal(bytes), Charsets.UTF_8)
+        }
+
+        private fun loginAesCipher(mode: Int, tempKey: String): Cipher {
+            val key = md5Hex(tempKey)
+            val iv = key.substring(key.length - 16)
+            val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+            cipher.init(
+                mode,
+                SecretKeySpec(key.toByteArray(Charsets.UTF_8), "AES"),
+                IvParameterSpec(iv.toByteArray(Charsets.UTF_8)),
+            )
+            return cipher
+        }
+
+        /** RSA 原始模幂：明文左对齐补零到密钥长度，输出定长十六进制（与酷狗客户端一致）。 */
+        internal fun rsaRawEncryptHex(plain: String): String {
+            val key = KeyFactory.getInstance("RSA")
+                .generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(PUBLIC_RAS_KEY))) as RSAPublicKey
+            val keyLength = (key.modulus.bitLength() + 7) / 8
+            val data = plain.toByteArray(Charsets.UTF_8)
+            require(data.size <= keyLength) { "登录参数超出 RSA 密钥长度" }
+            val padded = ByteArray(keyLength)
+            System.arraycopy(data, 0, padded, 0, data.size)
+            val encrypted = BigInteger(1, padded).modPow(key.publicExponent, key.modulus)
+            return encrypted.toString(16).padStart(keyLength * 2, '0').uppercase()
+        }
+
+        /** 登录 `key` 字段：md5(appid + 盐 + clientver + 毫秒时间戳)。 */
+        internal fun signParamsKey(data: Long, appid: Int, clientver: Int): String =
+            md5Hex("$appid$ANDROID_SALT$clientver$data")
+
+        /** 验证码登录时上报的脱敏手机号：前 2 位 + ***** + 第 11 位。 */
+        internal fun maskLoginMobile(mobile: String): String =
+            if (mobile.length < 11) mobile else mobile.substring(0, 2) + "*****" + mobile.substring(10, 11)
+
+        /** 酷狗登录失败文案：服务端 message 优先，其次按 error_code 提示，兜底带状态码。 */
+        internal fun kugouLoginErrorMessage(status: Int, errorCode: Int, serverMessage: String): String = when {
+            serverMessage.isNotBlank() -> serverMessage
+            errorCode == 20006 || errorCode == 20010 -> "参数错误，请检查账号或密码"
+            else -> "登录失败（status=$status，error_code=$errorCode），请检查账号或密码"
+        }
+
+        /** 酷狗验证码发送失败文案。 */
+        internal fun kugouSmsSendErrorMessage(status: Int, errorCode: Int, serverMessage: String): String = when {
+            serverMessage.isNotBlank() -> serverMessage
+            errorCode == 20006 || errorCode == 20010 -> "手机号格式错误，请检查后重试"
+            else -> "验证码发送失败（status=$status，error_code=$errorCode），请检查手机号"
         }
 
         private fun normalizeCover(raw: String): String {

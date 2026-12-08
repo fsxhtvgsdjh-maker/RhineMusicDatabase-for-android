@@ -138,6 +138,8 @@ import rhine.music.database.kotlin.ui.DiscoverScreen
 import rhine.music.database.kotlin.ui.DiscoverTab
 import rhine.music.database.kotlin.ui.DiscoverTool
 import rhine.music.database.kotlin.ui.toDiscoverAlbumEntries
+import rhine.music.database.kotlin.protocol.PlatformLoginResult
+import rhine.music.database.kotlin.ui.LoginFeedback
 import rhine.music.database.kotlin.ui.toDiscoverEntries
 import rhine.music.database.kotlin.ui.toDiscoverTrackEntries
 import rhine.music.database.kotlin.ui.MainNavTab
@@ -2918,7 +2920,7 @@ private fun SettingsTabHost(
     val renderScaleSteps = listOf(50, 60, 75, 85, 90, 100)
     val versionName = runCatching {
         @Suppress("DEPRECATION")
-        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "V1.2.0"
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "V1.3.0"
     }.getOrDefault("V1.1.8")
     SettingsScreen(
         colors = colors,
@@ -3563,13 +3565,102 @@ private fun LoginOverlayHost(
     onQrStatusText: (String) -> Unit,
     onStartQrFlow: (MusicPlatform) -> Unit,
 ) {
+    val plat = settings.platform
+    /** 目前只有网易云与酷狗实现了账号密码 / 验证码登录。 */
+    val supportsDirectLogin = plat == MusicPlatform.NETEASE || plat == MusicPlatform.KUGOU
+    var busy by remember { mutableStateOf(false) }
+    var feedback by remember { mutableStateOf<LoginFeedback?>(null) }
+    var smsCooldown by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(smsCooldown) {
+        if (smsCooldown > 0) {
+            delay(1000)
+            smsCooldown -= 1
+        }
+    }
+
+    /** 登录成功：落库凭据 → 浮层显示成功文案 → 稍后自动关闭并刷新数据；失败只显示红字。 */
+    fun applyLoginResult(result: PlatformLoginResult) {
+        if (!result.ok) {
+            feedback = LoginFeedback(result.message, isError = true)
+            onQrStatusText(result.message)
+            return
+        }
+        feedback = LoginFeedback(result.message, isError = false)
+        scope.launch {
+            when (plat) {
+                MusicPlatform.NETEASE -> {
+                    neteaseClient.setCookieString(result.credential)
+                    val account = runCatching { neteaseClient.fetchAccount() }.getOrNull()
+                    onUpdateSettings { it.copy(neteaseCookie = result.credential, neteaseAccount = account) }
+                }
+                MusicPlatform.KUGOU -> onUpdateSettings { it.copy(kugouCookie = result.credential) }
+                else -> Unit
+            }
+            delay(1200)
+            onShowLoginOverlay(false)
+            onLoadPlatformData(plat)
+        }
+    }
+
     PlatformLoginOverlay(
         colors = colors,
         fonts = fonts,
-        platform = settings.platform,
+        platform = plat,
         qrBitmap = qrBitmap,
         statusText = qrStatusText,
-        onRefreshQr = { onStartQrFlow(settings.platform) },
+        feedback = feedback,
+        busy = busy,
+        supportsPassword = supportsDirectLogin,
+        supportsSms = supportsDirectLogin,
+        smsCooldownSeconds = smsCooldown,
+        onRefreshQr = { onStartQrFlow(plat) },
+        onPasswordLogin = { account, password ->
+            if (!busy) {
+                scope.launch {
+                    busy = true
+                    feedback = null
+                    val result = when (plat) {
+                        MusicPlatform.NETEASE -> neteaseClient.loginWithPassword(account, password)
+                        MusicPlatform.KUGOU -> kugouClient.loginWithPassword(account, password)
+                        else -> PlatformLoginResult(false, "当前平台暂不支持密码登录")
+                    }
+                    applyLoginResult(result)
+                    busy = false
+                }
+            }
+        },
+        onSendSms = { mobile ->
+            if (!busy) {
+                scope.launch {
+                    busy = true
+                    feedback = null
+                    val result = when (plat) {
+                        MusicPlatform.NETEASE -> neteaseClient.sendLoginSms(mobile)
+                        MusicPlatform.KUGOU -> kugouClient.sendLoginSms(mobile)
+                        else -> PlatformLoginResult(false, "当前平台暂不支持验证码登录")
+                    }
+                    if (result.ok) smsCooldown = 60
+                    feedback = LoginFeedback(result.message, isError = !result.ok)
+                    busy = false
+                }
+            }
+        },
+        onSmsLogin = { mobile, code ->
+            if (!busy) {
+                scope.launch {
+                    busy = true
+                    feedback = null
+                    val result = when (plat) {
+                        MusicPlatform.NETEASE -> neteaseClient.loginWithSms(mobile, code)
+                        MusicPlatform.KUGOU -> kugouClient.loginWithSms(mobile, code)
+                        else -> PlatformLoginResult(false, "当前平台暂不支持验证码登录")
+                    }
+                    applyLoginResult(result)
+                    busy = false
+                }
+            }
+        },
         onImportCookie = { rawCookie ->
             scope.launch {
                 val plat = settings.platform

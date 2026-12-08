@@ -215,6 +215,13 @@ data class PlatformAuthSession(
     val accountLabel: String = "",
 )
 
+/** 账号密码 / 短信验证码登录结果：成功时 [credential] 是可直接落库的凭据串。 */
+data class PlatformLoginResult(
+    val ok: Boolean,
+    val message: String,
+    val credential: String = "",
+)
+
 /**
  * 搜索类型：单曲 / 专辑 / 歌单 / 歌手。
  */
