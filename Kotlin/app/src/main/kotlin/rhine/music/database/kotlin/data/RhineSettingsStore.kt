@@ -2,6 +2,7 @@ package rhine.music.database.kotlin.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import rhine.music.database.kotlin.audio.PlaybackFailurePolicy
 import rhine.music.database.kotlin.audio.SongCacheEngine
 import rhine.music.database.kotlin.protocol.AaMode
 import rhine.music.database.kotlin.protocol.AnimationSpeed
@@ -27,6 +28,8 @@ data class RhineAppSettings(
     val soundQuality: SoundQuality = SoundQuality.LOSSLESS,
     val audioOutputPolicy: AudioOutputPolicy = AudioOutputPolicy.SYSTEM,
     val alternateSource: Boolean = false,
+    /** 加载失败后的处理方式：自动重试约 20 秒仍失败时，是继续等待还是切到已缓存歌曲。 */
+    val playbackFailurePolicy: PlaybackFailurePolicy = PlaybackFailurePolicy.USE_CACHED,
     val singlePlayMode: SinglePlayMode = SinglePlayMode.REPLACE,
     val detailAutoplay: Boolean = false,
     val keepListOnSwitch: Boolean = false,
@@ -124,6 +127,9 @@ class RhineSettingsStore(context: Context) {
             soundQuality = SoundQuality.fromLevel(prefs.getString(KEY_QUALITY, SoundQuality.LOSSLESS.apiLevel)),
             audioOutputPolicy = AudioOutputPolicy.fromId(prefs.getString(KEY_AUDIO_OUTPUT, AudioOutputPolicy.SYSTEM.id)),
             alternateSource = prefs.getBoolean(KEY_ALTERNATE_SOURCE, false),
+            playbackFailurePolicy = PlaybackFailurePolicy.fromId(
+                prefs.getString(KEY_PLAYBACK_FAILURE_POLICY, PlaybackFailurePolicy.USE_CACHED.id),
+            ),
             singlePlayMode = SinglePlayMode.fromId(prefs.getString(KEY_SINGLE_PLAY_MODE, SinglePlayMode.REPLACE.id)),
             detailAutoplay = prefs.getBoolean(KEY_DETAIL_AUTOPLAY, false),
             keepListOnSwitch = prefs.getBoolean(KEY_KEEP_LIST_ON_SWITCH, false),
@@ -175,6 +181,7 @@ class RhineSettingsStore(context: Context) {
             .putString(KEY_QUALITY, settings.soundQuality.apiLevel)
             .putString(KEY_AUDIO_OUTPUT, settings.audioOutputPolicy.id)
             .putBoolean(KEY_ALTERNATE_SOURCE, settings.alternateSource)
+            .putString(KEY_PLAYBACK_FAILURE_POLICY, settings.playbackFailurePolicy.id)
             .putString(KEY_SINGLE_PLAY_MODE, settings.singlePlayMode.id)
             .putBoolean(KEY_DETAIL_AUTOPLAY, settings.detailAutoplay)
             .putBoolean(KEY_KEEP_LIST_ON_SWITCH, settings.keepListOnSwitch)
@@ -223,6 +230,7 @@ class RhineSettingsStore(context: Context) {
         const val KEY_QUALITY = "sound_quality"
         const val KEY_AUDIO_OUTPUT = "audio_output_policy"
         const val KEY_ALTERNATE_SOURCE = "alternate_source"
+        const val KEY_PLAYBACK_FAILURE_POLICY = "playback_failure_policy"
         const val KEY_SINGLE_PLAY_MODE = "single_play_mode"
         const val KEY_DETAIL_AUTOPLAY = "detail_autoplay"
         const val KEY_KEEP_LIST_ON_SWITCH = "keep_list_on_switch"

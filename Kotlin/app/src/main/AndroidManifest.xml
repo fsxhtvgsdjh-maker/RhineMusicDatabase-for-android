@@ -44,5 +44,14 @@
                 <action android:name="androidx.media3.session.MediaSessionService" />
             </intent-filter>
         </service>
+
+        <!-- 蓝牙耳机 / 线控的媒体按键：没有这个接收器，MEDIA_BUTTON 广播无法送达会话（应用未在前台时也无法唤醒服务）。 -->
+        <receiver
+            android:name="androidx.media3.session.MediaButtonReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

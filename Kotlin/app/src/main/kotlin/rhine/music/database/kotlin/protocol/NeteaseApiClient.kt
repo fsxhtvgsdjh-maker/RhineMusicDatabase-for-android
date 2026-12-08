@@ -231,7 +231,14 @@ class NeteaseApiClient(
         out
     }
 
-    suspend fun fetchUserPlaylists(uid: Long, limit: Int = 40): List<MusicPlaylistSummary> = withContext(Dispatchers.IO) {
+    /**
+     * 账号歌单：自建与收藏混在同一个接口里，用 [subscribed] 区分（null = 不过滤）。
+     */
+    suspend fun fetchUserPlaylists(
+        uid: Long,
+        limit: Int = 40,
+        subscribed: Boolean? = null,
+    ): List<MusicPlaylistSummary> = withContext(Dispatchers.IO) {
         if (uid <= 0L) return@withContext emptyList()
         val resp = weapiPost(
             "/api/user/playlist",
@@ -241,6 +248,7 @@ class NeteaseApiClient(
         val out = ArrayList<MusicPlaylistSummary>(arr.length())
         for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue
+            if (subscribed != null && item.optBoolean("subscribed", false) != subscribed) continue
             val creatorName = item.optJSONObject("creator")?.optString("nickname").orEmpty()
             out += MusicPlaylistSummary(
                 id = item.optLong("id").toString(),
@@ -652,10 +660,12 @@ class NeteaseApiClient(
         ) { }
     }
 
-    /** 删除歌单。 */
+    /** 删除歌单（`id` 必须是数字：传字符串会被服务端当成无效参数，表现为「删不掉」）。 */
     suspend fun deletePlaylist(playlistId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val id = playlistId.trim().toLongOrNull()
+            ?: return@withContext Result.failure(IllegalArgumentException("歌单 id 无效"))
         runMutation(
-            { weapiPost("/api/playlist/delete", JSONObject().put("id", playlistId)) },
+            { weapiPost("/api/playlist/delete", JSONObject().put("id", id)) },
         ) { }
     }
 

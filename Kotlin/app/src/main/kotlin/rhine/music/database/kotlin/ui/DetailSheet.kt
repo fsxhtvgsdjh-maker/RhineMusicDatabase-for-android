@@ -968,14 +968,19 @@ private fun DetailHeartIcon(
     modifier: Modifier = Modifier,
 ) {
     Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
+        // 与歌词页 LyricsHeartIcon 同一套 24 单位折线路径。
+        val k = this.size.width / 24f
         val path = Path().apply {
-            moveTo(w * 0.50f, h * 0.95f)
-            cubicTo(w * 0.46f, h * 0.80f, w * 0.07f, h * 0.64f, w * 0.07f, h * 0.42f)
-            cubicTo(w * 0.07f, h * 0.19f, w * 0.31f, h * 0.12f, w * 0.50f, h * 0.34f)
-            cubicTo(w * 0.69f, h * 0.12f, w * 0.93f, h * 0.19f, w * 0.93f, h * 0.42f)
-            cubicTo(w * 0.93f, h * 0.64f, w * 0.54f, h * 0.80f, w * 0.50f, h * 0.95f)
+            moveTo(12f * k, 24f * k)
+            lineTo(0f * k, 12f * k)
+            lineTo(0f * k, 5f * k)
+            lineTo(5f * k, 0f * k)
+            lineTo(10f * k, 0f * k)
+            lineTo(12f * k, 3f * k)
+            lineTo(14f * k, 0f * k)
+            lineTo(19f * k, 0f * k)
+            lineTo(24f * k, 5f * k)
+            lineTo(24f * k, 12f * k)
             close()
         }
         if (filled) {
@@ -986,8 +991,8 @@ private fun DetailHeartIcon(
                 color = color,
                 style = Stroke(
                     width = strokeWidth.toPx(),
-                    cap = StrokeCap.Round,
-                    join = StrokeJoin.Round,
+                    cap = StrokeCap.Butt,
+                    join = StrokeJoin.Miter,
                 ),
             )
         }

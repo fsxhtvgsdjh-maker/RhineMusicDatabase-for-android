@@ -55,6 +55,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import rhine.music.database.kotlin.audio.PlaybackFailurePolicy
+import rhine.music.database.kotlin.data.PlaylistSource
 import rhine.music.database.kotlin.data.RhineAppSettings
 import rhine.music.database.kotlin.protocol.AaMode
 import rhine.music.database.kotlin.protocol.AnimationSpeed
@@ -775,6 +777,7 @@ data class SettingsCallbacks(
     val onSelectQuality: (SoundQuality) -> Unit,
     val onSelectAudioOutputPolicy: (AudioOutputPolicy) -> Unit,
     val onSelectAlternateSource: (Boolean) -> Unit,
+    val onSelectPlaybackFailurePolicy: (PlaybackFailurePolicy) -> Unit,
     val onSelectSinglePlayMode: (SinglePlayMode) -> Unit,
     val onSelectDetailAutoplay: (Boolean) -> Unit,
     val onSelectKeepListOnSwitch: (Boolean) -> Unit,
@@ -841,6 +844,8 @@ fun SearchScreen(
     onPlayTrack: (MusicTrack) -> Unit,
     onOpenAlbum: (MusicAlbum) -> Unit,
     onOpenPlaylist: (MusicPlaylistSummary) -> Unit,
+    /** 歌单收藏：搜索结果里的歌单行右侧也带收藏按钮。 */
+    favorite: DiscoverFavoriteState,
     onOpenArtist: (MusicArtist) -> Unit,
     onToggleLike: (MusicTrack) -> Unit,
     onAddToPlaylist: (MusicTrack) -> Unit,
@@ -1117,14 +1122,40 @@ fun SearchScreen(
                     }
 
                     SearchType.PLAYLIST -> itemsIndexed(current.playlists) { index, playlist ->
-                        SearchResultRow(
-                            colors = colors,
-                            fonts = fonts,
-                            index = index + 1,
-                            title = playlist.title,
-                            subtitle = "${playlist.creator.ifBlank { platform.displayName }} · ${playlist.trackCount} 首",
-                            onClick = { onOpenPlaylist(playlist) },
-                        )
+                        val entryKey = "search:${platform.id}:${playlist.id}"
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                SearchResultRow(
+                                    colors = colors,
+                                    fonts = fonts,
+                                    index = index + 1,
+                                    title = playlist.title,
+                                    subtitle = "${playlist.creator.ifBlank { platform.displayName }} · ${playlist.trackCount} 首",
+                                    onClick = { onOpenPlaylist(playlist) },
+                                )
+                            }
+                            DiscoverFavoriteButton(
+                                favorited = playlist.id in favorite.favoritedIds,
+                                failEvents = favorite.failEvents,
+                                entryKey = entryKey,
+                                colors = colors,
+                                m = DiscoverMetrics(1f),
+                                onToggle = {
+                                    favorite.onToggle(
+                                        DiscoverEntry(
+                                            index = index,
+                                            key = entryKey,
+                                            title = playlist.title,
+                                            artist = playlist.creator,
+                                            kind = DiscoverEntryKind.PLAYLIST,
+                                            coverUrl = playlist.coverUrl,
+                                            playlist = playlist,
+                                        ),
+                                    )
+                                },
+                                modifier = Modifier.size(44.dp),
+                            )
+                        }
                     }
 
                     SearchType.ARTIST -> itemsIndexed(current.artists) { index, artist ->
@@ -1414,14 +1445,15 @@ fun SettingsScreen(
                 }
             }
 
-            if (settings.platform == MusicPlatform.NETEASE && isPlatformLoggedIn) {
+            if (settings.platform.supportsLogin && isPlatformLoggedIn) {
                 Spacer(Modifier.height(8.dp))
+                val writable = settings.platform == MusicPlatform.NETEASE
                 SettingActionRow(
                     colors = colors,
                     fonts = fonts,
                     title = "我的歌单",
-                    subtitle = "共 $playlistCount 个歌单 · 新建、重命名、删除",
-                    actionLabel = "管理歌单",
+                    subtitle = if (writable) "共 $playlistCount 个歌单 · 新建、重命名、删除" else "共 $playlistCount 个歌单 · 仅查看",
+                    actionLabel = if (writable) "管理歌单" else "查看歌单",
                     onClick = callbacks.onOpenPlaylistManager,
                 )
             }
@@ -1470,6 +1502,16 @@ fun SettingsScreen(
 
             // 03 播放 / PLAYBACK
             TerminalSectionHeader(colors, fonts, "03", "播放", "PLAYBACK")
+            SettingDropdownRow(
+                colors = colors,
+                fonts = fonts,
+                title = "加载失败处理",
+                subtitle = "加载失败先自动重试约 20 秒，仍失败时按此处理",
+                valueLabel = settings.playbackFailurePolicy.label,
+                options = PlaybackFailurePolicy.entries.map { it.label },
+                selectedIndex = PlaybackFailurePolicy.entries.indexOf(settings.playbackFailurePolicy),
+                onSelect = { callbacks.onSelectPlaybackFailurePolicy(PlaybackFailurePolicy.entries[it]) },
+            )
             SettingDropdownRow(
                 colors = colors,
                 fonts = fonts,
@@ -2455,6 +2497,9 @@ fun QueueOverlay(
     colors: RhineColors,
     fonts: RhineFonts,
     tracks: List<MusicTrack>,
+    /** 队列来源歌单（从歌单打开时非空）：顶部显示歌单名与收藏按钮。 */
+    queueSource: PlaylistSource?,
+    favorite: DiscoverFavoriteState,
     selectedIdx: Int,
     playbackMode: PlaybackMode,
     onCycleMode: () -> Unit,
@@ -2485,12 +2530,45 @@ fun QueueOverlay(
                     fontSize = 9.sp,
                 )
                 Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "共 ${tracks.size} 首音轨",
-                    color = colors.ink,
-                    fontFamily = fonts.bold,
-                    fontSize = 20.sp,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "共 ${tracks.size} 首音轨",
+                        color = colors.ink,
+                        fontFamily = fonts.bold,
+                        fontSize = 20.sp,
+                    )
+                    if (queueSource != null) {
+                        val entryKey = "queue:${queueSource.platform.id}:${queueSource.playlistId}"
+                        Spacer(Modifier.width(8.dp))
+                        DiscoverFavoriteButton(
+                            favorited = queueSource.playlistId in favorite.favoritedIds,
+                            failEvents = favorite.failEvents,
+                            entryKey = entryKey,
+                            colors = colors,
+                            m = DiscoverMetrics(1f),
+                            onToggle = {
+                                favorite.onToggle(
+                                    DiscoverEntry(
+                                        index = 0,
+                                        key = entryKey,
+                                        title = queueSource.title,
+                                        artist = "",
+                                        kind = DiscoverEntryKind.PLAYLIST,
+                                        playlist = MusicPlaylistSummary(
+                                            id = queueSource.playlistId,
+                                            title = queueSource.title,
+                                            creator = "",
+                                            coverUrl = "",
+                                            trackCount = 0,
+                                            platform = queueSource.platform,
+                                        ),
+                                    ),
+                                )
+                            },
+                            modifier = Modifier.size(36.dp),
+                        )
+                    }
+                }
             }
             Box(
                 modifier = Modifier

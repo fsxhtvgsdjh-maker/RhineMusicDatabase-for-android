@@ -18,6 +18,49 @@ V1.3.0 的账号密码 / 短信验证码登录只验证了失败反馈，成功�
 
 ## 2. 本轮已完成
 
+### 2.0 V1.4（2026-12-08）歌单同步 / 收藏 / 蓝牙 / 失败重试 / 心形统一
+
+- 版本号提升到 versionCode **123** / versionName **`V1.4`**。
+- 本版汇总了此前未发布的改动：
+  - **QQ 音乐歌单同步**：新增 `fetchMyPlaylists()`（自建 `PlaylistBaseRead/GetPlaylistByUin` + 收藏 `PlaylistFavRead`，
+    收藏需要登录响应的 `encryptUin`，老凭据没有就只显示自建）；歌单曲目改走 `music.srfDissInfo.aiDissInfo / uniform_get_Dissinfo`
+    （旧的 `fcg_v8_playlist_read.fcg` 已下线，表现为「歌单 0 首」）；搜索结果歌单的曲目数字段是 `song_count`。
+  - **发现页新增「我的歌单 / 收藏歌单」标签**，雷达按平台取数（网易云 = 推荐歌单第一张 + 曲目，其它平台用榜单顶替）。
+  - **蓝牙耳机无法控制**：Manifest 补 `androidx.media3.session.MediaButtonReceiver`。
+  - **加载失败不再立刻切歌**：新增 `audio/PlaybackRetry.kt`（每 5 秒重试、最多 4 次约 20 秒）+ 设置项「加载失败处理」
+    （切到已缓存歌曲 / 继续等待）。
+  - **歌单收藏按钮**：发现页（行 / 网格卡 / 精选卡）、搜索结果歌单行、播放队列标题行「共 N 首音轨」旁边，
+    状态由 `data/PlaylistFavorite.kt` 全局共享。网易云走 `setPlaylistSubscribed`，QQ 走 `PlaylistFavWrite` 的
+    `FavPlaylist` / `CancelFavPlaylist`；酷狗与波点没有可用写接口，点击走失败反馈。
+  - **心形样式统一**：详情页 `DetailHeartIcon` 与歌单收藏的 `DiscoverHeartIcon` 改为歌词页 `LyricsHeartIcon` 的 24 单位折线路径。
+  - **歌单删除修复**：QQ 新增 `PlaylistBaseWrite/DelPlaylist`（先按 tid 反查 dirId，系统歌单 201–206 拒绝删除）；
+    网易云 `/api/playlist/delete` 的 `id` 必须传数字（原来传字符串，表现为「删不掉」）。
+- 验证：真机（MI 5s Plus / QQ 音乐）实测发现页收藏与取消收藏、QQ 歌单列表与曲目、媒体键上一首 / 下一首 / 暂停；
+  搜索页与队列的收藏按钮、两个平台的删除未能实机确认。全量单测 119 项 0 失败。改动文件见 7.12。
+
+### 2.0 未发布（2026-12-08）QQ 歌单同步 / 蓝牙媒体按键 / 加载失败重试
+
+- **QQ 音乐歌单不同步（已修）**：
+  - `loadPlatformData` 的 QQ 分支原本只拉榜单，从不拉用户歌单；「我的歌单」入口又被写死成只在网易云显示。
+  - 新增 `QqMusicApiClient.fetchMyPlaylists()`：自建歌单走 `music.musicasset.PlaylistBaseRead / GetPlaylistByUin`，
+    收藏歌单走 `music.musicasset.PlaylistFavRead / CgiGetPlaylistFavInfo`（要登录响应里的 `encryptUin`，老凭据没有就先只显示自建）。
+  - 歌单曲目改走 `music.srfDissInfo.aiDissInfo / uniform_get_Dissinfo`（按 tid 分页）；旧的 `fcg_v8_playlist_read.fcg` 已下线，
+    表现为「歌单打开 0 首」。
+  - QQ 歌单只读：新建 / 重命名 / 删除 / 加入歌单在非网易云平台只给横幅提示。
+- **蓝牙耳机无法控制（已修）**：Manifest 补 `androidx.media3.session.MediaButtonReceiver`（`MEDIA_BUTTON` 意图过滤）。
+  之前没有这个接收器，耳机 / 线控按键送不到会话，应用未在前台时也唤不起服务。
+- **加载失败不再立刻切歌**：新增 `audio/PlaybackRetry.kt`——失败后每 5 秒重试同一首、最多 4 次（约 20 秒），
+  期间横幅提示「加载失败，正在重试（n/4）…」；窗口结束仍失败时按设置项「加载失败处理」：
+  「切到已缓存歌曲」（默认，先同一首的已缓存版本，没有就往后找列表里第一首已缓存的）或「继续等待」（一直重试）。
+  播放成功或用户主动换歌会取消重试。
+- **真机验证（MI 5s Plus）**：QQ 的 7 个自建歌单全部显示，打开「我喜欢」队列 84 首并能播放；
+  `dumpsys media_session` 显示 `MediaButtonReceiver` 已注册，媒体键 下一首 / 上一首 / 播放暂停 均生效；
+  设置 → 03 播放 → 「加载失败处理」默认「切到已缓存歌曲」。
+- **未验证**：加载失败重试的完整流程（需要一次真实的加载失败）；QQ 收藏歌单（老凭据缺 `euin`，重新登录后才有）。
+- **踩坑**：根 composable `RhineDatabaseApp` 已顶到单方法 64KB 上限，这轮改动全部按「根方法零增长」实现
+  （平台判断与门控放进各宿主 / 本地函数，状态复用现有 `myPlaylists`）。
+- 改动文件见 7.11。
+
 ### 2.0 V1.3.0（2026-12-08）登录方式改版：账号密码 + 短信验证码
 
 - 版本号提升到 versionCode **122** / versionName **`V1.3.0`**（新增登录方式按次版本号走）。
@@ -393,13 +436,14 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 
 ### 4.4 正式包状态
 
-`output/RMDKOTLIN.V1.3.0-android-arm64-v8a-signed.apk`（43,624,661 字节，versionCode **122** / **V1.3.0**）
+`output/RMDKOTLIN.V1.4-android-arm64-v8a-signed.apk`（43,673,865 字节，versionCode **123** / **V1.4**）
 
-- 在 V1.2.0 基础上加入：网易云与酷狗的账号密码登录、手机号短信验证码登录，以及登录成功 / 失败反馈
+- 在 V1.3.0 基础上加入：QQ 歌单同步、发现页「我的歌单 / 收藏歌单」、蓝牙媒体按键、加载失败重试与设置项、
+  歌单收藏按钮（发现页 / 搜索页 / 播放队列）、心形样式统一、歌单删除修复（QQ + 网易云）
 - 签名校验通过：`CN=RMDKOTLIN, OU=Rhine Lab, O=Rhine Lab, C=CN`，
   证书 SHA-256 `2936b1d9…e3d70a`（与 2.2 的发布密钥一致，可直接覆盖升级）
-- 包 SHA-256：`8a0728342bc679c17cef7c03c1cca63f74bad3b8f7c85329aa5c7fd15ee0f1d3`
-- 全量单测 119 项 0 失败；失败反馈已在 MuMu 模拟器（酷狗）与真实请求探针（网易云）验证，成功登录路径未验证
+- 包 SHA-256：`58eef01c9ab032127f4a798eafa8c46ce01eb759f4c20ff5b39544baa6e28e3c`
+- 全量单测 119 项 0 失败
 
 ---
 
@@ -599,8 +643,38 @@ cp app/build/outputs/apk/release/app-release.apk \
 | `.../MainActivity.kt` | `LoginOverlayHost` 接入三种登录动作、成功落库与自动关闭、验证码倒计时 |
 | `app/src/test/.../PlatformLoginTest.kt`（新） | 登录纯函数与文案回归 |
 
+### 7.11 本轮（未发布）QQ 歌单 / 蓝牙 / 加载失败重试改动文件清单
+
+| 文件 | 改动 |
+|---|---|
+| `app/src/main/AndroidManifest.xml` | 新增 `androidx.media3.session.MediaButtonReceiver` |
+| `.../protocol/QqMusicApiClient.kt` | 新增 `fetchMyPlaylists()`（自建 + 收藏）、`callMusicuWeb()`；`fetchPlaylistTracks` 改走 `uniform_get_Dissinfo`；凭据保存 `euin` |
+| `.../audio/PlaybackRetry.kt`（新） | `PlaybackFailurePolicy` 设置枚举 + 失败重试控制器 |
+| `.../data/RhineSettingsStore.kt` | 新增 `playbackFailurePolicy` 读写 |
+| `.../ui/TabScreens.kt` | 「我的歌单」对所有可登录平台显示（QQ 只读）；新增「加载失败处理」下拉 |
+| `.../MainActivity.kt` | `myPlaylists` 按平台取数；歌单写操作门控；失败回调改走 `PlaybackRetry`；成功 / 主动换歌取消重试 |
+
+### 7.12 本轮（V1.4）改动文件清单
+
+| 文件 | 改动 |
+|---|---|
+| `app/build.gradle.kts` | versionCode 123 / versionName `V1.4` |
+| `app/src/main/AndroidManifest.xml` | 新增 `MediaButtonReceiver` |
+| `.../protocol/QqMusicApiClient.kt` | 自建 / 收藏 / 曲目接口、搜索歌单字段、收藏写接口、删除歌单 |
+| `.../protocol/NeteaseApiClient.kt` | 删除歌单 `id` 传数字 |
+| `.../protocol/BodianApiClient.kt` | 自建 / 收藏歌单读取 |
+| `.../audio/PlaybackRetry.kt`（新） | 失败重试与策略 |
+| `.../data/PlaylistFavorite.kt`（新） | 跨页面共享的收藏状态与写操作 |
+| `.../data/RhineSettingsStore.kt` | `playbackFailurePolicy` |
+| `.../ui/DiscoverScreen.kt` | 我的 / 收藏 / 雷达标签数据、收藏按钮、心形图标 |
+| `.../ui/TabScreens.kt` | 「我的歌单」入口、加载失败处理、搜索结果与队列的收藏按钮 |
+| `.../ui/DetailSheet.kt` | 心形改歌词页样式 |
+| `.../MainActivity.kt` | 各平台歌单接线、门控、失败重试、版本兜底 |
+| `app/src/test/.../PlatformLoginTest.kt`（新） | 登录纯函数回归 |
+
 **产物与临时文件**
-- `output/RMDKOTLIN.V1.3.0-android-arm64-v8a-signed.apk` — 正式版交付物（本轮）
+- `output/RMDKOTLIN.V1.4-android-arm64-v8a-signed.apk` — 正式版交付物（本轮）
+- `output/RMDKOTLIN.V1.3.0-android-arm64-v8a-signed.apk` — 上一版正式包
 - `output/RMDKOTLIN.V1.2.0-android-arm64-v8a-signed.apk` — 上一版正式包
 - `output/RMDKOTLIN.V1.1.10-android-arm64-v8a-signed.apk` — 更早一版正式包
 - `output/RMDKOTLIN.V1.1.8-android-arm64-v8a-signed.apk` — 上一版正式包

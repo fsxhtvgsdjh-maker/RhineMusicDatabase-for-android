@@ -2,9 +2,12 @@ package rhine.music.database.kotlin.ui
 
 import android.graphics.Bitmap
 import android.util.LruCache
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -36,13 +39,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Fill
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.launch
 import rhine.music.database.kotlin.protocol.MusicAlbum
 import rhine.music.database.kotlin.protocol.MusicPlaylistSummary
 import rhine.music.database.kotlin.protocol.MusicTrack
@@ -75,6 +88,15 @@ data class DiscoverEntry(
     val album: MusicAlbum? = null,
     val track: MusicTrack? = null,
 )
+
+/** 歌单收藏：已收藏 id 集合、失败事件（按条目 key）与切换回调。 */
+data class DiscoverFavoriteState(
+    val favoritedIds: Set<String>,
+    val failEvents: SharedFlow<String>,
+    val onToggle: (DiscoverEntry) -> Unit,
+) {
+    fun isFavorited(entry: DiscoverEntry): Boolean = entry.playlist?.id in favoritedIds
+}
 
 internal fun List<MusicPlaylistSummary>.toDiscoverEntries(): List<DiscoverEntry> =
     mapIndexed { index, playlist ->
@@ -117,7 +139,7 @@ internal fun List<MusicTrack>.toDiscoverTrackEntries(): List<DiscoverEntry> =
 
 /** 393pt 设计坐标到当前屏宽的换算（与 Qt `ResponsiveHudCanvas::unit` 一致）。 */
 @Immutable
-private class DiscoverMetrics(val unit: Float) {
+class DiscoverMetrics(val unit: Float) {
     fun dp(value: Float): Dp = (value * unit).dp
     fun sp(value: Float): TextUnit = (value * unit).sp
 }
@@ -152,6 +174,7 @@ fun DiscoverScreen(
     onSelectTab: (String) -> Unit,
     onOpenEntry: (DiscoverEntry) -> Unit,
     onPlayEntry: (DiscoverEntry) -> Unit,
+    favorite: DiscoverFavoriteState,
     onSelectTool: (DiscoverTool) -> Unit,
     onSelectCategory: (DiscoverCategory) -> Unit,
     onLoadMore: () -> Unit,
@@ -210,13 +233,13 @@ fun DiscoverScreen(
 
                 grid -> {
                     item {
-                        DiscoverHeroCard(entries.first(), colors, fonts, coverCache, loadCover, m, onOpenEntry, onPlayEntry)
+                        DiscoverHeroCard(entries.first(), colors, fonts, coverCache, loadCover, m, onOpenEntry, onPlayEntry, favorite)
                         Spacer(Modifier.height(m.dp(16f)))
                         DiscoverSectionHeader("01", "音乐档案", "SELECTED / ${entries.size}", colors, fonts, m)
                         Spacer(Modifier.height(m.dp(7f)))
                     }
                     items(entries.drop(1).chunked(2)) { pair ->
-                        DiscoverTileRow(pair, colors, fonts, coverCache, loadCover, m, onOpenEntry, onPlayEntry)
+                        DiscoverTileRow(pair, colors, fonts, coverCache, loadCover, m, onOpenEntry, onPlayEntry, favorite)
                     }
                 }
 
@@ -228,7 +251,7 @@ fun DiscoverScreen(
                         }
                     }
                     items(entries) { entry ->
-                        DiscoverRow(entry, colors, fonts, m, onOpenEntry, onPlayEntry)
+                        DiscoverRow(entry, colors, fonts, m, onOpenEntry, onPlayEntry, favorite)
                     }
                 }
             }
@@ -435,6 +458,7 @@ private fun DiscoverHeroCard(
     m: DiscoverMetrics,
     onOpen: (DiscoverEntry) -> Unit,
     onPlay: (DiscoverEntry) -> Unit,
+    favorite: DiscoverFavoriteState,
 ) {
     Box(
         modifier = Modifier
@@ -489,6 +513,18 @@ private fun DiscoverHeroCard(
                     m = m,
                     onPlay = { onPlay(entry) },
                     modifier = Modifier.align(Alignment.BottomEnd),
+                )
+                DiscoverFavoriteButton(
+                    favorited = favorite.isFavorited(entry),
+                    failEvents = favorite.failEvents,
+                    entryKey = entry.key,
+                    colors = colors,
+                    m = m,
+                    onToggle = { favorite.onToggle(entry) },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .offset(x = m.dp(-58f), y = m.dp(-2f))
+                        .size(m.dp(24f)),
                 )
             }
         }
@@ -558,12 +594,13 @@ private fun DiscoverTileRow(
     m: DiscoverMetrics,
     onOpen: (DiscoverEntry) -> Unit,
     onPlay: (DiscoverEntry) -> Unit,
+    favorite: DiscoverFavoriteState,
 ) {
     Column {
         Row {
             pair.forEachIndexed { column, entry ->
                 if (column > 0) Spacer(Modifier.width(m.dp(15f)))
-                DiscoverTile(entry, colors, fonts, coverCache, loadCover, m, onOpen, onPlay)
+                DiscoverTile(entry, colors, fonts, coverCache, loadCover, m, onOpen, onPlay, favorite)
             }
         }
         Spacer(Modifier.height(m.dp(10f)))
@@ -581,6 +618,7 @@ private fun DiscoverTile(
     m: DiscoverMetrics,
     onOpen: (DiscoverEntry) -> Unit,
     onPlay: (DiscoverEntry) -> Unit,
+    favorite: DiscoverFavoriteState,
 ) {
     Box(
         modifier = Modifier
@@ -604,6 +642,18 @@ private fun DiscoverTile(
                     m = m,
                     onPlay = { onPlay(entry) },
                     modifier = Modifier.align(Alignment.BottomEnd),
+                )
+                DiscoverFavoriteButton(
+                    favorited = favorite.isFavorited(entry),
+                    failEvents = favorite.failEvents,
+                    entryKey = entry.key,
+                    colors = colors,
+                    m = m,
+                    onToggle = { favorite.onToggle(entry) },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .offset(x = m.dp(-58f), y = m.dp(-2f))
+                        .size(m.dp(24f)),
                 )
             }
         }
@@ -658,6 +708,117 @@ private fun DiscoverIndexBadge(
     }
 }
 
+/**
+ * 歌单收藏按钮：实心琥珀心 = 已收藏；失败时闪红 + 横向抖动（与单曲红心一致，不弹文字）。
+ */
+@Composable
+fun DiscoverFavoriteButton(
+    favorited: Boolean,
+    failEvents: SharedFlow<String>,
+    entryKey: String,
+    colors: RhineColors,
+    m: DiscoverMetrics,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shake = remember { Animatable(0f) }
+    val flash = remember { Animatable(0f) }
+    LaunchedEffect(failEvents, entryKey) {
+        failEvents.collect { key ->
+            if (key != entryKey) return@collect
+            shake.snapTo(0f)
+            flash.snapTo(1f)
+            // 必须用 coroutineScope 等子协程跑完：直接 launch 会被父协程立刻取消。
+            coroutineScope {
+                launch {
+                    shake.animateTo(
+                        0f,
+                        keyframes {
+                            durationMillis = 360
+                            0f at 0
+                            -5f at 45
+                            5f at 90
+                            -4f at 135
+                            4f at 180
+                            -2f at 225
+                            2f at 270
+                            0f at 360
+                        },
+                    )
+                }
+                launch {
+                    flash.animateTo(
+                        0f,
+                        keyframes {
+                            durationMillis = 620
+                            1f at 0
+                            0.1f at 100
+                            1f at 200
+                            0.1f at 300
+                            1f at 400
+                            0f at 620
+                        },
+                    )
+                }
+            }
+        }
+    }
+    val base = if (favorited) colors.amber else colors.muted
+    Box(
+        modifier = modifier.noRippleClickable(onToggle),
+        contentAlignment = Alignment.Center,
+    ) {
+        DiscoverHeartIcon(
+            color = lerp(base, RhineLikeFailRed, flash.value),
+            filled = favorited,
+            size = m.dp(15f),
+            strokeWidth = m.dp(1.4f),
+            modifier = Modifier.offset(x = m.dp(shake.value)),
+        )
+    }
+}
+
+/** 歌单收藏用的心形图标（实心 / 描边）。 */
+@Composable
+fun DiscoverHeartIcon(
+    color: Color,
+    filled: Boolean,
+    size: Dp,
+    strokeWidth: Dp,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        // 与歌词页 LyricsHeartIcon 同一套 24 单位折线路径。
+        val k = this.size.width / 24f
+        val path = Path().apply {
+            moveTo(12f * k, 24f * k)
+            lineTo(0f * k, 12f * k)
+            lineTo(0f * k, 5f * k)
+            lineTo(5f * k, 0f * k)
+            lineTo(10f * k, 0f * k)
+            lineTo(12f * k, 3f * k)
+            lineTo(14f * k, 0f * k)
+            lineTo(19f * k, 0f * k)
+            lineTo(24f * k, 5f * k)
+            lineTo(24f * k, 12f * k)
+            close()
+        }
+        if (filled) {
+            drawPath(path, color = color, style = Fill)
+        } else {
+            drawPath(
+                path = path,
+                color = color,
+                style = Stroke(
+                    width = strokeWidth.toPx(),
+                    cap = StrokeCap.Butt,
+                    join = StrokeJoin.Miter,
+                ),
+            )
+        }
+    }
+}
+
 /** 封面右下角「▶ 全部」角标：墨底纸字，点击直接播放整张歌单。 */
 @Composable
 private fun DiscoverPlayBadge(
@@ -694,6 +855,7 @@ private fun DiscoverRow(
     m: DiscoverMetrics,
     onOpen: (DiscoverEntry) -> Unit,
     onPlay: (DiscoverEntry) -> Unit,
+    favorite: DiscoverFavoriteState,
 ) {
     val playable = entry.kind == DiscoverEntryKind.PLAYLIST
     val titleRight = if (playable) 300f else 333f
@@ -736,6 +898,17 @@ private fun DiscoverRow(
                 .width(m.dp(titleRight - 54f)),
         )
         if (playable) {
+            DiscoverFavoriteButton(
+                favorited = favorite.isFavorited(entry),
+                failEvents = favorite.failEvents,
+                entryKey = entry.key,
+                colors = colors,
+                m = m,
+                onToggle = { favorite.onToggle(entry) },
+                modifier = Modifier
+                    .offset(x = m.dp(236f), y = m.dp(12f))
+                    .size(m.dp(44f)),
+            )
             Box(
                 modifier = Modifier
                     .offset(x = m.dp(282f), y = m.dp(12f))

@@ -118,6 +118,44 @@ class BodianApiClient(
         MusicPlaylistSummary("145", "抖音热歌榜", "官方榜单 · 短视频热曲", "", 30, MusicPlatform.BODIAN),
     )
 
+    /** 自建歌单（`service/playlist/userCreate`）。 */
+    suspend fun fetchCreatedPlaylists(): List<MusicPlaylistSummary> = withContext(Dispatchers.IO) {
+        if (!hasCredential()) return@withContext emptyList()
+        val data = request(path = "service/playlist/userCreate", query = mapOf("userId" to uid))
+        parseBodianPlaylists(data, "波点 · 自建歌单")
+    }
+
+    /** 收藏的歌单（`service/collect/4/list`，与专辑混合返回，`sourceType=6` 为专辑）。 */
+    suspend fun fetchFavedPlaylists(): List<MusicPlaylistSummary> = withContext(Dispatchers.IO) {
+        if (!hasCredential()) return@withContext emptyList()
+        val data = request(path = "service/collect/4/list", query = mapOf("pn" to "1", "rn" to "50"))
+        parseBodianPlaylists(data, "波点 · 收藏歌单")
+    }
+
+    /** 波点歌单列表解析：字段名按协议文档与常见返回做多候选兜底。 */
+    private fun parseBodianPlaylists(data: JSONObject, creator: String): List<MusicPlaylistSummary> {
+        val arr = data.optJSONArray("playLists") ?: data.optJSONArray("list") ?: return emptyList()
+        val out = ArrayList<MusicPlaylistSummary>(arr.length())
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            if (item.optInt("sourceType", 0) == 6) continue
+            val id = item.optString("id")
+                .ifBlank { item.optString("playlistId") }
+                .ifBlank { item.optString("playListId") }
+            if (id.isBlank()) continue
+            out += MusicPlaylistSummary(
+                id = id,
+                title = item.optString("name").ifBlank { item.optString("title") }.ifBlank { "未命名歌单" },
+                creator = item.optString("creator").ifBlank { creator },
+                coverUrl = item.optString("picUrl").ifBlank { item.optString("cover") }.ifBlank { item.optString("img") }
+                    .replace("http://", "https://"),
+                trackCount = item.optInt("songNum", item.optInt("musicNum", item.optInt("songnum", 0))),
+                platform = MusicPlatform.BODIAN,
+            )
+        }
+        return out
+    }
+
     suspend fun fetchChartTracks(bangId: String = "16", limit: Int = 30): List<MusicTrack> = withContext(Dispatchers.IO) {
         val data = request(
             path = "service/bang/$bangId/musics",
