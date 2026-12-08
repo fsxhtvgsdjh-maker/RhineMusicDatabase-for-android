@@ -85,6 +85,19 @@ enum class ThemeMode(val id: String, val label: String) {
     }
 }
 
+/**
+ * 归档 3D 场景主题：独立于「界面配色」，只切换 CD 架的模型与着色，不改动任何既有设置项。
+ */
+enum class ArchiveTheme(val id: String, val label: String) {
+    RHINE("rhine", "莱茵"),
+    GLASS("glass", "透明"),
+    ;
+
+    companion object {
+        fun fromId(id: String?): ArchiveTheme = entries.firstOrNull { it.id == id } ?: RHINE
+    }
+}
+
 enum class MotionMode(val id: String, val label: String) {
     FULL("full", "完整动效"),
     REDUCED("reduced", "减少动效"),

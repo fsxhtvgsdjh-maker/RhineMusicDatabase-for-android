@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import rhine.music.database.kotlin.audio.SongCacheEngine
 import rhine.music.database.kotlin.protocol.AaMode
 import rhine.music.database.kotlin.protocol.AnimationSpeed
+import rhine.music.database.kotlin.protocol.ArchiveTheme
 import rhine.music.database.kotlin.protocol.ArchiveLane2Mode
 import rhine.music.database.kotlin.protocol.ArchiveLane3Mode
 import rhine.music.database.kotlin.protocol.AudioOutputPolicy
@@ -35,6 +36,10 @@ data class RhineAppSettings(
     val showAlbumsTab: Boolean = true,
     val showSearchTab: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.DARK,
+    /** 归档 3D 场景主题（莱茵 / 透明）；与 themeMode 相互独立。 */
+    val archiveTheme: ArchiveTheme = ArchiveTheme.RHINE,
+    /** 透明主题 CD 盒透明度（百分比）：数值越高盒体越通透，60 为默认观感。 */
+    val glassBoxTransparencyPercent: Int = 60,
     val isDark: Boolean = true,
     val archiveMaskPercent: Int = 50,
     val startupAnimation: Boolean = true,
@@ -128,6 +133,8 @@ class RhineSettingsStore(context: Context) {
             showAlbumsTab = prefs.getBoolean(KEY_SHOW_ALBUMS, true),
             showSearchTab = prefs.getBoolean(KEY_SHOW_SEARCH, true),
             themeMode = themeMode,
+            archiveTheme = ArchiveTheme.fromId(prefs.getString(KEY_ARCHIVE_THEME, ArchiveTheme.RHINE.id)),
+            glassBoxTransparencyPercent = prefs.getInt(KEY_GLASS_BOX_TRANSPARENCY, 60).coerceIn(0, 100),
             isDark = legacyDark,
             archiveMaskPercent = prefs.getInt(KEY_ARCHIVE_MASK, 50).coerceIn(0, 100),
             startupAnimation = prefs.getBoolean(KEY_STARTUP_ANIMATION, true),
@@ -177,6 +184,8 @@ class RhineSettingsStore(context: Context) {
             .putBoolean(KEY_SHOW_ALBUMS, settings.showAlbumsTab)
             .putBoolean(KEY_SHOW_SEARCH, settings.showSearchTab)
             .putString(KEY_THEME_MODE, settings.themeMode.id)
+            .putString(KEY_ARCHIVE_THEME, settings.archiveTheme.id)
+            .putInt(KEY_GLASS_BOX_TRANSPARENCY, settings.glassBoxTransparencyPercent)
             .putBoolean(KEY_DARK, settings.isDark)
             .putInt(KEY_ARCHIVE_MASK, settings.archiveMaskPercent)
             .putBoolean(KEY_STARTUP_ANIMATION, settings.startupAnimation)
@@ -223,6 +232,8 @@ class RhineSettingsStore(context: Context) {
         const val KEY_SHOW_ALBUMS = "archive_show_albums"
         const val KEY_SHOW_SEARCH = "archive_show_search"
         const val KEY_THEME_MODE = "theme_mode"
+        const val KEY_ARCHIVE_THEME = "archive_scene_theme"
+        const val KEY_GLASS_BOX_TRANSPARENCY = "glass_box_transparency_percent"
         const val KEY_DARK = "theme_dark"
         const val KEY_ARCHIVE_MASK = "archive_mask_percent"
         const val KEY_STARTUP_ANIMATION = "startup_animation"

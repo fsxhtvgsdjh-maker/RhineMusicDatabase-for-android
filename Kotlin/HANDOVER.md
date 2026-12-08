@@ -1,19 +1,43 @@
 # 交接文档 · RMDKOTLIN（android-kotlin）
 
-> 更新时间：2026-12-07 21:20
+> 更新时间：2026-12-08 09:55
 > 工作区：`E:/antigravity/upstream-v1.3.25/android-kotlin`（仓库根 `E:/antigravity/upstream-v1.3.25`）
 
 ---
 
 ## 1. 当前状态一句话
 
-RMDKOTLIN V1.1.8 正式版已签名出包（V1.0.0 曾在真机验证通过；V1.1.1 ~ V1.1.5 在 MuMu 模拟器验证；
-V1.1.6 的 QQ / 波点扫码登录修复、V1.1.7 的红心跨平台修复、V1.1.8 的三个缺陷修复与喜欢按钮反馈均已在真机验证）；
+RMDKOTLIN V1.1.9 正式版已签名出包（V1.0.0 曾在真机验证通过；V1.1.1 ~ V1.1.5 在 MuMu 模拟器验证；
+V1.1.6 的 QQ / 波点扫码登录修复、V1.1.7 的红心跨平台修复、V1.1.8 的三个缺陷修复与喜欢按钮反馈均已在真机验证；
+V1.1.9 的透明主题、CD 盒透明度与歌曲目录滑动手感在 MuMu 模拟器验证）；
 **下一步是 Vulkan 后端（尚未开始，有架构前提待决策）与背景架降级着色（见 4.3）**。
 
 ---
 
 ## 2. 本轮已完成
+
+### 2.0 V1.1.9（2026-12-08）
+
+- 版本号提升到 versionCode **119** / versionName **`V1.1.9`**。
+- **透明主题（新增）**：从上游 v2.0.0 同步「透明」CD 架模型与着色（`output/android-resources/glass/glass-cassette.*`
+  + `glass-surface.png`，着色器 type 13 / 14 / 15 / 16 / 17），设置 → 05 终端偏好 → 主题可在「莱茵 / 透明」间切换；
+  透明主题固定使用暗色画面（只影响最终呈现，不改动已保存的「界面配色」）；不含液态玻璃播放控制栏。
+- **透明主题光盘改纯色**：光盘不再采样封面贴图，改为与封条同色的纯色（封面 8×8 网格平均色 `sealColorFor(actor)`），
+  玻璃外盖不再挖洞（`coverWeight = 0`），光盘作为盒内实体透过玻璃可见。
+- **透明主题新增「CD 盒透明度」**：设置项位于「主题」下方，±10 步进、范围 0–100、默认 60%（原观感），
+  只作用于玻璃外盖（type 15）的 alpha，映射 `opacity = (100 - T) / 40`（0..2.5）。
+- **歌曲目录滑动手感**：步长由固定 56px 改为 46dp（约一行高度，1:1 跟手）；手势由 `detectVerticalDragGestures`
+  改为 `Modifier.scrollable`（松手带惯性）；选中项变化时列表用 `animateScrollToItem` 平滑滚动；
+  累加器保留余量，慢拖与惯性滑行都不丢步。
+  - **方向符号（踩过）**：`scrollable` 的 delta 与手指同向（手指上滑为负），必须取反才与旧手势一致
+    （手指上滑 → 选中项下移）。首版写反了（实测上滑 400px 选中项 17 → 15），已改为 `onScrollStep(-steps)`。
+- **莱茵主题正面曲目标签贴纸保持不变**：开发中曾误删，验证后已还原（`DiscGeometry.kt` / `LabelGlyphs.kt`
+  回到 HEAD，渲染器与 `MainActivity` 的标签调用全部插回），因此相对 V1.1.8 无差异；玻璃主题仍不画贴纸。
+- 验证：MuMu 模拟器（1440×2560 @640dpi）实测——透明主题资料库 / 详情页光盘为纯色且与封条同色；
+  CD 盒透明度 0 / 60 / 80 / 100 四档均生效且两端钳制（0% 盒体最实、100% 最通透）；
+  莱茵主题资料库与详情页正面曲目标签贴纸正常；歌曲目录慢速上滑 400px → 选中项 +2 步（约 1:1），
+  快速轻拂松手后选中项继续滑动（惯性生效）。logcat 无 FATAL / 着色器报错；全量单测 110 项 0 失败。
+- 改动文件见 7.7。
 
 ### 2.0 V1.1.8（2026-12-07）
 
@@ -173,7 +197,7 @@ V1.1.6 的 QQ / 波点扫码登录修复、V1.1.7 的红心跨平台修复、V1.
 |---|---|---|
 | applicationId | `rhine.music.database` | `com.rmdkotlin.app` |
 | 应用名（label） | Rhine Music | **RMDKOTLIN** |
-| versionCode / versionName | 10331 / `1.3.31-kt` | 118 / **`V1.1.8`** |
+| versionCode / versionName | 10331 / `1.3.31-kt` | 119 / **`V1.1.9`** |
 | 签名 | `Rhine-Music-Database.key` | **`RMDKOTLIN-release.key`**（新建） |
 
 - 新密钥在仓库根：`RMDKOTLIN-release.key` + `RMDKOTLIN-release.key.password.key`
@@ -296,13 +320,14 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 
 ### 4.4 正式包状态
 
-`output/RMDKOTLIN.V1.1.8-android-arm64-v8a-signed.apk`（42,942,325 字节，versionCode **118** / **V1.1.8**）
+`output/RMDKOTLIN.V1.1.9-android-arm64-v8a-signed.apk`（43,526,353 字节，versionCode **119** / **V1.1.9**）
 
-- 在 V1.1.7 基础上加入：播完自动下一首修复、详情页播放顺序图标修复、被外部应用打断后自动续播、喜欢按钮反馈改造
+- 在 V1.1.8 基础上加入：透明主题（模型 + 着色 + 主题切换）、透明主题光盘改纯色、CD 盒透明度设置项、
+  歌曲目录滑动手感（1:1 跟手 + 惯性 + 平滑滚动）
 - 签名校验通过：`CN=RMDKOTLIN, OU=Rhine Lab, O=Rhine Lab, C=CN`，
-  证书 SHA-256 `2936b1d9…e3d70a`（与 2.2 的发布密钥一致）
-- 包 SHA-256：`cc80bce1504460dad1e55d491454ed0e8bc227e8541b97f72397656cd223201c`
-- 全量单测 110 项 0 失败；真机（MI 5s Plus）覆盖安装验证三个缺陷修复与喜欢按钮反馈全部通过
+  证书 SHA-256 `2936b1d9…e3d70a`（与 2.2 的发布密钥一致，可直接覆盖升级）
+- 包 SHA-256：`80dd3f4ab6edd7e84ee92bd337bd9b009a0d38a41a771ee10635e676763c7501`
+- 全量单测 110 项 0 失败；MuMu 模拟器（1440×2560）验证四项改动全部通过，真机未验证
 
 ---
 
@@ -458,8 +483,23 @@ cp app/build/outputs/apk/release/app-release.apk \
 | `.../ui/DetailSheet.kt` | 模式图标改用共用图标、「1」角标居中；喜欢失败闪红震动 |
 | `.../ui/LyricsPage.kt` | 模式图标改用共用图标；喜欢失败闪红震动 |
 
+### 7.7 本轮（V1.1.9）改动文件清单
+
+| 文件 | 改动 |
+|---|---|
+| `app/build.gradle.kts` | versionCode 119 / versionName `V1.1.9`；`syncRhineAssets` 增加 `glass/*` 四个资产 |
+| `.../protocol/MusicModels.kt` | 新增 `ArchiveTheme`（莱茵 / 透明），独立于「界面配色」 |
+| `.../data/RhineSettingsStore.kt` | 新增 `archiveTheme`（键 `archive_scene_theme`）与 `glassBoxTransparencyPercent`（默认 60，键 `glass_box_transparency_percent`） |
+| `.../scene3d/BakedAssets.kt` | 新增 `GlassAssets`（透明 CD 架模型 / 索引 / 元数据 / 表面贴图） |
+| `.../scene3d/OpticalShaders.kt` | 新增 `GLASS_VERT` / `GLASS_FRAG`（type 13 / 14 / 15 / 16 / 17）；type 17 为光盘纯色分支 |
+| `.../scene3d/OpticalArchiveRenderer.kt` | `glassTheme` / `glassBoxOpacity` 属性；`drawGlassScene` / `createGlassResources` / `uploadGlassSurface(boxOpacity)` / `sealColorFor`；封面 8×8 平均色缓存 `sealColorBySong` |
+| `.../ui/ArchiveScreen.kt` | 歌曲目录手势改 `Modifier.scrollable` + 46dp 步长 + `animateScrollToItem`；方向取反 |
+| `.../ui/TabScreens.kt` | `SettingsCallbacks` 新增 `onSelectArchiveTheme` / `onStepGlassBoxTransparency`；主题下拉与「CD 盒透明度」步进行 |
+| `.../MainActivity.kt` | 透明主题固定暗色画面；下发 `glassTheme` / `glassBoxOpacity`；两个新回调与横幅文案 |
+
 **产物与临时文件**
-- `output/RMDKOTLIN.V1.1.8-android-arm64-v8a-signed.apk` — 正式版交付物（本轮）
+- `output/RMDKOTLIN.V1.1.9-android-arm64-v8a-signed.apk` — 正式版交付物（本轮）
+- `output/RMDKOTLIN.V1.1.8-android-arm64-v8a-signed.apk` — 上一版正式包
 - `output/RMDKOTLIN.V1.1.7-android-arm64-v8a-signed.apk` — 上一版正式包（红心跨平台修复）
 - `output/RMDKOTLIN.V1.1.6-android-arm64-v8a-signed.apk` — 更早一版正式包
 - `output/boot-test/` — 开屏验证截图

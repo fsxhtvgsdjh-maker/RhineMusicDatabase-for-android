@@ -146,3 +146,83 @@ class BakedAssets(
         }
     }
 }
+
+/**
+ * 透明（玻璃）主题的 CD 盒资产。
+ *
+ * 与莱茵主题的 [BakedAssets] 完全隔离：几何来自上游 glass/archive-cassette.glb，
+ * 表面图集来自 glass-surface.png（1024²，v = 0 在图像顶行）。
+ * 任何一项缺失都返回 null，渲染器据此退回莱茵主题，绝不让启动路径硬失败。
+ */
+class GlassAssets(
+    val vertices: ByteBuffer,
+    val indices: ByteBuffer,
+    val parts: List<PartMeta>,
+    /** 盘面在卡片局部空间的圆心 xy 与后 / 前 z（Glass_Disc 的包围盒）。 */
+    val discPlane: FloatArray,
+    /** 盘面外半径的平方。 */
+    val discRadiusSquared: Float,
+    /** 玻璃主题自带的表面图集（PNG 原始字节，1024²）。 */
+    val atlasPng: ByteArray,
+) {
+    companion object {
+        fun load(assets: AssetManager): GlassAssets? = runCatching {
+            val vertBytes = assets.open("glass-cassette.bin").use { it.readBytes() }
+            val vertBuf = ByteBuffer.allocateDirect(vertBytes.size).order(ByteOrder.LITTLE_ENDIAN)
+            vertBuf.put(vertBytes).position(0)
+
+            val idxBytes = assets.open("glass-cassette-indices.bin").use { it.readBytes() }
+            val idxBuf = ByteBuffer.allocateDirect(idxBytes.size).order(ByteOrder.LITTLE_ENDIAN)
+            idxBuf.put(idxBytes).position(0)
+
+            val json = JSONObject(assets.open("glass-cassette.json").bufferedReader().use { it.readText() })
+            val meshes = json.getJSONArray("meshes")
+            val parts = mutableListOf<PartMeta>()
+            var discPlane = floatArrayOf(0f, 0f, 0f, 0f)
+            var discRadiusSquared = 0f
+            for (i in 0 until meshes.length()) {
+                val entry = meshes.getJSONObject(i)
+                val name = entry.getString("name")
+                val mat = entry.getJSONObject("material")
+                val pbr = mat.optJSONObject("pbrMetallicRoughness")
+                val baseColor = pbr?.optJSONArray("baseColorFactor")
+                val ext = mat.optJSONObject("extensions")
+                val transmission = ext?.optJSONObject("KHR_materials_transmission")
+                    ?.optDouble("transmissionFactor", 0.0)?.toFloat() ?: 0f
+                val ior = ext?.optJSONObject("KHR_materials_ior")?.optDouble("ior", 1.5)?.toFloat() ?: 1.5f
+                val closed = entry.optBoolean("closed", false)
+                val doubleSided = !(closed && transmission <= 0f) && mat.optBoolean("doubleSided", false)
+                parts += PartMeta(
+                    name = name,
+                    start = entry.getInt("start"),
+                    count = entry.getInt("count"),
+                    closed = closed,
+                    doubleSided = doubleSided,
+                    colorR = baseColor?.optDouble(0, 1.0)?.toFloat() ?: 1f,
+                    colorG = baseColor?.optDouble(1, 1.0)?.toFloat() ?: 1f,
+                    colorB = baseColor?.optDouble(2, 1.0)?.toFloat() ?: 1f,
+                    alpha = baseColor?.optDouble(3, 1.0)?.toFloat() ?: 1f,
+                    roughness = pbr?.optDouble("roughnessFactor", 1.0)?.toFloat() ?: 1f,
+                    metalness = pbr?.optDouble("metallicFactor", 0.0)?.toFloat() ?: 0f,
+                    transmission = transmission,
+                    thickness = ext?.optJSONObject("KHR_materials_volume")
+                        ?.optDouble("thicknessFactor", 0.0)?.toFloat() ?: 0f,
+                    ior = ior,
+                )
+                if (name == "Glass_Disc") {
+                    val low = entry.getJSONArray("minimum")
+                    val high = entry.getJSONArray("maximum")
+                    val centerX = ((low.getDouble(0) + high.getDouble(0)) * 0.5).toFloat()
+                    val centerY = ((low.getDouble(1) + high.getDouble(1)) * 0.5).toFloat()
+                    val radius = ((high.getDouble(0) - low.getDouble(0)) * 0.5).toFloat()
+                    discPlane = floatArrayOf(centerX, centerY, low.getDouble(2).toFloat(), high.getDouble(2).toFloat())
+                    discRadiusSquared = radius * radius
+                }
+            }
+            require(discRadiusSquared > 0f) { "glass-cassette.json 缺少 Glass_Disc 包围盒" }
+            val png = assets.open("glass-surface.png").use { it.readBytes() }
+            GlassAssets(vertBuf, idxBuf, parts, discPlane, discRadiusSquared, png)
+        }.getOrNull()
+    }
+}
+

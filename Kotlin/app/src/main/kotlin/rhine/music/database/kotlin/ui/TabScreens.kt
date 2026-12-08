@@ -56,6 +56,7 @@ import kotlinx.coroutines.delay
 import rhine.music.database.kotlin.data.RhineAppSettings
 import rhine.music.database.kotlin.protocol.AaMode
 import rhine.music.database.kotlin.protocol.AnimationSpeed
+import rhine.music.database.kotlin.protocol.ArchiveTheme
 import rhine.music.database.kotlin.protocol.ArchiveLane2Mode
 import rhine.music.database.kotlin.protocol.ArchiveLane3Mode
 import rhine.music.database.kotlin.protocol.AudioOutputPolicy
@@ -784,6 +785,8 @@ data class SettingsCallbacks(
     val onSelectShowAlbums: (Boolean) -> Unit,
     val onSelectShowSearch: (Boolean) -> Unit,
     val onSelectThemeMode: (ThemeMode) -> Unit,
+    val onSelectArchiveTheme: (ArchiveTheme) -> Unit,
+    val onStepGlassBoxTransparency: (Int) -> Unit,
     val onStepArchiveMask: (Int) -> Unit,
     val onSelectStartupAnimation: (Boolean) -> Unit,
     val onReplayInit: () -> Unit,
@@ -1784,6 +1787,25 @@ fun SettingsScreen(
                 options = ThemeMode.entries.map { it.label },
                 selectedIndex = settings.themeMode.ordinal,
                 onSelect = { callbacks.onSelectThemeMode(ThemeMode.entries[it]) },
+            )
+            SettingDropdownRow(
+                colors = colors,
+                fonts = fonts,
+                title = "主题",
+                subtitle = "CD 架的模型与着色；透明主题固定使用暗色画面",
+                valueLabel = settings.archiveTheme.label,
+                options = ArchiveTheme.entries.map { it.label },
+                selectedIndex = settings.archiveTheme.ordinal,
+                onSelect = { callbacks.onSelectArchiveTheme(ArchiveTheme.entries[it]) },
+            )
+            SettingStepperRow(
+                colors = colors,
+                fonts = fonts,
+                title = "CD 盒透明度",
+                subtitle = "仅透明主题生效；数值越高盒体越通透，60% 为默认观感",
+                valueLabel = "${settings.glassBoxTransparencyPercent}%",
+                onDecrement = { callbacks.onStepGlassBoxTransparency(-10) },
+                onIncrement = { callbacks.onStepGlassBoxTransparency(10) },
             )
             SettingDropdownRow(
                 colors = colors,

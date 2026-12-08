@@ -90,6 +90,7 @@ import rhine.music.database.kotlin.data.toTrack
 import rhine.music.database.kotlin.protocol.AaMode
 import rhine.music.database.kotlin.protocol.AnimationSpeed
 import rhine.music.database.kotlin.protocol.ArchiveLane2Mode
+import rhine.music.database.kotlin.protocol.ArchiveTheme
 import rhine.music.database.kotlin.protocol.ArchiveLane3Mode
 import rhine.music.database.kotlin.protocol.AudioOutputPolicy
 import rhine.music.database.kotlin.protocol.BodianApiClient
@@ -235,8 +236,9 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
     val settingsStore = remember { RhineSettingsStore(context) }
     var settings by remember { mutableStateOf(settingsStore.load()) }
     val systemDark = isSystemInDarkTheme()
-    val effectiveDark = remember(settings.themeMode, settings.isDark, systemDark) {
-        settings.resolveDark(systemDark)
+    // 透明主题按上游约定固定暗色画面；只影响最终呈现，不改动已保存的「界面配色」设置项。
+    val effectiveDark = remember(settings.themeMode, settings.isDark, systemDark, settings.archiveTheme) {
+        if (settings.archiveTheme == ArchiveTheme.GLASS) true else settings.resolveDark(systemDark)
     }
 
     val controller = remember {
@@ -505,6 +507,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
             r.fsrSharpnessPercent = settings.fsrSharpnessPercent
             r.profilingEnabled = settings.renderProfiling
             r.archiveMaskAlpha = settings.archiveMaskPercent / 100f
+            r.glassTheme = settings.archiveTheme == ArchiveTheme.GLASS
+            r.glassBoxOpacity = ((100 - settings.glassBoxTransparencyPercent) / 40f).coerceIn(0f, 2.5f)
             r.vsyncEnabled = settings.vsyncEnabled
         }
     }
@@ -2822,6 +2826,15 @@ private fun SettingsTabHost(
                     ThemeMode.LIGHT -> false
                 }
                 onUpdateSettings { it.copy(themeMode = nextMode, isDark = nextDark) }
+            },
+            onSelectArchiveTheme = { next ->
+                onUpdateSettings { it.copy(archiveTheme = next) }
+                onSettingsBanner("归档主题已切换为「${next.label}」")
+            },
+            onStepGlassBoxTransparency = { delta ->
+                val nextVal = (settings.glassBoxTransparencyPercent + delta).coerceIn(0, 100)
+                onUpdateSettings { it.copy(glassBoxTransparencyPercent = nextVal) }
+                onSettingsBanner("CD 盒透明度已调整为 $nextVal%")
             },
             onStepArchiveMask = { delta ->
                 val nextVal = (settings.archiveMaskPercent + delta).coerceIn(0, 100)
