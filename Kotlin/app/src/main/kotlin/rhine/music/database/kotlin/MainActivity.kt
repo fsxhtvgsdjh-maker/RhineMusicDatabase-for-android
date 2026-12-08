@@ -2534,6 +2534,10 @@ private fun DiscoverTabHost(
     var remoteLoading by remember { mutableStateOf(false) }
     var remoteMore by remember { mutableStateOf(false) }
     var remotePage by remember { mutableIntStateOf(1) }
+    /** 雷达歌单标签：与资料库第 3 栏同源（推荐歌单第一张 + 其曲目），首次进入该标签时按需拉取。 */
+    var radarPlaylist by remember { mutableStateOf<MusicPlaylistSummary?>(null) }
+    var radarTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
+    var radarLoading by remember { mutableStateOf(false) }
 
     val remoteTab = selectedTab == "charts" || selectedTab == "albums" || selectedTab == "categories"
 
@@ -2567,6 +2571,19 @@ private fun DiscoverTabHost(
         }
     }
 
+    LaunchedEffect(platform, selectedTab) {
+        if (selectedTab != "radar" || radarPlaylist != null) return@LaunchedEffect
+        radarLoading = true
+        val playlist = runCatching { neteaseClient.fetchPersonalizedPlaylists(18).firstOrNull() }.getOrNull()
+        radarPlaylist = playlist
+        radarTracks = if (playlist == null) {
+            emptyList()
+        } else {
+            runCatching { neteaseClient.fetchPlaylistTracks(playlist.id) }.getOrDefault(emptyList()).take(30)
+        }
+        radarLoading = false
+    }
+
     LaunchedEffect(platform, selectedTab, category) {
         remoteEntries = emptyList()
         remoteMore = false
@@ -2586,9 +2603,21 @@ private fun DiscoverTabHost(
         remoteLoading = false
     }
 
+    /** 雷达歌单：第 01 条是歌单本身（带「▶ 全部」），其后是它的曲目。 */
+    val radarEntries: List<DiscoverEntry> = remember(radarPlaylist, radarTracks) {
+        val playlist = radarPlaylist
+        if (playlist == null) {
+            emptyList()
+        } else {
+            listOf(playlist).toDiscoverEntries() +
+                radarTracks.toDiscoverTrackEntries().map { it.copy(index = it.index + 1) }
+        }
+    }
+
     val entries = when {
         remoteTab -> remoteEntries
         selectedTab == "playlists" -> discoverPlaylists.toDiscoverEntries()
+        selectedTab == "radar" -> radarEntries
         selectedTab == "history" -> playHistory.filter { it.platform == platform }
             .map { it.toMusicTrack() }
             .toDiscoverTrackEntries()
@@ -2597,7 +2626,7 @@ private fun DiscoverTabHost(
     val entryTracks = remember(entries) { entries.mapNotNull { it.track } }
     val tools = when {
         categoryPicker -> emptyList()
-        selectedTab == "daily" -> listOf(DiscoverTool("open", "在资料库打开 ↗"))
+        selectedTab == "daily" || selectedTab == "radar" -> listOf(DiscoverTool("open", "在资料库打开 ↗"))
         selectedTab == "categories" -> listOf(DiscoverTool("categories", "分类：$category ↓"))
         else -> emptyList()
     }
@@ -2607,10 +2636,15 @@ private fun DiscoverTabHost(
     }
     val title = when (selectedTab) {
         "daily" -> "每日推荐"
+        "radar" -> "雷达歌单"
         "history" -> "播放历史"
         else -> "音乐档案"
     }
-    val status = if (remoteTab) remoteStatus else "暂无内容"
+    val status = when {
+        remoteTab -> remoteStatus
+        selectedTab == "radar" && radarLoading -> "正在读取…"
+        else -> "暂无内容"
+    }
 
     fun openInArchive(tracks: List<MusicTrack>, key: String, columnTitle: String) {
         if (tracks.isEmpty()) return
@@ -2639,7 +2673,7 @@ private fun DiscoverTabHost(
         entries = entries,
         tools = tools,
         status = status,
-        loading = remoteLoading,
+        loading = remoteLoading || radarLoading,
         more = remoteMore,
         categoryPicker = categoryPicker,
         categories = categories,
@@ -2699,11 +2733,12 @@ private fun DiscoverTabHost(
     )
 }
 
-/** 各平台的发现页标签：与 Qt `ProviderRegistry::discoverTabs` 一样按平台能力裁剪。 */
+/** 各平台的发现页标签：网易云七标签（含与资料库第 3 栏同源的雷达歌单），其余平台按能力裁剪。 */
 private fun discoverTabsFor(platform: MusicPlatform): List<DiscoverTab> = when (platform) {
     MusicPlatform.NETEASE -> listOf(
         DiscoverTab("playlists", "推荐歌单"),
         DiscoverTab("daily", "每日推荐"),
+        DiscoverTab("radar", "雷达歌单"),
         DiscoverTab("charts", "排行榜"),
         DiscoverTab("albums", "新专辑"),
         DiscoverTab("categories", "分类歌单"),
@@ -2883,7 +2918,7 @@ private fun SettingsTabHost(
     val renderScaleSteps = listOf(50, 60, 75, 85, 90, 100)
     val versionName = runCatching {
         @Suppress("DEPRECATION")
-        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "V1.1.10"
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "V1.2.0"
     }.getOrDefault("V1.1.8")
     SettingsScreen(
         colors = colors,

@@ -1,20 +1,47 @@
 # 交接文档 · RMDKOTLIN（android-kotlin）
 
-> 更新时间：2026-12-08 11:10
+> 更新时间：2026-12-08 11:52
 > 工作区：`E:/antigravity/upstream-v1.3.25/android-kotlin`（仓库根 `E:/antigravity/upstream-v1.3.25`）
 
 ---
 
 ## 1. 当前状态一句话
 
-RMDKOTLIN V1.1.10 正式版已签名出包（V1.0.0 曾在真机验证通过；V1.1.1 ~ V1.1.5 在 MuMu 模拟器验证；
+RMDKOTLIN V1.2.0 正式版已签名出包（V1.0.0 曾在真机验证通过；V1.1.1 ~ V1.1.5 在 MuMu 模拟器验证；
 V1.1.6 的 QQ / 波点扫码登录修复、V1.1.7 的红心跨平台修复、V1.1.8 的三个缺陷修复与喜欢按钮反馈均已在真机验证；
-V1.1.9 的透明主题、CD 盒透明度与歌曲目录滑动手感、V1.1.10 的发现页 Qt 窄屏改版在 MuMu 模拟器验证）；
+V1.1.9 的透明主题、CD 盒透明度与歌曲目录滑动手感、V1.1.10 的发现页 Qt 窄屏改版、
+V1.2.0 的发现页布局优化与雷达歌单标签在 MuMu 模拟器验证）；
 **下一步是 Vulkan 后端（尚未开始，有架构前提待决策）与背景架降级着色（见 4.3）**。
 
 ---
 
 ## 2. 本轮已完成
+
+### 2.0 V1.2.0（2026-12-08）
+
+- 版本号提升到 versionCode **121** / versionName **`V1.2.0`**（布局改版按次版本号走）。
+- **发现页布局优化**（针对 V1.1.10 窄屏版式的四处问题）：
+  - **网格卡封面占满卡宽**：封面由 144pt 放大到 169pt（与卡宽一致），不再右侧留 25pt 空白；
+    序号改为封面左上角墨色角标（与分组标题的编号块同一套样式）。
+  - **标题不再被挤断**：「▶ 全部」由标题行右侧移到**封面右下角角标**（墨底纸字），标题与副标题都占满 169pt；
+    精选卡同样改为角标，标题宽度 162 → 236pt。
+  - **标签页吸顶**：页眉（`RHINE LAB / AUDIO ARCHIVE` + 大标题）改为随内容滚动，标签页用 `stickyHeader` 吸顶，
+    滚到下面也能直接换标签（原来必须滚回顶部）。
+  - **页眉收紧**：顶部留白 40 → 24pt，页眉与标签间距 14 → 12pt。
+- **发现页新增「雷达歌单」标签**（网易云，共七标签）：与资料库第 3 栏同源——`fetchPersonalizedPlaylists(18)` 的
+  第一张歌单 + 它的曲目（`take(30)`）；第 01 条是歌单本身（带「▶ 全部」），其后是曲目；工具 chip「在资料库打开 ↗」。
+  首次进入该标签时按需拉取，不改根 composable（`discoverPlaylists` 登录后是「我的歌单」，不能拿来当雷达源）。
+  - **依据说明**：Qt 侧 `radar` 只出现在资料库第 3 栏逻辑（`MusicLibrary.cpp:345` / `SettingsSchema.cpp:130`），
+    网易云 provider 描述文件不在本检出（`MusicBridge/plugins/descriptors/` 只有 `local.json`、`siren.json`），
+    因此**无法从代码证实 Qt 网易云发现页是否有 radar 标签**；V1.1.10 的六标签是按 `MusicDiscover.cpp` 里出现过的
+    tab id 定的。「雷达歌单」标签是按用户要求补的，不是 Qt 对齐结论。
+- 验证：MuMu 模拟器（1440×2560）安装正式包逐项截图——推荐歌单（封面占满卡宽 / 序号与「▶ 全部」角标 / 标题占满）、
+  滚动后标签吸顶、每日推荐 / 排行榜 / 分类歌单 / 历史列表行、分类选择器（3 列 chip，「全部」选中态）、
+  雷达歌单（歌单行 + 曲目行）；点封面角标「▶ 全部」直接开始播放整张歌单且不跳页；
+  logcat 无 FATAL / 着色器报错；全量单测 110 项 0 失败。
+- **帧数监测面板**：设置 → 09 性能与诊断 → 实时性能诊断面板（`showPerformanceHud`，默认关闭）会盖住右上角标签，
+  验证时已关掉；本版未改其行为。
+- 改动文件见 7.9。
 
 ### 2.0 V1.1.10（2026-12-08）
 
@@ -346,13 +373,13 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 
 ### 4.4 正式包状态
 
-`output/RMDKOTLIN.V1.1.10-android-arm64-v8a-signed.apk`（43,575,505 字节，versionCode **120** / **V1.1.10**）
+`output/RMDKOTLIN.V1.2.0-android-arm64-v8a-signed.apk`（43,575,509 字节，versionCode **121** / **V1.2.0**）
 
-- 在 V1.1.9 基础上加入：发现页 Qt 安卓端窄屏版式（六标签 + 分类歌单 + 分类选择器 + 精选卡 / 网格 / 列表行）
+- 在 V1.1.10 基础上加入：发现页布局优化（封面占满卡宽 / 序号与「▶ 全部」角标 / 标签吸顶 / 页眉收紧）+ 雷达歌单标签
 - 签名校验通过：`CN=RMDKOTLIN, OU=Rhine Lab, O=Rhine Lab, C=CN`，
   证书 SHA-256 `2936b1d9…e3d70a`（与 2.2 的发布密钥一致，可直接覆盖升级）
-- 包 SHA-256：`a0955369266019078653398c798262171cbbd8b3af77b423a8d278949bf3c05e`
-- 全量单测 110 项 0 失败；MuMu 模拟器（1440×2560）验证六标签全部通过，真机未验证
+- 包 SHA-256：`5753e93eb8d22981537be931d121f082c8879d5d0c0e522e608be51574bc1ce5`
+- 全量单测 110 项 0 失败；MuMu 模拟器（1440×2560）验证通过，真机未验证
 
 ---
 
@@ -532,9 +559,17 @@ cp app/build/outputs/apk/release/app-release.apk \
 | `.../ui/TabScreens.kt` | 删除旧 `DiscoverScreen` |
 | `.../protocol/NeteaseApiClient.kt` | 新增 `fetchPlaylistCategories()`（`/api/playlist/catalogue`） |
 
+### 7.9 本轮（V1.2.0）发现页布局优化 + 雷达歌单改动文件清单
+
+| 文件 | 改动 |
+|---|---|
+| `app/build.gradle.kts` | versionCode 121 / versionName `V1.2.0` |
+| `.../ui/DiscoverScreen.kt` | 页眉并入 `LazyColumn`、标签改 `stickyHeader` 吸顶；封面占满卡宽（169pt）；新增 `DiscoverIndexBadge` / `DiscoverPlayBadge` 角标；精选卡标题区放宽到 236pt；页眉留白收紧 |
+| `.../MainActivity.kt` | `discoverTabsFor` 增加 `radar` 标签（网易云七标签）；`DiscoverTabHost` 新增雷达歌单状态与按需拉取、条目派生、标题 / 工具 / 状态；版本兜底 `V1.2.0` |
+
 **产物与临时文件**
-- `output/RMDKOTLIN.V1.1.10-android-arm64-v8a-signed.apk` — 正式版交付物（本轮）
-- `output/RMDKOTLIN.V1.1.9-android-arm64-v8a-signed.apk` — 上一版正式包
+- `output/RMDKOTLIN.V1.2.0-android-arm64-v8a-signed.apk` — 正式版交付物（本轮）
+- `output/RMDKOTLIN.V1.1.10-android-arm64-v8a-signed.apk` — 上一版正式包
 - `output/RMDKOTLIN.V1.1.8-android-arm64-v8a-signed.apk` — 上一版正式包
 - `output/RMDKOTLIN.V1.1.7-android-arm64-v8a-signed.apk` — 上一版正式包（红心跨平台修复）
 - `output/RMDKOTLIN.V1.1.6-android-arm64-v8a-signed.apk` — 更早一版正式包
