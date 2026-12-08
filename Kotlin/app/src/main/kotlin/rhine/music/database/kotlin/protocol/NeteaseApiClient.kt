@@ -458,6 +458,21 @@ class NeteaseApiClient(
     }
 
     /**
+     * 歌单分类名列表（发现页「分类歌单」选择器使用）。
+     */
+    suspend fun fetchPlaylistCategories(): List<String> = withContext(Dispatchers.IO) {
+        val resp = runCatching { weapiPost("/api/playlist/catalogue", JSONObject()) }.getOrNull()
+            ?: return@withContext emptyList()
+        val sub = resp.optJSONArray("sub") ?: return@withContext emptyList()
+        val out = LinkedHashSet<String>()
+        for (i in 0 until sub.length()) {
+            val name = sub.optJSONObject(i)?.optString("name").orEmpty().trim()
+            if (name.isNotEmpty()) out += name
+        }
+        out.toList()
+    }
+
+    /**
      * 排行榜歌单列表。
      */
     suspend fun fetchToplists(): List<MusicPlaylistSummary> = withContext(Dispatchers.IO) {

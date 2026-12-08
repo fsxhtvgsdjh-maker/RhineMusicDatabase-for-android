@@ -132,7 +132,14 @@ import rhine.music.database.kotlin.ui.CachedSongsPage
 import rhine.music.database.kotlin.ui.CommentsOverlay
 import rhine.music.database.kotlin.ui.DetailSheet
 import rhine.music.database.kotlin.ui.LyricsPage
+import rhine.music.database.kotlin.ui.DiscoverCategory
+import rhine.music.database.kotlin.ui.DiscoverEntry
 import rhine.music.database.kotlin.ui.DiscoverScreen
+import rhine.music.database.kotlin.ui.DiscoverTab
+import rhine.music.database.kotlin.ui.DiscoverTool
+import rhine.music.database.kotlin.ui.toDiscoverAlbumEntries
+import rhine.music.database.kotlin.ui.toDiscoverEntries
+import rhine.music.database.kotlin.ui.toDiscoverTrackEntries
 import rhine.music.database.kotlin.ui.MainNavTab
 import rhine.music.database.kotlin.ui.PerformanceHudCard
 import rhine.music.database.kotlin.ui.PlatformLoginOverlay
@@ -699,20 +706,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
         }
     }
 
-    suspend fun downloadScaledCover(url: String, maxDim: Int = 512): Bitmap? = withContext(Dispatchers.IO) {
-        runCatching {
-            val bytes = coverHttp.newCall(Request.Builder().url(url).build()).execute().use { res ->
-                res.body?.bytes()
-            } ?: return@withContext null
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-            var sample = 1
-            while (bounds.outWidth / sample > maxDim * 2 || bounds.outHeight / sample > maxDim * 2) {
-                sample *= 2
-            }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
-        }.getOrNull()
-    }
+    suspend fun downloadScaledCover(url: String, maxDim: Int = 512): Bitmap? =
+        downloadCoverBitmap(coverHttp, url, maxDim)
 
     suspend fun fetchTrackCoverBitmap(track: MusicTrack): Bitmap? {
         coverCache.get(track.cacheKey)?.let { if (!it.isRecycled) return it }
@@ -2089,8 +2084,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
                         MainNavTab.DISCOVER -> {
                             DiscoverTabHost(
                                 colors = colors, fonts = fonts, settings = settings, discoverPlaylists = discoverPlaylists, currentFallbackTracks = currentFallbackTracks,
-                                scope = scope, neteaseClient = neteaseClient, qqClient = qqClient, kugouClient = kugouClient, bodianClient = bodianClient,
-                                activeArchiveKey = activeArchiveKey, controller = controller, localTracks = localTracks, sirenCatalog = sirenCatalog,
+                                playHistory = playHistory, scope = scope, neteaseClient = neteaseClient, qqClient = qqClient, kugouClient = kugouClient, bodianClient = bodianClient,
+                                activeArchiveKey = activeArchiveKey, controller = controller, coverHttp = coverHttp,
                                 onActiveArchiveKey = { key -> activeArchiveKey = key }, onSelectedIdx = { idx -> selectedIdx = idx }, onActiveNavTab = { tab -> activeNavTab = tab },
                                 onCloseCustomColumn = { closeCustomColumn() }, onOpenCustomColumn = { tracks, key, title -> openCustomColumn(tracks, key, title) },
                                 onLoadAndPlayTrackIn = { idx, autoPlay, list -> loadAndPlayTrack(idx, autoPlay, overrideList = list) },
@@ -2501,7 +2496,7 @@ private fun ArchiveTabHost(
     )
 }
 
-/** 发现页签 UI 宿主。 */
+/** 发现页签 UI 宿主：按平台装配标签页；宿主侧已载入的数据直接派生，其余标签按需拉取。 */
 @Composable
 private fun DiscoverTabHost(
     colors: RhineColors,
@@ -2509,6 +2504,7 @@ private fun DiscoverTabHost(
     settings: RhineAppSettings,
     discoverPlaylists: List<MusicPlaylistSummary>,
     currentFallbackTracks: List<MusicTrack>,
+    playHistory: List<SessionTrack>,
     scope: CoroutineScope,
     neteaseClient: NeteaseApiClient,
     qqClient: QqMusicApiClient,
@@ -2516,8 +2512,7 @@ private fun DiscoverTabHost(
     bodianClient: BodianApiClient,
     activeArchiveKey: ArchiveSlotKey,
     controller: OpticalSceneController,
-    localTracks: List<MusicTrack>,
-    sirenCatalog: List<MusicTrack>,
+    coverHttp: OkHttpClient,
     onActiveArchiveKey: (ArchiveSlotKey) -> Unit,
     onSelectedIdx: (Int) -> Unit,
     onActiveNavTab: (MainNavTab) -> Unit,
@@ -2525,48 +2520,221 @@ private fun DiscoverTabHost(
     onOpenCustomColumn: (List<MusicTrack>, String, String) -> Unit,
     onLoadAndPlayTrackIn: (Int, Boolean, List<MusicTrack>) -> Unit,
 ) {
+    val platform = settings.platform
+    /** 发现页网格封面单独缓存，避免挤掉播放封面。 */
+    val coverCache = remember { LruCache<String, Bitmap>(48) }
+    val loadCover: suspend (String) -> Bitmap? = { url -> downloadCoverBitmap(coverHttp, url, 256) }
+    val tabs = remember(platform) { discoverTabsFor(platform) }
+    var selectedTab by remember(platform) { mutableStateOf(tabs.first().id) }
+    var categoryPicker by remember(platform) { mutableStateOf(false) }
+    var category by remember(platform) { mutableStateOf("全部") }
+    var categoryNames by remember(platform) { mutableStateOf<List<String>>(emptyList()) }
+    var remoteEntries by remember { mutableStateOf<List<DiscoverEntry>>(emptyList()) }
+    var remoteStatus by remember { mutableStateOf("") }
+    var remoteLoading by remember { mutableStateOf(false) }
+    var remoteMore by remember { mutableStateOf(false) }
+    var remotePage by remember { mutableIntStateOf(1) }
+
+    val remoteTab = selectedTab == "charts" || selectedTab == "albums" || selectedTab == "categories"
+
+    suspend fun fetchCollectionTracks(playlist: MusicPlaylistSummary): List<MusicTrack> = runCatching {
+        when (playlist.platform) {
+            MusicPlatform.NETEASE -> neteaseClient.fetchPlaylistTracks(playlist.id)
+            MusicPlatform.QQ -> qqClient.fetchToplistTracks(playlist.id.toIntOrNull() ?: 26, 30)
+            MusicPlatform.KUGOU -> kugouClient.fetchRankTracks(playlist.id, 30)
+            MusicPlatform.BODIAN -> bodianClient.fetchChartTracks(playlist.id, 30)
+            else -> emptyList()
+        }
+    }.getOrDefault(emptyList())
+
+    suspend fun fetchRemotePage(tab: String, page: Int): Pair<List<DiscoverEntry>, Boolean> = when (tab) {
+        "charts" -> neteaseClient.fetchToplists().toDiscoverEntries() to false
+        "albums" -> {
+            val albums = neteaseClient.fetchNewAlbums(page = page, pageSize = 30)
+            albums.toDiscoverAlbumEntries() to (albums.size >= 30)
+        }
+        "categories" -> {
+            val lists = neteaseClient.fetchCategoryPlaylists(category, page, 30)
+            lists.toDiscoverEntries() to (lists.size >= 30)
+        }
+        else -> emptyList<DiscoverEntry>() to false
+    }
+
+    LaunchedEffect(platform, selectedTab) {
+        categoryPicker = false
+        if (selectedTab == "categories" && categoryNames.isEmpty()) {
+            categoryNames = runCatching { neteaseClient.fetchPlaylistCategories() }.getOrDefault(emptyList())
+        }
+    }
+
+    LaunchedEffect(platform, selectedTab, category) {
+        remoteEntries = emptyList()
+        remoteMore = false
+        remotePage = 1
+        if (!remoteTab) {
+            remoteStatus = ""
+            remoteLoading = false
+            return@LaunchedEffect
+        }
+        remoteLoading = true
+        remoteStatus = "正在读取…"
+        val (list, hasMore) = runCatching { fetchRemotePage(selectedTab, 1) }
+            .getOrElse { emptyList<DiscoverEntry>() to false }
+        remoteEntries = list
+        remoteMore = hasMore
+        remoteStatus = if (list.isEmpty()) "暂无内容" else "已载入 ${list.size} 条"
+        remoteLoading = false
+    }
+
+    val entries = when {
+        remoteTab -> remoteEntries
+        selectedTab == "playlists" -> discoverPlaylists.toDiscoverEntries()
+        selectedTab == "history" -> playHistory.filter { it.platform == platform }
+            .map { it.toMusicTrack() }
+            .toDiscoverTrackEntries()
+        else -> currentFallbackTracks.toDiscoverTrackEntries()
+    }
+    val entryTracks = remember(entries) { entries.mapNotNull { it.track } }
+    val tools = when {
+        categoryPicker -> emptyList()
+        selectedTab == "daily" -> listOf(DiscoverTool("open", "在资料库打开 ↗"))
+        selectedTab == "categories" -> listOf(DiscoverTool("categories", "分类：$category ↓"))
+        else -> emptyList()
+    }
+    val categories = remember(categoryNames, category) {
+        (listOf("全部") + categoryNames.filter { it != "全部" })
+            .map { DiscoverCategory(it, it, it == category) }
+    }
+    val title = when (selectedTab) {
+        "daily" -> "每日推荐"
+        "history" -> "播放历史"
+        else -> "音乐档案"
+    }
+    val status = if (remoteTab) remoteStatus else "暂无内容"
+
+    fun openInArchive(tracks: List<MusicTrack>, key: String, columnTitle: String) {
+        if (tracks.isEmpty()) return
+        onOpenCustomColumn(tracks, key, columnTitle)
+        if (activeArchiveKey == ArchiveSlotKey.SEARCH) onActiveArchiveKey(ArchiveSlotKey.LANE2)
+        onSelectedIdx(0)
+        controller.selectTrack(0)
+        onActiveNavTab(MainNavTab.ARCHIVE)
+    }
+
+    fun playFrom(tracks: List<MusicTrack>, index: Int) {
+        if (tracks.isEmpty()) return
+        onCloseCustomColumn()
+        if (activeArchiveKey == ArchiveSlotKey.SEARCH) onActiveArchiveKey(ArchiveSlotKey.LANE2)
+        onSelectedIdx(index)
+        controller.selectTrack(index)
+        onLoadAndPlayTrackIn(index, true, tracks)
+    }
+
     DiscoverScreen(
         colors = colors,
         fonts = fonts,
-        platform = settings.platform,
-        playlists = discoverPlaylists,
-        catalogTracks = currentFallbackTracks,
-        onSelectPlaylist = { pl ->
-            scope.launch {
-                val plTracks = runCatching {
-                    when (pl.platform) {
-                        MusicPlatform.NETEASE -> neteaseClient.fetchPlaylistTracks(pl.id)
-                        MusicPlatform.QQ -> qqClient.fetchToplistTracks(pl.id.toIntOrNull() ?: 26, 30)
-                        MusicPlatform.KUGOU -> kugouClient.fetchRankTracks(pl.id, 30)
-                        MusicPlatform.BODIAN -> bodianClient.fetchChartTracks(pl.id, 30)
-                        else -> emptyList()
-                    }
-                }.getOrDefault(emptyList())
-                if (plTracks.isNotEmpty()) {
-                    onOpenCustomColumn(plTracks, "custom:" + pl.platform.id + ":pl:" + pl.id, pl.title)
-                    if (activeArchiveKey == ArchiveSlotKey.SEARCH) {
-                        onActiveArchiveKey(ArchiveSlotKey.LANE2)
-                    }
-                    onSelectedIdx(0)
-                    controller.selectTrack(0)
-                    onActiveNavTab(MainNavTab.ARCHIVE)
-                    onLoadAndPlayTrackIn(0, true, plTracks)
+        title = title,
+        tabs = tabs,
+        selectedTab = selectedTab,
+        entries = entries,
+        tools = tools,
+        status = status,
+        loading = remoteLoading,
+        more = remoteMore,
+        categoryPicker = categoryPicker,
+        categories = categories,
+        coverCache = coverCache,
+        loadCover = loadCover,
+        onSelectTab = { id -> selectedTab = id },
+        onOpenEntry = { entry ->
+            val playlist = entry.playlist
+            val album = entry.album
+            val track = entry.track
+            when {
+                playlist != null -> scope.launch {
+                    val tracks = fetchCollectionTracks(playlist)
+                    openInArchive(tracks, "custom:${playlist.platform.id}:pl:${playlist.id}", playlist.title)
+                    if (tracks.isNotEmpty()) onLoadAndPlayTrackIn(0, true, tracks)
+                }
+                album != null -> scope.launch {
+                    val tracks = runCatching { neteaseClient.fetchAlbumTracks(album.id) }.getOrDefault(emptyList())
+                    openInArchive(tracks, "custom:${album.platform.id}:album:${album.id}", album.title)
+                    if (tracks.isNotEmpty()) onLoadAndPlayTrackIn(0, true, tracks)
+                }
+                track != null -> {
+                    val index = entryTracks.indexOfFirst { it.cacheKey == track.cacheKey }.coerceAtLeast(0)
+                    playFrom(entryTracks, index)
                 }
             }
         },
-        onPlayTrack = { idx ->
-            val list = if (settings.platform == MusicPlatform.LOCAL) localTracks else sirenCatalog
-            onCloseCustomColumn()
-            if (activeArchiveKey == ArchiveSlotKey.SEARCH) {
-                onActiveArchiveKey(ArchiveSlotKey.LANE2)
+        onPlayEntry = { entry ->
+            entry.playlist?.let { playlist ->
+                scope.launch { playFrom(fetchCollectionTracks(playlist), 0) }
             }
-            val target = idx % maxOf(1, list.size.coerceAtMost(30))
-            onSelectedIdx(target)
-            controller.selectTrack(target)
-            onLoadAndPlayTrackIn(idx, true, list)
+        },
+        onSelectTool = { tool ->
+            when (tool.id) {
+                "open" -> openInArchive(entryTracks, "custom:${platform.id}:discover:$selectedTab", title)
+                "categories" -> categoryPicker = true
+            }
+        },
+        onSelectCategory = { picked ->
+            category = picked.id
+            categoryPicker = false
+        },
+        onLoadMore = {
+            scope.launch {
+                if (remoteLoading || !remoteMore) return@launch
+                remoteLoading = true
+                val next = remotePage + 1
+                val (list, hasMore) = runCatching { fetchRemotePage(selectedTab, next) }
+                    .getOrElse { emptyList<DiscoverEntry>() to false }
+                val merged = (remoteEntries + list).distinctBy { it.key }
+                remoteEntries = merged.mapIndexed { index, item -> item.copy(index = index) }
+                remoteMore = hasMore
+                remotePage = next
+                remoteLoading = false
+            }
         },
     )
 }
+
+/** 各平台的发现页标签：与 Qt `ProviderRegistry::discoverTabs` 一样按平台能力裁剪。 */
+private fun discoverTabsFor(platform: MusicPlatform): List<DiscoverTab> = when (platform) {
+    MusicPlatform.NETEASE -> listOf(
+        DiscoverTab("playlists", "推荐歌单"),
+        DiscoverTab("daily", "每日推荐"),
+        DiscoverTab("charts", "排行榜"),
+        DiscoverTab("albums", "新专辑"),
+        DiscoverTab("categories", "分类歌单"),
+        DiscoverTab("history", "历史"),
+    )
+    MusicPlatform.QQ, MusicPlatform.KUGOU, MusicPlatform.BODIAN -> listOf(
+        DiscoverTab("playlists", "排行榜"),
+        DiscoverTab("history", "历史"),
+    )
+    MusicPlatform.SIREN, MusicPlatform.LOCAL -> listOf(
+        DiscoverTab("catalog", "全部档案"),
+        DiscoverTab("history", "历史"),
+    )
+}
+
+/** 下载封面并按目标边长降采样；独立于根 composable，避免单方法字节码超限。 */
+private suspend fun downloadCoverBitmap(client: OkHttpClient, url: String, maxDim: Int): Bitmap? =
+    withContext(Dispatchers.IO) {
+        runCatching {
+            val bytes = client.newCall(Request.Builder().url(url).build()).execute().use { res ->
+                res.body?.bytes()
+            } ?: return@withContext null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            var sample = 1
+            while (bounds.outWidth / sample > maxDim * 2 || bounds.outHeight / sample > maxDim * 2) {
+                sample *= 2
+            }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        }.getOrNull()
+    }
 
 /** 搜索页签 UI 宿主。 */
 @Composable
@@ -2715,7 +2883,7 @@ private fun SettingsTabHost(
     val renderScaleSteps = listOf(50, 60, 75, 85, 90, 100)
     val versionName = runCatching {
         @Suppress("DEPRECATION")
-        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "V1.1.8"
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "V1.1.10"
     }.getOrDefault("V1.1.8")
     SettingsScreen(
         colors = colors,

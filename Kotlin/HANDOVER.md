@@ -1,20 +1,46 @@
 # 交接文档 · RMDKOTLIN（android-kotlin）
 
-> 更新时间：2026-12-08 09:55
+> 更新时间：2026-12-08 11:10
 > 工作区：`E:/antigravity/upstream-v1.3.25/android-kotlin`（仓库根 `E:/antigravity/upstream-v1.3.25`）
 
 ---
 
 ## 1. 当前状态一句话
 
-RMDKOTLIN V1.1.9 正式版已签名出包（V1.0.0 曾在真机验证通过；V1.1.1 ~ V1.1.5 在 MuMu 模拟器验证；
+RMDKOTLIN V1.1.10 正式版已签名出包（V1.0.0 曾在真机验证通过；V1.1.1 ~ V1.1.5 在 MuMu 模拟器验证；
 V1.1.6 的 QQ / 波点扫码登录修复、V1.1.7 的红心跨平台修复、V1.1.8 的三个缺陷修复与喜欢按钮反馈均已在真机验证；
-V1.1.9 的透明主题、CD 盒透明度与歌曲目录滑动手感在 MuMu 模拟器验证）；
+V1.1.9 的透明主题、CD 盒透明度与歌曲目录滑动手感、V1.1.10 的发现页 Qt 窄屏改版在 MuMu 模拟器验证）；
 **下一步是 Vulkan 后端（尚未开始，有架构前提待决策）与背景架降级着色（见 4.3）**。
 
 ---
 
 ## 2. 本轮已完成
+
+### 2.0 V1.1.10（2026-12-08）
+
+- 版本号提升到 versionCode **120** / versionName **`V1.1.10`**。
+- **发现页改为 Qt 安卓端窄屏版式**（`ResponsiveHudLayout::discover`，393pt，与已移植的详情页 / 歌词页一致；
+  桌面 5 列 `DiscoverMusicCard` 版式未采用）：
+  - 新增 `ui/DiscoverScreen.kt`：固定页眉（`RHINE LAB / AUDIO ARCHIVE` + 大标题）+ 4 列标签（83×44，琥珀下划线 76×2，
+    0.24s 缓动）+ 3 列分类 chip（113×36）+ 2 列工具 chip（172×36）+ 精选卡（353×116，左琥珀条、`FEATURED / 今日档案`、
+    右侧 80pt 封面）+ 墨色编号块小节头（右侧 `SELECTED / N`）+ 双列网格（169×186，封面 144）+ 68pt 列表行 + 「加载更多 ↓」。
+  - 标签按平台能力裁剪（对齐 Qt `ProviderRegistry::discoverTabs`）：网易云六标签（推荐歌单 / 每日推荐 / 排行榜 / 新专辑 /
+    分类歌单 / 历史）；QQ / 酷狗 / 波点把现有榜单数据挂在 `playlists` id 上复用精选卡 + 网格；塞壬 / 本地用 `catalog` 标签显示行列表。
+  - 新增 `NeteaseApiClient.fetchPlaylistCategories()`（`/api/playlist/catalogue` 的 `sub[].name`，去重保序）；
+    分类选择器一次显示全部分类（Qt 窄屏 `CategoryPageSize = 40` 且窄屏不画翻页按钮，实际也只显示首页）。
+  - 封面按 url 走独立 `LruCache<String, Bitmap>(48)`（`maxDim = 256`），网格 / 行放进 `LazyColumn`，只加载可见封面。
+  - 删除 `ui/TabScreens.kt` 里旧的 `DiscoverScreen`；`TerminalPageHeader` / `TerminalSectionHeader` /
+    `RhineArrowRightIcon` / `itemsIndexed` 仍被其他页面使用，无死代码。
+- **踩坑**：
+  - 三个 `List<T>.toDiscoverEntries()` 扩展函数 JVM 签名冲突（`Platform declaration clash`）→ 改名
+    `toDiscoverAlbumEntries` / `toDiscoverTrackEntries` 并补导入。
+  - 往根 composable `RhineDatabaseApp` 加状态触发 `MethodTooLargeException`（单方法 64KB 上限）→ 把封面下载提到顶层
+    `private suspend fun downloadCoverBitmap(client, url, maxDim)`，封面缓存与 `loadCover` 移入 `DiscoverTabHost`，
+    根 composable 体积小于改动前。**后续再往根 composable 加代码可能再次撞上限，方向是继续拆小根 composable。**
+- 验证：MuMu 模拟器（1440×2560）安装正式包逐标签截图核对——推荐歌单（页眉 / 4 列标签 / 精选卡 / 双列网格 / `SELECTED / 6`）、
+  每日推荐（工具 chip「在资料库打开 ↗」+ 68pt 行）、排行榜（行 + 「▶ 全部」）、新专辑、分类歌单（chip「分类：全部 ↓」）、
+  分类选择器（3 列 chip，「全部」选中态）、历史（标题「播放历史」）；logcat 无 FATAL / 着色器报错；全量单测 110 项 0 失败。
+- 改动文件见 7.8。
 
 ### 2.0 V1.1.9（2026-12-08）
 
@@ -320,14 +346,13 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 
 ### 4.4 正式包状态
 
-`output/RMDKOTLIN.V1.1.9-android-arm64-v8a-signed.apk`（43,526,353 字节，versionCode **119** / **V1.1.9**）
+`output/RMDKOTLIN.V1.1.10-android-arm64-v8a-signed.apk`（43,575,505 字节，versionCode **120** / **V1.1.10**）
 
-- 在 V1.1.8 基础上加入：透明主题（模型 + 着色 + 主题切换）、透明主题光盘改纯色、CD 盒透明度设置项、
-  歌曲目录滑动手感（1:1 跟手 + 惯性 + 平滑滚动）
+- 在 V1.1.9 基础上加入：发现页 Qt 安卓端窄屏版式（六标签 + 分类歌单 + 分类选择器 + 精选卡 / 网格 / 列表行）
 - 签名校验通过：`CN=RMDKOTLIN, OU=Rhine Lab, O=Rhine Lab, C=CN`，
   证书 SHA-256 `2936b1d9…e3d70a`（与 2.2 的发布密钥一致，可直接覆盖升级）
-- 包 SHA-256：`80dd3f4ab6edd7e84ee92bd337bd9b009a0d38a41a771ee10635e676763c7501`
-- 全量单测 110 项 0 失败；MuMu 模拟器（1440×2560）验证四项改动全部通过，真机未验证
+- 包 SHA-256：`a0955369266019078653398c798262171cbbd8b3af77b423a8d278949bf3c05e`
+- 全量单测 110 项 0 失败；MuMu 模拟器（1440×2560）验证六标签全部通过，真机未验证
 
 ---
 
@@ -497,8 +522,19 @@ cp app/build/outputs/apk/release/app-release.apk \
 | `.../ui/TabScreens.kt` | `SettingsCallbacks` 新增 `onSelectArchiveTheme` / `onStepGlassBoxTransparency`；主题下拉与「CD 盒透明度」步进行 |
 | `.../MainActivity.kt` | 透明主题固定暗色画面；下发 `glassTheme` / `glassBoxOpacity`；两个新回调与横幅文案 |
 
+### 7.8 本轮（V1.1.10）发现页 Qt 窄屏改版改动文件清单
+
+| 文件 | 改动 |
+|---|---|
+| `app/build.gradle.kts` | versionCode 120 / versionName `V1.1.10` |
+| `.../ui/DiscoverScreen.kt`（新） | Qt 窄屏发现页全套组件（标签 / 分类 / 工具 chip、精选卡、小节头、网格、列表行、按钮、封面） |
+| `.../MainActivity.kt` | 重写 `DiscoverTabHost` + 新增 `discoverTabsFor(platform)`；顶层 `downloadCoverBitmap`；版本兜底 `V1.1.10` |
+| `.../ui/TabScreens.kt` | 删除旧 `DiscoverScreen` |
+| `.../protocol/NeteaseApiClient.kt` | 新增 `fetchPlaylistCategories()`（`/api/playlist/catalogue`） |
+
 **产物与临时文件**
-- `output/RMDKOTLIN.V1.1.9-android-arm64-v8a-signed.apk` — 正式版交付物（本轮）
+- `output/RMDKOTLIN.V1.1.10-android-arm64-v8a-signed.apk` — 正式版交付物（本轮）
+- `output/RMDKOTLIN.V1.1.9-android-arm64-v8a-signed.apk` — 上一版正式包
 - `output/RMDKOTLIN.V1.1.8-android-arm64-v8a-signed.apk` — 上一版正式包
 - `output/RMDKOTLIN.V1.1.7-android-arm64-v8a-signed.apk` — 上一版正式包（红心跨平台修复）
 - `output/RMDKOTLIN.V1.1.6-android-arm64-v8a-signed.apk` — 更早一版正式包
