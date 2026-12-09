@@ -194,6 +194,7 @@ class QqMusicApiClient(
                     coverUrl = cover,
                     trackCount = totalNum,
                     platform = MusicPlatform.QQ,
+                    isChart = true,
                 )
             }
         }

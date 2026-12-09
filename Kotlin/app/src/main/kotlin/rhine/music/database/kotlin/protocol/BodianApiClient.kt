@@ -112,10 +112,10 @@ class BodianApiClient(
     }
 
     suspend fun fetchCharts(): List<MusicPlaylistSummary> = listOf(
-        MusicPlaylistSummary("16", "波点热歌榜", "官方榜单 · 热门金曲", "", 30, MusicPlatform.BODIAN),
-        MusicPlaylistSummary("17", "波点新歌榜", "官方榜单 · 每日速递", "", 30, MusicPlatform.BODIAN),
-        MusicPlaylistSummary("93", "飙升榜", "官方榜单 · 热度飙升", "", 30, MusicPlatform.BODIAN),
-        MusicPlaylistSummary("145", "抖音热歌榜", "官方榜单 · 短视频热曲", "", 30, MusicPlatform.BODIAN),
+        MusicPlaylistSummary("16", "波点热歌榜", "官方榜单 · 热门金曲", "", 30, MusicPlatform.BODIAN, isChart = true),
+        MusicPlaylistSummary("17", "波点新歌榜", "官方榜单 · 每日速递", "", 30, MusicPlatform.BODIAN, isChart = true),
+        MusicPlaylistSummary("93", "飙升榜", "官方榜单 · 热度飙升", "", 30, MusicPlatform.BODIAN, isChart = true),
+        MusicPlaylistSummary("145", "抖音热歌榜", "官方榜单 · 短视频热曲", "", 30, MusicPlatform.BODIAN, isChart = true),
     )
 
     /** 自建歌单（`service/playlist/userCreate`）。 */

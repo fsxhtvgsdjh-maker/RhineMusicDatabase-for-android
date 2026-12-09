@@ -1210,7 +1210,9 @@ private fun RhineDatabaseApp(fonts: RhineFonts) {
 
     fun openPlaylist(playlist: MusicPlaylistSummary) {
         scope.launch {
-            val tracks = runCatching { musicSource.fetchPlaylistTracks(playlist.id) }.getOrDefault(emptyList())
+            val tracks = runCatching {
+                fetchPlaylistTracksOf(playlist, neteaseClient, qqClient, kugouClient, bodianClient)
+            }.getOrDefault(emptyList())
             if (tracks.isNotEmpty()) {
                 openCustomColumn(tracks, "custom:" + playlist.platform.id + ":pl:" + playlist.id, playlist.title)
                 if (activeArchiveKey == ArchiveSlotKey.SEARCH) activeArchiveKey = ArchiveSlotKey.LANE2
@@ -2593,13 +2595,7 @@ private fun DiscoverTabHost(
         selectedTab == "my" || selectedTab == "fav" || selectedTab == "radar"
 
     suspend fun fetchCollectionTracks(playlist: MusicPlaylistSummary): List<MusicTrack> = runCatching {
-        when (playlist.platform) {
-            MusicPlatform.NETEASE -> neteaseClient.fetchPlaylistTracks(playlist.id)
-            MusicPlatform.QQ -> qqClient.fetchToplistTracks(playlist.id.toIntOrNull() ?: 26, 30)
-            MusicPlatform.KUGOU -> kugouClient.fetchRankTracks(playlist.id, 30)
-            MusicPlatform.BODIAN -> bodianClient.fetchChartTracks(playlist.id, 30)
-            else -> emptyList()
-        }
+        fetchPlaylistTracksOf(playlist, neteaseClient, qqClient, kugouClient, bodianClient)
     }.getOrDefault(emptyList())
 
     /** 我的歌单：各平台的自建歌单（酷狗暂无用户歌单接口，返回空）。 */
@@ -2761,8 +2757,12 @@ private fun DiscoverTabHost(
             when {
                 playlist != null -> scope.launch {
                     val tracks = fetchCollectionTracks(playlist)
-                    openInArchive(tracks, "custom:${playlist.platform.id}:pl:${playlist.id}", playlist.title)
-                    if (tracks.isNotEmpty()) onLoadAndPlayTrackIn(0, true, tracks)
+                    if (tracks.isEmpty()) {
+                        remoteStatus = "歌单「${playlist.title}」暂无可播曲目"
+                    } else {
+                        openInArchive(tracks, "custom:${playlist.platform.id}:pl:${playlist.id}", playlist.title)
+                        onLoadAndPlayTrackIn(0, true, tracks)
+                    }
                 }
                 album != null -> scope.launch {
                     val tracks = runCatching { neteaseClient.fetchAlbumTracks(album.id) }.getOrDefault(emptyList())
@@ -2777,7 +2777,14 @@ private fun DiscoverTabHost(
         },
         onPlayEntry = { entry ->
             entry.playlist?.let { playlist ->
-                scope.launch { playFrom(fetchCollectionTracks(playlist), 0) }
+                scope.launch {
+                    val tracks = fetchCollectionTracks(playlist)
+                    if (tracks.isEmpty()) {
+                        remoteStatus = "歌单「${playlist.title}」暂无可播曲目"
+                    } else {
+                        playFrom(tracks, 0)
+                    }
+                }
             }
         },
         favorite = DiscoverFavoriteState(
@@ -3953,3 +3960,49 @@ private fun sliceLoop(source: List<MusicTrack>, start: Int, count: Int): List<Mu
 /** 删除成功后的提示：收藏的歌单实际执行的是取消收藏。 */
 private fun playlistDeleteBanner(playlist: MusicPlaylistSummary): String =
     if (playlist.subscribed) "已取消收藏「${playlist.title}」" else "已删除歌单「${playlist.title}」"
+
+/**
+ * 歌单取轨：同一平台下「榜单」与「用户歌单」是两套接口，混用会取不到歌。
+ *
+ * - QQ：榜单走 `ToplistInfoServer/GetDetail`（topid），用户歌单走 `srfDissInfo`（tid）；
+ * - 酷狗：榜单走 `rank/info`，用户歌单接口未开放；
+ * - 波点：榜单走 `service/bang/{id}/musics`，用户歌单接口未开放；
+ * - 网易云：两者都是 `/api/v6/playlist/detail`。
+ */
+private suspend fun fetchPlaylistTracksOf(
+    playlist: MusicPlaylistSummary,
+    netease: NeteaseApiClient,
+    qq: QqMusicApiClient,
+    kugou: KugouApiClient,
+    bodian: BodianApiClient,
+): List<MusicTrack> = when (playlistTrackRoute(playlist)) {
+    PlaylistTrackRoute.NETEASE_PLAYLIST -> netease.fetchPlaylistTracks(playlist.id)
+    PlaylistTrackRoute.QQ_CHART -> qq.fetchToplistTracks(playlist.id.toIntOrNull() ?: 26, 30)
+    PlaylistTrackRoute.QQ_PLAYLIST -> qq.fetchPlaylistTracks(playlist.id)
+    PlaylistTrackRoute.KUGOU_CHART -> kugou.fetchRankTracks(playlist.id, 30)
+    PlaylistTrackRoute.KUGOU_PLAYLIST -> kugou.fetchPlaylistTracks(playlist.id)
+    PlaylistTrackRoute.BODIAN_CHART -> bodian.fetchChartTracks(playlist.id, 30)
+    PlaylistTrackRoute.BODIAN_PLAYLIST -> bodian.fetchPlaylistTracks(playlist.id)
+    PlaylistTrackRoute.NONE -> emptyList()
+}
+
+/** 歌单取轨的接口选择。 */
+internal enum class PlaylistTrackRoute {
+    NETEASE_PLAYLIST,
+    QQ_CHART,
+    QQ_PLAYLIST,
+    KUGOU_CHART,
+    KUGOU_PLAYLIST,
+    BODIAN_CHART,
+    BODIAN_PLAYLIST,
+    NONE,
+}
+
+/** 按平台 + 是否榜单决定取轨接口：只有标记为榜单的条目才走榜单接口。 */
+internal fun playlistTrackRoute(playlist: MusicPlaylistSummary): PlaylistTrackRoute = when (playlist.platform) {
+    MusicPlatform.NETEASE -> PlaylistTrackRoute.NETEASE_PLAYLIST
+    MusicPlatform.QQ -> if (playlist.isChart) PlaylistTrackRoute.QQ_CHART else PlaylistTrackRoute.QQ_PLAYLIST
+    MusicPlatform.KUGOU -> if (playlist.isChart) PlaylistTrackRoute.KUGOU_CHART else PlaylistTrackRoute.KUGOU_PLAYLIST
+    MusicPlatform.BODIAN -> if (playlist.isChart) PlaylistTrackRoute.BODIAN_CHART else PlaylistTrackRoute.BODIAN_PLAYLIST
+    else -> PlaylistTrackRoute.NONE
+}

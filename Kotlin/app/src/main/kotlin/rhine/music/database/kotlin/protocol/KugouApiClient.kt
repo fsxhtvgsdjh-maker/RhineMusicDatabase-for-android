@@ -99,6 +99,7 @@ class KugouApiClient(
                     coverUrl = normalizeCover(r.optString("imgurl").ifBlank { r.optString("bannerurl") }),
                     trackCount = 30,
                     platform = MusicPlatform.KUGOU,
+                    isChart = true,
                 )
             }
         }

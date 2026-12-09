@@ -195,6 +195,8 @@ data class MusicPlaylistSummary(
     val subscribed: Boolean = false,
     /** 网易云：系统歌单（我喜欢的音乐等），服务端不允许重命名 / 删除。 */
     val special: Boolean = false,
+    /** true = 榜单条目：QQ / 酷狗 / 波点的榜单与用户歌单是两套接口，取轨时必须分开。 */
+    val isChart: Boolean = false,
 )
 
 data class NeteaseAccount(

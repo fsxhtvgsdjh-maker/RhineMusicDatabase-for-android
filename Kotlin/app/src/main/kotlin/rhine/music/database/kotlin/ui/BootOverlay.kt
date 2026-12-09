@@ -178,6 +178,8 @@ private fun DrawScope.drawBootStage(
         centerX = offset + if (portrait) stageWidth / 2f else 960f,
         centerY = if (portrait) 515f else 540f,
         sceneScale = if (portrait) min(0.92f, stageWidth / 650f) else 1f,
+        // 扫描中心到屏幕边缘的安全半径：纸色弧超出这个范围就会横穿屏幕角落。
+        safeRadius = if (portrait) stageWidth / 2f else 540f,
         ink = ink,
         paper = paper,
         amber = amber,
@@ -274,6 +276,7 @@ private fun DrawScope.drawBootScan(
     centerX: Float,
     centerY: Float,
     sceneScale: Float,
+    safeRadius: Float,
     ink: Color,
     paper: Color,
     amber: Color,
@@ -284,6 +287,10 @@ private fun DrawScope.drawBootScan(
     val orbit = sample.orbit
     val ringScale = sample.ringScale.toFloat()
     val ringAlpha = sample.ringOpacity.toFloat()
+    // 纸色弧（Qt 里是白色）只用来在墨环上挖缺口：暗色主题下它是近黑色，
+    // 一旦跑到墨环外面就会在屏幕上留下一道突兀的黑弧（顶端左角那道黑线 / 出线）。
+    // 半径超出安全范围时先淡出，收进画面后再画，终段的构图不受影响。
+    val paperFade = ((safeRadius / sceneScale - music.whiteRadius) / 80.0).coerceIn(0.0, 1.0).toFloat()
 
     withTransform({
         translate(centerX, centerY)
@@ -296,7 +303,7 @@ private fun DrawScope.drawBootScan(
             translate(-960f, -540f)
         }) {
             bootArc(music.radius, music.outerStart, music.outerSweep, 960.0, 540.0, 2.4, ink, ringAlpha)
-            bootArc(music.whiteRadius, music.whiteStart, music.whiteSweep, 960.0, 540.0, 4.0, paper, ringAlpha)
+            bootArc(music.whiteRadius, music.whiteStart, music.whiteSweep, 960.0, 540.0, 4.0, paper, ringAlpha * paperFade)
             bootArc(music.innerRadius, music.innerStart, music.innerSweep, 960.0, 540.0, 2.0, ink, ringAlpha)
             bootArc(
                 music.innerRadius,
@@ -341,7 +348,7 @@ private fun DrawScope.drawBootScan(
                 540.0 + sin(white) * music.whiteRadius,
                 music.whiteCap,
                 paper,
-                ringAlpha,
+                ringAlpha * paperFade,
             )
         }
 

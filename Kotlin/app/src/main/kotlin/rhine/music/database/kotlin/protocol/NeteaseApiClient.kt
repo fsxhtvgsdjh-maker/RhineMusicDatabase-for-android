@@ -539,7 +539,7 @@ class NeteaseApiClient(
     suspend fun fetchToplists(): List<MusicPlaylistSummary> = withContext(Dispatchers.IO) {
         val resp = runCatching { weapiPost("/api/toplist/detail", JSONObject()) }.getOrNull()
             ?: return@withContext emptyList()
-        resp.optJSONArray("list")?.let { parsePlaylistArray(it) }.orEmpty()
+        resp.optJSONArray("list")?.let { parsePlaylistArray(it) }.orEmpty().map { it.copy(isChart = true) }
     }
 
     /**

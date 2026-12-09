@@ -1,25 +1,44 @@
 # 交接文档 · RMDKOTLIN（android-kotlin）
 
-> 更新时间：2026-12-08 22:30
+> 更新时间：2026-12-09 11:05
 > 工作区：`E:/antigravity/upstream-v1.3.25/android-kotlin`（仓库根 `E:/antigravity/upstream-v1.3.25`）
 
 ---
 
 ## 1. 当前状态一句话
 
-RMDKOTLIN V1.6 正式版已签名出包（V1.0.0 曾在真机验证通过；V1.1.1 ~ V1.1.5 在 MuMu 模拟器验证；
+RMDKOTLIN V1.7 正式版已签名出包（V1.0.0 曾在真机验证通过；V1.1.1 ~ V1.1.5 在 MuMu 模拟器验证；
 V1.1.6 的 QQ / 波点扫码登录修复、V1.1.7 的红心跨平台修复、V1.1.8 的三个缺陷修复与喜欢按钮反馈均已在真机验证；
 V1.1.9 的透明主题、CD 盒透明度与歌曲目录滑动手感、V1.1.10 的发现页 Qt 窄屏改版、
 V1.2.0 的发现页布局优化与雷达歌单标签在 MuMu 模拟器验证；
 V1.3.0 的账号密码 / 短信验证码登录只验证了失败反馈，成功路径待真机或真实账号验证）；
 V1.4 的歌单同步 / 收藏 / 蓝牙媒体键 / 加载失败重试已在真机验证；
-V1.5 修复了网易云手机号发码一直报「手机号格式错误」的问题；V1.6 修复了网易云删除歌单一直失败的问题）；
+V1.5 修复了网易云手机号发码一直报「手机号格式错误」的问题；V1.6 修复了网易云删除歌单一直失败的问题；
+V1.7 修复了发现页选歌单放不出内容与开屏左上角黑弧 / 出线的问题）；
 **下一步是 Vulkan 后端（尚未开始，有架构前提待决策）与背景架降级着色（见 4.3）**。
 
 ---
 
 ## 2. 本轮已完成
 
+### 2.0 V1.7（2026-12-09）发现页歌单取轨分流 + 开屏黑弧修复
+
+- 版本号提升到 versionCode **126** / versionName **`V1.7`**。
+- **发现页选歌单没有内容**：同一个平台下「榜单」与「用户歌单」是两套取轨接口，
+  此前发现页一律按榜单接口取：QQ 榜单要 `ToplistInfoServer/GetDetail`（topid），
+  QQ 自建 / 收藏歌单要 `srfDissInfo`（tid），酷狗榜单要 `rank/info`、波点榜单要 `service/bang/{id}/musics`。
+  混用后 QQ 的自建 / 收藏歌单取不到歌，表现为「点了没反应、也没有内容」。
+  - `MusicPlaylistSummary` 增加 `isChart` 标记，各平台的榜单入口置位（网易云榜单 id 本身也能按歌单读，不分流）。
+  - 新增 `playlistTrackRoute` / `fetchPlaylistTracksOf` 按「平台 + 是否榜单」分流，发现页与歌单管理共用。
+  - 取不到曲目时不再静默：在发现页状态栏提示「歌单「x」暂无可播曲目」。
+- **开屏左上角黑色东西 / 屏幕上出线**：开屏 2D 层的「白色」扫描弧（`scanWhiteRadius`，
+  开屏前段半径高达 1500）在暗色主题下被画成近黑（17,24,27），会横穿屏幕角落形成一道黑弧，
+  浅色主题下它是白色、贴在米色背景上看不见所以没暴露。
+  - 定位方法：把这条弧临时染成品红，一帧即确认来源（不是 3D 场景本身）。
+  - 修复：给扫描层传入「扫描中心到屏幕边缘的安全半径」，纸色弧超出范围时先淡出，收进画面后再画，
+    终段的环形构图与挖缺口效果不变。
+- 验证：MuMu 模拟器实测网易云精选卡（48 首）、QQ 飙升榜（30 首）、QQ 自建歌单「我喜欢」（85 首）均能载入并播放；
+  开屏首帧不再出现角落黑弧。全量单测 125 项 0 失败。改动文件见 7.15。
 ### 2.0 V1.6（2026-12-08）网易云删除歌单修复 + 歌单管理按类型区分
 
 - 版本号提升到 versionCode **125** / versionName **`V1.6`**。
@@ -468,16 +487,16 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 
 ### 4.4 正式包状态
 
-`output/RMDKOTLIN.V1.6-android-arm64-v8a-signed.apk`（43,673,865 字节，versionCode **125** / **V1.6**）
+`output/RMDKOTLIN.V1.7-android-arm64-v8a-signed.apk`（43,673,865 字节，versionCode **126** / **V1.7**）
 
-- 在 V1.5 基础上加入：网易云删除歌单修复（`id` + `pid`）、歌单管理按类型区分动作
+- 在 V1.6 基础上加入：发现页歌单取轨分流（榜单 / 用户歌单）、开屏纸色弧不再横穿屏幕
 - 签名校验通过：`CN=RMDKOTLIN, OU=Rhine Lab, O=Rhine Lab, C=CN`，
   证书 SHA-256 `2936b1d9…e3d70a`（与 2.2 的发布密钥一致，可直接覆盖升级）
-- 包 SHA-256：`7e7cea364871b14b826abfc20d04647fdee04158fca2f069c0861d8115e52958`
-- 全量单测 122 项 0 失败
+- 包 SHA-256：`f57ac241642e8a64bb65d1b8d412c4f14da4eae68f28d3fc73e2b1787654a24f`
+- 全量单测 125 项 0 失败
 
-上一版：`output/RMDKOTLIN.V1.5-android-arm64-v8a-signed.apk`（43,673,865 字节，versionCode 124 / V1.5，
-包 SHA-256 `7e4acb10…f7124`）
+上一版：`output/RMDKOTLIN.V1.6-android-arm64-v8a-signed.apk`（43,673,865 字节，versionCode 125 / V1.6，
+包 SHA-256 `7e7cea36…e52958`）
 
 ---
 
@@ -723,8 +742,22 @@ cp app/build/outputs/apk/release/app-release.apk \
 | `.../protocol/NeteaseApiClient.kt` | 删除歌单补 `pid`；按 `subscribed` / `specialType` 分流；歌单列表填充新字段 |
 | `.../ui/PlaylistOverlay.kt` | 管理浮层按类型显示「重命名 / 删除」「取消收藏」「系统歌单」 |
 | `.../MainActivity.kt` | 删除入口改走新签名；提示文案区分删除 / 取消收藏 |
+### 7.15 本轮（V1.7）改动文件清单
+
+| 文件 | 改动 |
+|---|---|
+| `app/build.gradle.kts` | versionCode 126 / versionName `V1.7` |
+| `.../protocol/MusicModels.kt` | `MusicPlaylistSummary` 增加 `isChart` 字段 |
+| `.../protocol/NeteaseApiClient.kt` | 榜单置 `isChart` |
+| `.../protocol/QqMusicApiClient.kt` | 榜单置 `isChart` |
+| `.../protocol/KugouApiClient.kt` | 榜单置 `isChart` |
+| `.../protocol/BodianApiClient.kt` | 榜单置 `isChart` |
+| `.../MainActivity.kt` | `playlistTrackRoute` / `fetchPlaylistTracksOf` 分流；发现页空内容提示 |
+| `.../ui/BootOverlay.kt` | 纸色扫描弧按安全半径淡出，不再横穿屏幕角落 |
+| `app/src/test/.../PlaylistRoutingTest.kt`（新） | 取轨分流断言 |
 **产物与临时文件**
-- `output/RMDKOTLIN.V1.6-android-arm64-v8a-signed.apk` — 正式版交付物（本轮）
+- `output/RMDKOTLIN.V1.7-android-arm64-v8a-signed.apk` — 正式版交付物（本轮）
+- `output/RMDKOTLIN.V1.6-android-arm64-v8a-signed.apk` — 上一版正式包
 - `output/RMDKOTLIN.V1.5-android-arm64-v8a-signed.apk` — 上一版正式包
 - `output/RMDKOTLIN.V1.4-android-arm64-v8a-signed.apk` — 上一版正式包
 - `output/RMDKOTLIN.V1.3.0-android-arm64-v8a-signed.apk` — 上一版正式包
