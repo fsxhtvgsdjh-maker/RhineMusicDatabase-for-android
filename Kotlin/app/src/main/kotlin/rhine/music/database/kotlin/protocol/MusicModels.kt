@@ -54,6 +54,17 @@ enum class ArchiveLane3Mode(val id: String, val label: String, val tabTitle: Str
     }
 }
 
+enum class ArchiveSearchSlotMode(val id: String, val label: String, val tabTitle: String) {
+    SEARCH("search", "显示 · 搜索结果", "搜索结果"),
+    CURRENT_PLAYLIST("current_playlist", "替换为 · 当前歌单", "当前歌单"),
+    OFF("off", "隐藏此栏", ""),
+    ;
+
+    companion object {
+        fun fromId(id: String?): ArchiveSearchSlotMode = entries.firstOrNull { it.id == id } ?: SEARCH
+    }
+}
+
 enum class AudioOutputPolicy(val id: String, val label: String) {
     SYSTEM("system", "跟随系统（推荐）"),
     SOURCE("source", "保留源格式"),
@@ -197,6 +208,8 @@ data class MusicPlaylistSummary(
     val special: Boolean = false,
     /** true = 榜单条目：QQ / 酷狗 / 波点的榜单与用户歌单是两套接口，取轨时必须分开。 */
     val isChart: Boolean = false,
+    /** true = 账号歌单（酷狗云歌单用 listid，公开歌单用 specialid）。 */
+    val accountPlaylist: Boolean = false,
 )
 
 data class NeteaseAccount(

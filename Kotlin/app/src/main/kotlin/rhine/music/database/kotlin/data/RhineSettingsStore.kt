@@ -9,6 +9,7 @@ import rhine.music.database.kotlin.protocol.AnimationSpeed
 import rhine.music.database.kotlin.protocol.ArchiveTheme
 import rhine.music.database.kotlin.protocol.ArchiveLane2Mode
 import rhine.music.database.kotlin.protocol.ArchiveLane3Mode
+import rhine.music.database.kotlin.protocol.ArchiveSearchSlotMode
 import rhine.music.database.kotlin.protocol.AudioOutputPolicy
 import rhine.music.database.kotlin.protocol.CdDetailScope
 import rhine.music.database.kotlin.protocol.MotionMode
@@ -37,7 +38,8 @@ data class RhineAppSettings(
     val lane2Mode: ArchiveLane2Mode = ArchiveLane2Mode.DAILY,
     val lane3Mode: ArchiveLane3Mode = ArchiveLane3Mode.RADAR,
     val showAlbumsTab: Boolean = true,
-    val showSearchTab: Boolean = true,
+    /** 搜索栏内容：搜索结果 / 当前歌单 / 隐藏。 */
+    val searchSlotMode: ArchiveSearchSlotMode = ArchiveSearchSlotMode.SEARCH,
     val themeMode: ThemeMode = ThemeMode.DARK,
     /** 归档 3D 场景主题（莱茵 / 透明）；与 themeMode 相互独立。 */
     val archiveTheme: ArchiveTheme = ArchiveTheme.RHINE,
@@ -137,7 +139,13 @@ class RhineSettingsStore(context: Context) {
             lane2Mode = ArchiveLane2Mode.fromId(prefs.getString(KEY_LANE2, ArchiveLane2Mode.DAILY.id)),
             lane3Mode = ArchiveLane3Mode.fromId(prefs.getString(KEY_LANE3, ArchiveLane3Mode.RADAR.id)),
             showAlbumsTab = prefs.getBoolean(KEY_SHOW_ALBUMS, true),
-            showSearchTab = prefs.getBoolean(KEY_SHOW_SEARCH, true),
+            // 旧版只存了「显示 / 隐藏」布尔值，首次读取时迁移到三态。
+            searchSlotMode = prefs.getString(KEY_SEARCH_SLOT_MODE, null)?.let { ArchiveSearchSlotMode.fromId(it) }
+                ?: if (prefs.getBoolean(KEY_SHOW_SEARCH, true)) {
+                    ArchiveSearchSlotMode.SEARCH
+                } else {
+                    ArchiveSearchSlotMode.OFF
+                },
             themeMode = themeMode,
             archiveTheme = ArchiveTheme.fromId(prefs.getString(KEY_ARCHIVE_THEME, ArchiveTheme.RHINE.id)),
             glassBoxTransparencyPercent = prefs.getInt(KEY_GLASS_BOX_TRANSPARENCY, 60).coerceIn(0, 100),
@@ -189,7 +197,7 @@ class RhineSettingsStore(context: Context) {
             .putString(KEY_LANE2, settings.lane2Mode.id)
             .putString(KEY_LANE3, settings.lane3Mode.id)
             .putBoolean(KEY_SHOW_ALBUMS, settings.showAlbumsTab)
-            .putBoolean(KEY_SHOW_SEARCH, settings.showSearchTab)
+            .putString(KEY_SEARCH_SLOT_MODE, settings.searchSlotMode.id)
             .putString(KEY_THEME_MODE, settings.themeMode.id)
             .putString(KEY_ARCHIVE_THEME, settings.archiveTheme.id)
             .putInt(KEY_GLASS_BOX_TRANSPARENCY, settings.glassBoxTransparencyPercent)
@@ -239,6 +247,7 @@ class RhineSettingsStore(context: Context) {
         const val KEY_LANE3 = "archive_lane3"
         const val KEY_SHOW_ALBUMS = "archive_show_albums"
         const val KEY_SHOW_SEARCH = "archive_show_search"
+        const val KEY_SEARCH_SLOT_MODE = "archive_search_slot_mode"
         const val KEY_THEME_MODE = "theme_mode"
         const val KEY_ARCHIVE_THEME = "archive_scene_theme"
         const val KEY_GLASS_BOX_TRANSPARENCY = "glass_box_transparency_percent"

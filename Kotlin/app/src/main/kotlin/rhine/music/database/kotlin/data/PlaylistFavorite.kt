@@ -15,6 +15,14 @@ import rhine.music.database.kotlin.protocol.QqMusicApiClient
 /** 当前播放队列的来源歌单（打开歌单时写入，切到非歌单栏时清空）。 */
 data class PlaylistSource(val platform: MusicPlatform, val playlistId: String, val title: String)
 
+/** 歌单收藏切换成功事件：宿主据此弹出「喜欢成功 / 已取消喜欢」提示。 */
+data class PlaylistFavoriteSuccess(
+    val platform: MusicPlatform,
+    val playlistId: String,
+    val title: String,
+    val favorited: Boolean,
+)
+
 /**
  * 歌单收藏状态（发现页 / 搜索页 / 播放队列共享）：已收藏 id 集合 + 失败事件（按条目 key）。
  * 切换动作统一走各平台写接口；酷狗与波点没有可用的写接口，直接按失败反馈处理。
@@ -36,6 +44,9 @@ object PlaylistFavorite {
 
     private val _failEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val failEvents: SharedFlow<String> = _failEvents
+
+    private val _successEvents = MutableSharedFlow<PlaylistFavoriteSuccess>(extraBufferCapacity = 4)
+    val successEvents: SharedFlow<PlaylistFavoriteSuccess> = _successEvents
 
     private val _queueSource = MutableStateFlow<PlaylistSource?>(null)
     val queueSource: StateFlow<PlaylistSource?> = _queueSource
@@ -66,8 +77,8 @@ object PlaylistFavorite {
         }
     }
 
-    /** 切换收藏：成功才更新本地集合，失败发事件（按钮闪红抖动）。 */
-    fun toggle(platform: MusicPlatform, playlistId: String, entryKey: String) {
+    /** 切换收藏：成功才更新本地集合并发成功事件，失败发事件（按钮闪红抖动）。 */
+    fun toggle(platform: MusicPlatform, playlistId: String, entryKey: String, title: String = "") {
         val neteaseClient = netease ?: return
         val qqClient = qq ?: return
         val target = playlistId !in _favoritedIds.value
@@ -79,6 +90,7 @@ object PlaylistFavorite {
             }
             result.onSuccess {
                 _favoritedIds.value = if (target) _favoritedIds.value + playlistId else _favoritedIds.value - playlistId
+                _successEvents.tryEmit(PlaylistFavoriteSuccess(platform, playlistId, title, target))
             }.onFailure {
                 _failEvents.tryEmit(entryKey)
             }

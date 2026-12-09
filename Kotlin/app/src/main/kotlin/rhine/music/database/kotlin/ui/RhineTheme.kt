@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import rhine.music.database.kotlin.data.RhineAppSettings
 import rhine.music.database.kotlin.protocol.ArchiveLane2Mode
 import rhine.music.database.kotlin.protocol.ArchiveLane3Mode
+import rhine.music.database.kotlin.protocol.ArchiveSearchSlotMode
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -120,8 +121,10 @@ fun buildArchiveTabs(settings: RhineAppSettings): List<ArchiveTabSlot> {
     if (settings.showAlbumsTab) {
         list += ArchiveTabSlot(ArchiveSlotKey.ALBUMS, "收藏专辑", "albums")
     }
-    if (settings.showSearchTab) {
-        list += ArchiveTabSlot(ArchiveSlotKey.SEARCH, "搜索结果", "search")
+    when (settings.searchSlotMode) {
+        ArchiveSearchSlotMode.SEARCH -> list += ArchiveTabSlot(ArchiveSlotKey.SEARCH, "搜索结果", "search")
+        ArchiveSearchSlotMode.CURRENT_PLAYLIST -> list += ArchiveTabSlot(ArchiveSlotKey.SEARCH, "当前歌单", "current_playlist")
+        ArchiveSearchSlotMode.OFF -> Unit
     }
     return list.ifEmpty {
         listOf(ArchiveTabSlot(ArchiveSlotKey.LANE2, "每日推荐", "daily"))

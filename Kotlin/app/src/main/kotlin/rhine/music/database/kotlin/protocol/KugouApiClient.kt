@@ -1,5 +1,7 @@
 package rhine.music.database.kotlin.protocol
 
+import android.content.Context
+import android.util.Log
 import java.io.ByteArrayOutputStream
 import java.util.Base64
 import java.util.zip.Inflater
@@ -33,6 +35,7 @@ class KugouApiClient(
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .build(),
+    context: Context? = null,
 ) : MusicSource {
     override val platform: MusicPlatform = MusicPlatform.KUGOU
 
@@ -42,9 +45,37 @@ class KugouApiClient(
     private val srcAppId = 2919
     private val clientVer = 20489
 
-    private val guid = UUID.randomUUID().toString().replace("-", "")
-    private val mid = md5Hex(guid)
-    private var dfid = "-"
+    /**
+     * 设备指纹与登录 Cookie 必须跨启动保持：酷狗把账号态绑在这套指纹上，
+     * 指纹每次启动都换（或不带 Cookie），云歌单接口就会判参数错误。
+     *
+     * [FINGERPRINT_VERSION]：mid 算法与插件对齐后，旧指纹（guid/dfid/cookie）必须作废，
+     * 否则 dfid 与新 mid 不匹配，云歌单接口依旧回 30227。
+     */
+    private val devicePrefs = context?.getSharedPreferences("rhine_kugou_device", Context.MODE_PRIVATE)
+        ?.also { prefs ->
+            if (prefs.getInt("fingerprint_version", 0) != FINGERPRINT_VERSION) {
+                prefs.edit().clear().putInt("fingerprint_version", FINGERPRINT_VERSION).apply()
+            }
+        }
+
+    /** 插件的 getGuid()：带连字符的随机 UUID（8-4-4-4-12）。 */
+    private val guid: String = devicePrefs?.getString("guid", null)
+        ?: UUID.randomUUID().toString().also {
+            devicePrefs?.edit()?.putString("guid", it)?.apply()
+        }
+
+    /**
+     * 插件的 KUGOU_API_MID = calculateMid(md5(guid))：
+     * 把 md5 的 32 位十六进制当作 **128 位无符号大整数**、转成十进制字符串（最长 39 位）。
+     *
+     * 之前这里直接发 md5 十六进制，云歌单接口（`/v7/get_all_list` 等）会回 `error_code=30227`
+     * ——mid 同时出现在 query 与请求头里，服务端校验它的格式。
+     */
+    private val mid: String = BigInteger(md5Hex(guid), 16).toString()
+
+    private var dfid: String = devicePrefs?.getString("dfid", null) ?: "-"
+    private var sessionCookie: String = devicePrefs?.getString("cookie", null).orEmpty()
     private var userId: Long = 0L
     private var token: String = ""
     private var rawCookie: String = ""
@@ -59,7 +90,10 @@ class KugouApiClient(
         }
         userId = parsed["userid"]?.toLongOrNull() ?: 0L
         token = parsed["token"].orEmpty()
-        parsed["dfid"]?.takeIf { it.isNotBlank() && it != "-" }?.let { dfid = it }
+        parsed["dfid"]?.takeIf { it.isNotBlank() && it != "-" }?.let {
+            dfid = it
+            devicePrefs?.edit()?.putString("dfid", it)?.apply()
+        }
     }
 
     @Synchronized
@@ -174,6 +208,433 @@ class KugouApiClient(
             }
         }
     }
+
+    /** 酷狗账号云歌单条目：自建 / 收藏，取歌用 `listid`（与公开歌单的 `specialid` 不是一套 id）。 */
+    data class CloudPlaylist(
+        val listId: String,
+        val name: String,
+        val count: Int,
+        val coverUrl: String,
+        val collected: Boolean,
+    )
+
+    /**
+     * 账号云歌单（自建 + 收藏）：`/v7/get_all_list`（type=2）。
+     *
+     * 酷狗的「我的歌单 / 收藏歌单」走云歌单体系（listid），和公开歌单（specialid，mobilecdn）不是一套 id，
+     * 混用就会出现「歌单列得出来、歌曲取不到 / 对不上」。
+     *
+     * 请求形态与插件 `module/user_playlist.js` 逐项对齐：明文 body + android 签名、
+     * `plat/userid/token` 进 query、`x-router: cloudlist.service.kugou.com`（**必须带**）。
+     */
+    suspend fun fetchCloudPlaylists(): List<CloudPlaylist> = withContext(Dispatchers.IO) {
+        if (!hasCredential()) return@withContext emptyList()
+        val body = JSONObject()
+            .put("userid", userId)
+            .put("token", token)
+            .put("total_ver", 979)
+            .put("type", 2)
+            .put("page", 1)
+            .put("pagesize", 30)
+            .toString()
+        ensureDeviceId()
+        val resp = runCatching {
+            loginPost(
+                CLOUD_LIST_ORIGIN,
+                "/v7/get_all_list",
+                body,
+                mapOf("x-router" to "cloudlist.service.kugou.com"),
+                extraQuery = mapOf("plat" to "1", "userid" to userId.toString(), "token" to token),
+            )
+        }.getOrElse {
+            Log.i("RhineKugou", "cloudPlaylists EX=${it.javaClass.simpleName}: ${it.message}")
+            return@withContext emptyList()
+        }
+        Log.i("RhineKugou", "cloudPlaylists status=${resp.optInt("status", -1)} code=${resp.optInt("error_code", 0)}")
+        parseCloudPlaylists(resp)
+    }
+
+    /** 云歌单内的曲目：`/v4/get_list_all_file_v3`（按 listid）。 */
+    suspend fun fetchCloudPlaylistTracks(listId: String, page: Int = 1, pagesize: Int = 300): List<MusicTrack> =
+        withContext(Dispatchers.IO) {
+            if (!hasCredential()) return@withContext emptyList()
+            val body = JSONObject()
+                .put("listid", listId)
+                .put("userid", userId)
+                .put("type", 0)
+                .put("page", page)
+                .put("pagesize", pagesize)
+                .put("area_code", 1)
+                .put("allplatform", 1)
+                .put("show_cover", 1)
+                .put("token", token)
+                .toString()
+            ensureDeviceId()
+            val resp = loginPost(
+                CLOUD_LIST_ORIGIN,
+                "/v4/get_list_all_file_v3",
+                body,
+                mapOf("x-router" to "cloudlist.service.kugou.com"),
+                // 插件这条接口的 query 只有默认参数 + userid/token，**不带 plat**。
+                extraQuery = mapOf("userid" to userId.toString(), "token" to token),
+            )
+            Log.i("RhineKugou", "cloudTracks status=${resp.optInt("status", -1)} code=${resp.optInt("error_code", 0)} count=${resp.optJSONObject("data")?.optJSONArray("files")?.length() ?: 0}")
+            parseCloudTracks(resp)
+        }
+
+    /** 新建歌单（`/cloudlist.service/v5/add_list`，type=0）。 */
+    suspend fun createCloudPlaylist(name: String): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!hasCredential()) return@withContext Result.failure(IllegalStateException("请先登录酷狗音乐"))
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return@withContext Result.failure(IllegalArgumentException("歌单名为空"))
+        val body = JSONObject()
+            .put("userid", userId)
+            .put("token", token)
+            .put("total_ver", 0)
+            .put("name", trimmed)
+            .put("type", 0)
+            .put("source", 1)
+            .put("is_pri", 0)
+            .put("from_shupinmv", 0)
+            .toString()
+        val clienttime = System.currentTimeMillis() / 1000L
+        val resp = runCatching {
+            loginPost(
+                CLOUD_LIST_ORIGIN,
+                "/cloudlist.service/v5/add_list",
+                body,
+                emptyMap(),
+                extraQuery = mapOf(
+                    "last_time" to clienttime.toString(),
+                    "last_area" to "gztx",
+                    "userid" to userId.toString(),
+                    "token" to token,
+                ),
+            )
+        }.getOrElse { return@withContext Result.failure(IllegalStateException("网络请求失败：${it.message}")) }
+        Log.i("RhineKugou", "createCloud status=${resp.optInt("status", -1)} code=${resp.optInt("error_code", 0)}")
+        if (resp.optInt("status", 1) != 1) {
+            return@withContext Result.failure(
+                IllegalStateException(resp.optString("message").ifBlank { "新建歌单失败（error_code=${resp.optInt("error_code", 0)}）" }),
+            )
+        }
+        Result.success(Unit)
+    }
+
+    /**
+     * 删除歌单 / 取消收藏（`/v2/delete_list`；type=1 取消收藏，type=0 删除自建）。
+     *
+     * 这条接口和 get_all_list 一样走 **android 签名**，但 body 是云歌单 AES 的 Base64 密文，
+     * 且 query 要带 `last_area/last_time/key`（对标插件 playlist_del，之前用无签名 cloudRequest 会失败）。
+     */
+    suspend fun deleteCloudPlaylist(listId: String, type: Int): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!hasCredential()) return@withContext Result.failure(IllegalStateException("请先登录酷狗音乐"))
+        val id = listId.trim().toLongOrNull()
+            ?: return@withContext Result.failure(IllegalArgumentException("歌单 id 无效"))
+        ensureDeviceId()
+        val resp = runCatching {
+            deleteListRequest(JSONObject().put("listid", id).put("total_ver", 0).put("type", type))
+        }.getOrElse { return@withContext Result.failure(IllegalStateException("网络请求失败：${it.message}")) }
+        Log.i("RhineKugou", "deleteCloud status=${resp.optInt("status", -1)} code=${resp.optInt("error_code", 0)}")
+        if (resp.optInt("status", 1) != 1) {
+            return@withContext Result.failure(
+                IllegalStateException(resp.optString("message").ifBlank { "删除歌单失败（error_code=${resp.optInt("error_code", 0)}）" }),
+            )
+        }
+        Result.success(Unit)
+    }
+
+    /**
+     * 注册设备拿真实 dfid：`userservice.kugou.com/risk/v3/r_register_dev`。
+     *
+     * 云歌单接口（用户歌单 / 歌单曲目）对 dfid 敏感，一直用占位 "-" 会被判参数错误（30227），
+     * 所以第一次调云歌单前先注册一次设备。响应体用同一把歌单 AES 解密。
+     */
+    private suspend fun ensureDeviceId() {
+        if (dfid != "-") return
+        val alphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        val aes = (1..6).map { alphabet[Random.nextInt(alphabet.length)] }.joinToString("")
+        val digest = md5Hex(aes)
+        val aesKey = digest.substring(0, 16)
+        val aesIv = digest.substring(16, 32)
+        val deviceInfo = JSONObject()
+            .put("availableRamSize", 4983533568L)
+            .put("availableRomSize", 48114719L)
+            .put("availableSDSize", 48114717L)
+            .put("basebandVer", "")
+            .put("batteryLevel", 100)
+            .put("batteryStatus", 3)
+            .put("brand", "Xiaomi")
+            .put("buildSerial", "unknown")
+            .put("device", "marble")
+            .put("imei", guid)
+            .put("imsi", "")
+            .put("manufacturer", "Xiaomi")
+            .put("uuid", guid)
+            .put("accelerometer", false)
+            .put("accelerometerValue", "")
+            .put("gravity", false)
+            .put("gravityValue", "")
+            .put("gyroscope", false)
+            .put("gyroscopeValue", "")
+            .put("light", false)
+            .put("lightValue", "")
+            .put("magnetic", false)
+            .put("magneticValue", "")
+            .put("orientation", false)
+            .put("orientationValue", "")
+            .put("pressure", false)
+            .put("pressureValue", "")
+            .put("step_counter", false)
+            .put("step_counterValue", "")
+            .put("temperature", false)
+            .put("temperatureValue", "")
+            .toString()
+        val cipherText = aesCbcEncryptBase64(aesKey, aesIv, deviceInfo)
+        val p = rsaPkcs1EncryptHex(JSONObject().put("aes", aes).put("uid", userId).put("token", token).toString())
+        val ts = (System.currentTimeMillis() / 1000L).toString()
+        val params = linkedMapOf(
+            "dfid" to dfid,
+            "mid" to mid,
+            "uuid" to "-",
+            "appid" to appid.toString(),
+            "clientver" to clientVer.toString(),
+            "clienttime" to ts,
+            "part" to "1",
+            "platid" to "1",
+            "p" to p,
+        )
+        params["signature"] = signatureAndroidParams(params, cipherText)
+        val qs = params.entries.joinToString("&") { "${it.key}=${urlEnc(it.value)}" }
+        val request = Request.Builder()
+            .url("$USER_SERVICE_ORIGIN/risk/v3/r_register_dev?$qs")
+            .header("User-Agent", LOGIN_UA)
+            .header("dfid", dfid)
+            .header("mid", mid)
+            .header("clienttime", ts)
+            .header("kg-rc", "1")
+            .header("kg-thash", "5d816a0")
+            .header("kg-rec", "1")
+            .header("kg-rf", "B9EDA08A64250DEFFBCADDEE00F8F25F")
+            .post(cipherText.toRequestBody("application/json".toMediaType()))
+            .build()
+        val bytes = runCatching {
+            client.newCall(request).execute().use { it.body?.bytes() ?: ByteArray(0) }
+        }.getOrDefault(ByteArray(0))
+        if (bytes.isEmpty()) return
+        val text = if (bytes[0].toInt().toChar() == '{') {
+            String(bytes, Charsets.UTF_8)
+        } else {
+            aesCbcDecryptBytes(aesKey, aesIv, bytes)
+        }
+        Log.i("RhineKugou", "registerDev ok=${runCatching { JSONObject(text).optInt("status", -1) }.getOrDefault(-2)}")
+        val obj = runCatching { JSONObject(text) }.getOrNull() ?: return
+        val data = obj.optJSONObject("data") ?: obj
+        val newDfid = data.optString("dfid").ifBlank { obj.optString("dfid") }
+        if (newDfid.isNotBlank() && newDfid != "-") {
+            dfid = newDfid
+            devicePrefs?.edit()?.putString("dfid", newDfid)?.apply()
+        }
+    }
+
+    /**
+     * 云歌单请求（cloudlist 加密协议）：请求体歌单 AES 加密，查询带 `key` 签名与 `p`（RSA 会话串），
+     * 响应体同用该 AES 解密。网关入口 + `x-router: cloudlist.service.kugou.com`。
+     */
+    private fun cloudRequest(path: String, dataMap: JSONObject): JSONObject {
+        val alphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        val aes = (1..6).map { alphabet[Random.nextInt(alphabet.length)] }.joinToString("")
+        val digest = md5Hex(aes)
+        val aesKey = digest.substring(0, 16)
+        val aesIv = digest.substring(16, 32)
+        val clienttime = System.currentTimeMillis() / 1000L
+        val key = md5Hex("$appid$CLOUD_APPKEY$clientVer$clienttime")
+        val portrait = rsaPkcs1EncryptHex(
+            JSONObject().put("aes", aes).put("uid", userId).put("token", token).toString(),
+        ).uppercase()
+        val params = linkedMapOf(
+            "appid" to appid.toString(),
+            "clientver" to clientVer.toString(),
+            "mid" to mid,
+            "clienttime" to clienttime.toString(),
+            "key" to key,
+            "dfid" to dfid,
+            "p" to portrait,
+        )
+        val qs = params.entries.joinToString("&") { "${it.key}=${urlEnc(it.value)}" }
+        val body = aesCbcEncryptBytes(aesKey, aesIv, dataMap.toString())
+        val request = Request.Builder()
+            .url("$CLOUD_LIST_ORIGIN$path?$qs")
+            .header("x-router", "cloudlist.service.kugou.com")
+            .header("dfid", dfid)
+            .header("clienttime", clienttime.toString())
+            .header("mid", mid)
+            .header("kg-rc", "1")
+            .header("kg-thash", "5d816a0")
+            .header("kg-rec", "1")
+            .header("kg-rf", "B9EDA08A64250DEFFBCADDEE00F8F25F")
+            .apply { if (sessionCookie.isNotBlank()) header("Cookie", sessionCookie) }
+            .post(body.toRequestBody("application/json;charset=utf-8".toMediaType()))
+            .build()
+        client.newCall(request).execute().use { res ->
+            val bytes = res.body?.bytes() ?: ByteArray(0)
+            val text = if (bytes.isNotEmpty() && bytes[0].toInt().toChar() == '{') {
+                String(bytes, Charsets.UTF_8)
+            } else {
+                aesCbcDecryptBytes(aesKey, aesIv, bytes)
+            }
+            return if (text.trimStart().startsWith("{")) JSONObject(text) else JSONObject()
+        }
+    }
+
+    /**
+     * `/v2/delete_list` 专用请求：android 签名 + 云歌单 AES 会话。
+     *
+     * 与 [cloudRequest] 的差异（对标插件 playlist_del）：body 为 AES 的 **Base64 字符串**、
+     * query 额外带 `last_area:"gztx"` / `last_time` / `key`（signParamsKey），并按合并后的参数签名。
+     */
+    private fun deleteListRequest(dataMap: JSONObject): JSONObject {
+        val alphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        val aes = (1..6).map { alphabet[Random.nextInt(alphabet.length)] }.joinToString("").lowercase()
+        val digest = md5Hex(aes)
+        val aesKey = digest.substring(0, 16)
+        val aesIv = digest.substring(16, 32)
+        val clienttime = System.currentTimeMillis() / 1000L
+        // signParamsKey：md5(appid + appkey + clientver + clienttime)
+        val key = md5Hex("$appid$CLOUD_APPKEY$clientVer$clienttime").lowercase()
+        val portrait = rsaPkcs1EncryptHex(
+            JSONObject().put("aes", aes).put("uid", userId).put("token", token).toString(),
+        ).uppercase()
+        val bodyText = Base64.getEncoder().encodeToString(
+            aesCbcEncryptBytes(aesKey, aesIv, dataMap.toString()),
+        )
+        val params = linkedMapOf(
+            "dfid" to dfid,
+            "mid" to mid,
+            "uuid" to "-",
+            "appid" to appid.toString(),
+            "clientver" to clientVer.toString(),
+            "clienttime" to clienttime.toString(),
+            "key" to key,
+            "last_area" to "gztx",
+            "last_time" to clienttime.toString(),
+            "p" to portrait,
+        )
+        if (token.isNotBlank()) params["token"] = token
+        if (userId > 0L) params["userid"] = userId.toString()
+        params["signature"] = signatureAndroidParams(params, bodyText)
+        val qs = params.entries.joinToString("&") { "${it.key}=${urlEnc(it.value)}" }
+        val request = Request.Builder()
+            .url("$CLOUD_LIST_ORIGIN/v2/delete_list?$qs")
+            .header("x-router", "cloudlist.service.kugou.com")
+            .header("dfid", dfid)
+            .header("clienttime", clienttime.toString())
+            .header("mid", mid)
+            .header("kg-rc", "1")
+            .header("kg-thash", "5d816a0")
+            .header("kg-rec", "1")
+            .header("kg-rf", "B9EDA08A64250DEFFBCADDEE00F8F25F")
+            .header("User-Agent", LOGIN_UA)
+            .apply { if (sessionCookie.isNotBlank()) header("Cookie", sessionCookie) }
+            .post(bodyText.toRequestBody("application/json;charset=utf-8".toMediaType()))
+            .build()
+        client.newCall(request).execute().use { res ->
+            val bytes = res.body?.bytes() ?: ByteArray(0)
+            val text = if (bytes.isNotEmpty() && bytes[0].toInt().toChar() == '{') {
+                String(bytes, Charsets.UTF_8)
+            } else {
+                aesCbcDecryptBytes(aesKey, aesIv, bytes)
+            }
+            return if (text.trimStart().startsWith("{")) JSONObject(text) else JSONObject()
+        }
+    }
+
+    /** AES/CBC/PKCS7 加密（云歌单请求体，输出原始字节）。 */
+    private fun aesCbcEncryptBytes(key: String, iv: String, plain: String): ByteArray {
+        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+        cipher.init(
+            Cipher.ENCRYPT_MODE,
+            SecretKeySpec(key.toByteArray(Charsets.UTF_8), "AES"),
+            IvParameterSpec(iv.toByteArray(Charsets.UTF_8)),
+        )
+        return cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+    }
+
+    /** AES/CBC/PKCS7 加密（Base64 输出）：设备注册请求体用。 */
+    private fun aesCbcEncryptBase64(key: String, iv: String, plain: String): String {
+        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+        cipher.init(
+            Cipher.ENCRYPT_MODE,
+            SecretKeySpec(key.toByteArray(Charsets.UTF_8), "AES"),
+            IvParameterSpec(iv.toByteArray(Charsets.UTF_8)),
+        )
+        return Base64.getEncoder().encodeToString(cipher.doFinal(plain.toByteArray(Charsets.UTF_8)))
+    }
+
+    /** AES/CBC/PKCS7 解密（云歌单响应体）。 */
+    private fun aesCbcDecryptBytes(key: String, iv: String, cipherBytes: ByteArray): String {
+        if (cipherBytes.isEmpty()) return ""
+        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+        cipher.init(
+            Cipher.DECRYPT_MODE,
+            SecretKeySpec(key.toByteArray(Charsets.UTF_8), "AES"),
+            IvParameterSpec(iv.toByteArray(Charsets.UTF_8)),
+        )
+        return runCatching { String(cipher.doFinal(cipherBytes), Charsets.UTF_8) }.getOrDefault("")
+    }
+
+    /** RSA/ECB/PKCS1Padding 加密（云歌单 `p` 字段，十六进制）。 */
+    private fun rsaPkcs1EncryptHex(plain: String): String {
+        val key = KeyFactory.getInstance("RSA")
+            .generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(PUBLIC_RAS_KEY))) as RSAPublicKey
+        val cipher = Cipher.getInstance("RSA/ECB/PKCS1Padding")
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        return cipher.doFinal(plain.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun parseCloudPlaylists(resp: JSONObject): List<CloudPlaylist> {
+        val arr = resp.optJSONObject("data")?.optJSONArray("list")
+            ?: resp.optJSONArray("list")
+            ?: return emptyList()
+        val out = ArrayList<CloudPlaylist>(arr.length())
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val listId = item.optString("listid").ifBlank { item.optString("list_id") }
+            if (listId.isBlank()) continue
+            out += CloudPlaylist(
+                listId = listId,
+                name = item.optString("name").ifBlank { item.optString("specialname") },
+                count = item.optInt("count", 0).takeIf { it > 0 } ?: item.optInt("songcount", 0),
+                coverUrl = item.optString("photo").ifBlank { item.optString("imgurl") },
+                collected = item.optInt("type", 0) == 2 || item.optBoolean("collected", false),
+            )
+        }
+        return out
+    }
+
+    private fun parseCloudTracks(resp: JSONObject): List<MusicTrack> {
+        val data = resp.optJSONObject("data") ?: resp
+        val arr = data.optJSONArray("files") ?: data.optJSONArray("list") ?: return emptyList()
+        val out = ArrayList<MusicTrack>(arr.length())
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val hash = item.optString("hash").ifBlank { item.optString("audio_info_hash") }
+            if (hash.isBlank()) continue
+            val audio = item.optJSONObject("audio_info")
+            val duration = audio?.optInt("duration", 0) ?: item.optInt("duration", 0)
+            out += MusicTrack(
+                id = hash,
+                title = item.optString("song_name").ifBlank { item.optString("name") },
+                artist = item.optString("singer_name").ifBlank { item.optString("author_name") },
+                album = item.optString("album_name").ifBlank { item.optString("album_name_cn") },
+                coverUrl = item.optString("img").ifBlank { item.optString("cover") },
+                durationMs = if (duration > 0) duration.toLong() else 0L,
+                platform = MusicPlatform.KUGOU,
+            )
+        }
+        return out
+    }
+
 
     /**
      * 歌单（special）内的曲目。
@@ -578,7 +1039,13 @@ class KugouApiClient(
     }
 
     /** 登录接口统一出口：查询参数带 android 签名，JSON body 原样参与签名。 */
-    private fun loginPost(origin: String, path: String, body: String, extraHeaders: Map<String, String>): JSONObject {
+    private fun loginPost(
+        origin: String,
+        path: String,
+        body: String,
+        extraHeaders: Map<String, String>,
+        extraQuery: Map<String, String> = emptyMap(),
+    ): JSONObject {
         val ts = (System.currentTimeMillis() / 1000L).toString()
         val params = linkedMapOf(
             "dfid" to dfid,
@@ -588,6 +1055,7 @@ class KugouApiClient(
             "clientver" to clientVer.toString(),
             "clienttime" to ts,
         )
+        params.putAll(extraQuery)
         params["signature"] = signatureAndroidParams(params, body)
         val qs = params.entries.joinToString("&") { "${it.key}=${urlEnc(it.value)}" }
         val builder = Request.Builder()
@@ -600,11 +1068,16 @@ class KugouApiClient(
             .header("kg-thash", "5d816a0")
             .header("kg-rec", "1")
             .header("kg-rf", "B9EDA08A64250DEFFBCADDEE00F8F25F")
+        if (sessionCookie.isNotBlank()) builder.header("Cookie", sessionCookie)
         extraHeaders.forEach { (name, value) -> builder.header(name, value) }
         val request = builder.post(body.toRequestBody("application/json".toMediaType())).build()
         client.newCall(request).execute().use { res ->
             val raw = res.body?.string().orEmpty()
-            return if (raw.trimStart().startsWith("{")) JSONObject(raw) else JSONObject()
+            if (!raw.trimStart().startsWith("{")) {
+                Log.i("RhineKugou", "loginPost $path -> HTTP ${res.code} ${raw.take(300)}")
+                return JSONObject()
+            }
+            return JSONObject(raw)
         }
     }
 
@@ -706,6 +1179,7 @@ class KugouApiClient(
             .header("kg-rc", "1")
             .header("kg-thash", "5d816a0")
             .header("kg-rec", "1")
+        if (sessionCookie.isNotBlank()) reqBuilder.header("Cookie", sessionCookie)
         extraHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
 
         client.newCall(reqBuilder.build()).execute().use { res ->
@@ -732,9 +1206,24 @@ class KugouApiClient(
             .header("User-Agent", "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi")
             .build()
         client.newCall(req).execute().use { res ->
+            captureSessionCookie(res)
             val raw = res.body?.string().orEmpty()
             return if (raw.trimStart().startsWith("{")) JSONObject(raw) else JSONObject()
         }
+    }
+
+    /** 登录响应里的 Set-Cookie 要留存：云歌单接口靠它认会话（与 Qt 插件同款做法）。 */
+    private fun unusedMarker(): Unit = Unit
+
+/** 占位：登录响应里的 Set-Cookie 要留���：云歌单接口靠它认会话（与 Qt 插件同款做法）。 */
+    private fun captureSessionCookie(res: okhttp3.Response) {
+        val pairs = res.headers("Set-Cookie").mapNotNull { line ->
+            val kv = line.substringBefore(';').trim()
+            if (kv.contains('=')) kv else null
+        }
+        if (pairs.isEmpty()) return
+        sessionCookie = pairs.joinToString("; ")
+        devicePrefs?.edit()?.putString("cookie", sessionCookie)?.apply()
     }
 
     private fun parseRankSongs(arr: JSONArray): List<MusicTrack> {
@@ -952,6 +1441,23 @@ class KugouApiClient(
         private const val LOGIN_UA = "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi"
         private const val LOGIN_SMS_UA = "Android16-1070-11440-130-0-LOGIN-wifi"
         private const val LOGIN_GATEWAY_ORIGIN = "https://gateway.kugou.com"
+        /**
+         * 云歌单服务：直接连 cloudlist.service.kugou.com 会因证书只覆盖 `*.kugou.com`（一段）而主机名校验失败，
+         * 因此走网关 gateway.kugou.com + `x-router` 转发（与登录同一套路）。
+         */
+        private const val CLOUD_LIST_ORIGIN = "https://gateway.kugou.com"
+
+        /**
+         * 设备指纹版本：mid 改成插件的十进制大整数编码后，旧 guid/dfid/cookie 全部作废，
+         * 启动时清一次 `rhine_kugou_device`，强制重新注册设备（并让旧登录 Cookie 失效）。
+         */
+        private const val FINGERPRINT_VERSION = 2
+
+        /** 设备注册服务（拿真实 dfid）。 */
+        private const val USER_SERVICE_ORIGIN = "https://userservice.kugou.com"
+
+        /** 云歌单协议的内置 appkey（与普通 android 签名的盐不同）。 */
+        private const val CLOUD_APPKEY = "OIlwieks28dk2k092lksi2UIkp"
         private const val LOGIN_RETRY_ORIGIN = "https://loginserviceretry.kugou.com"
         private const val PUBLIC_RAS_KEY =
             "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDIAG7QOELSYoIJvTFJhMpe1s/gbjDJX51HBNnEl5HXqTW6lQ7LC8jr9fWZTwusknp+sVGzwd40MwP6U5yDE27M/X1+UR4tvOGOqp94TJtQ1EPnWGWXngpeIW5GxoQGao1rmYWAu6oi1z9XkChrsUdC6DJE5E221wf/4WLFxwAtRQIDAQAB"

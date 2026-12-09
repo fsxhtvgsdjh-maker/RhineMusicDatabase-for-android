@@ -858,7 +858,10 @@ private fun DiscoverRow(
     favorite: DiscoverFavoriteState,
 ) {
     val playable = entry.kind == DiscoverEntryKind.PLAYLIST
-    val titleRight = if (playable) 300f else 333f
+    // 心形按钮从 x=236 起（44dp 命中区），标题/副标题必须止位于它之前，
+    // 否则长歌单名会压到红心上。可播放行统一截到 232（34 起点 + 198 宽），留 4dp 间隙。
+    val titleWidth = if (playable) 198f else 333f - 62f
+    val subtitleWidth = if (playable) 198f else 333f - 54f
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -884,7 +887,7 @@ private fun DiscoverRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .offset(x = m.dp(34f), y = m.dp(12f))
-                .width(m.dp(titleRight - 62f)),
+                .width(m.dp(titleWidth)),
         )
         Text(
             text = entry.artist.ifBlank { entry.kind.fallback },
@@ -895,7 +898,7 @@ private fun DiscoverRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .offset(x = m.dp(34f), y = m.dp(36f))
-                .width(m.dp(titleRight - 54f)),
+                .width(m.dp(subtitleWidth)),
         )
         if (playable) {
             DiscoverFavoriteButton(

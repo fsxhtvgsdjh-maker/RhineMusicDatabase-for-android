@@ -53,8 +53,11 @@ fun CachedSongsPage(
     fonts: RhineFonts,
     rows: List<CachedSongRow>,
     totalBytes: Long,
+    exportText: String,
+    exporting: Boolean,
     onPlayRow: (CachedSongRow) -> Unit,
     onPlayAll: () -> Unit,
+    onExportAll: () -> Unit,
     onRemoveRow: (CachedSongRow) -> Unit,
     onCancelRow: (CachedSongRow) -> Unit,
     onClearAll: () -> Unit,
@@ -130,6 +133,22 @@ fun CachedSongsPage(
                     .weight(1f)
                     .background(colors.surface)
                     .border(0.7.dp, colors.line)
+                    .clickable(enabled = doneCount > 0 && !exporting, onClick = onExportAll)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (exporting) "导出中…" else "导出全部",
+                    color = if (doneCount > 0 && !exporting) colors.ink else colors.muted,
+                    fontFamily = fonts.regular,
+                    fontSize = 12.sp,
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .background(colors.surface)
+                    .border(0.7.dp, colors.line)
                     .clickable(enabled = doneCount > 0, onClick = onClearAll)
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -141,6 +160,16 @@ fun CachedSongsPage(
                     fontSize = 12.sp,
                 )
             }
+        }
+
+        if (exportText.isNotBlank()) {
+            Text(
+                text = exportText,
+                color = if (exporting) colors.amber else colors.muted,
+                fontFamily = fonts.regular,
+                fontSize = 10.5.sp,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+            )
         }
 
         Spacer(Modifier.height(10.dp))

@@ -305,7 +305,11 @@ fun ArchiveScreen(
                 if (tracks.isEmpty()) {
                     item {
                         Text(
-                            text = "暂无曲目 · 请检查网络连接或登录状态",
+                            text = if (activeTab.dataSource == "current_playlist") {
+                                "当前歌单为空 · 播放任意列表后在此显示"
+                            } else {
+                                "暂无曲目 · 请检查网络连接或登录状态"
+                            },
                             color = colors.muted,
                             fontFamily = fonts.regular,
                             fontSize = 12.sp,

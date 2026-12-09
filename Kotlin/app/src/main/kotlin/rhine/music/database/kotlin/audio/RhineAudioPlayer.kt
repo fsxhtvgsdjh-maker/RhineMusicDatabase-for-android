@@ -30,11 +30,19 @@ class RhineAudioPlayer(context: Context) {
         val album: String,
         val coverUrl: String,
         val cacheKey: String,
+        val resumeAtMs: Long,
     )
 
     private var pendingMedia: PendingMedia? = null
     private var pendingPause: Runnable? = null
     private var volumeValue: Float = 1f
+
+    /** 最近一次播放错误发生时曲目已播到的位置；同一曲目重试 / 重播从这里续播。 */
+    private var errorResumeMs = 0L
+
+    /** 错误中断位置（毫秒）；0 表示没有待续播的位置。 */
+    val resumePositionOnErrorMs: Long
+        get() = errorResumeMs
 
     var onStateChanged: ((isPlaying: Boolean) -> Unit)? = null
     var onTrackEnded: (() -> Unit)? = null
@@ -92,12 +100,23 @@ class RhineAudioPlayer(context: Context) {
                         }
 
                         override fun onPlaybackStateChanged(playbackState: Int) {
+                            if (playbackState == Player.STATE_READY || playbackState == Player.STATE_ENDED) {
+                                errorResumeMs = 0L
+                            }
                             if (playbackState == Player.STATE_ENDED) {
                                 runCatching { onTrackEnded?.invoke() }
                             }
                         }
 
                         override fun onPlayerError(error: PlaybackException) {
+                            // 记下中断位置：网络恢复后重试或用户手动重播都从里续起，而不是回到 0。
+                            errorResumeMs = runCatching {
+                                ctrl.currentPosition.coerceAtLeast(0L)
+                            }.getOrDefault(0L)
+                            // 中断的加载会留下半截流式缓存 span，其长度元数据不可信，续播 seek 会被它顶掉。
+                            if (currentCacheKey.isBlank()) {
+                                RhineMediaService.dropStreamCacheEntry(currentUrl)
+                            }
                             val message = describeError(error)
                             runCatching { onPlaybackError?.invoke(message) }
                         }
@@ -120,10 +139,11 @@ class RhineAudioPlayer(context: Context) {
         album: String = "",
         coverUrl: String = "",
         cacheKey: String = "",
+        resumeAtMs: Long = 0L,
     ) {
         currentUrl = url
         currentCacheKey = cacheKey
-        val req = PendingMedia(url, title, artist, album, coverUrl, cacheKey)
+        val req = PendingMedia(url, title, artist, album, coverUrl, cacheKey, resumeAtMs)
         val ctrl = mediaController
         if (ctrl == null) {
             pendingMedia = req
@@ -152,7 +172,7 @@ class RhineAudioPlayer(context: Context) {
 
         RhineMediaService.fadeProcessor.triggerFadeIn(260L)
         runCatching {
-            ctrl.setMediaItem(item)
+            ctrl.setMediaItem(item, req.resumeAtMs.coerceAtLeast(0L))
             ctrl.prepare()
             ctrl.play()
         }
@@ -180,6 +200,13 @@ class RhineAudioPlayer(context: Context) {
             pendingPause = pauseTask
             mainHandler.postDelayed(pauseTask, PAUSE_FADE_DELAY_MS)
         } else if (ctrl.mediaItemCount > 0) {
+            // 错误（如网络中断）后手动恢复：取消自动重试，接手恢复动作。
+            // 错误时 ExoPlayer 停在中断位置，prepare() 重新准备同一 MediaItem 即从该处续播；
+            // 若当前是暂停态（READY），直接 play()。
+            PlaybackRetry.cancel()
+            if (ctrl.playbackState == Player.STATE_IDLE) {
+                runCatching { ctrl.prepare() }
+            }
             RhineMediaService.fadeProcessor.triggerFadeIn(180L)
             runCatching { ctrl.play() }
         }
@@ -207,6 +234,7 @@ class RhineAudioPlayer(context: Context) {
         runCatching { ctrl.clearMediaItems() }
         currentUrl = ""
         currentCacheKey = ""
+        errorResumeMs = 0L
     }
 
     /** 配置音频流缓存上限（MiB）；0 表示关闭缓存。 */

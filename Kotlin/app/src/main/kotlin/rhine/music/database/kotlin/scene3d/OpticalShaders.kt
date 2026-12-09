@@ -850,8 +850,6 @@ uniform sampler2D aaColor;
 uniform float useAa;
 /** 1 = 只输出色调映射结果、不做底部亚克力合成（TAA / FSR 的输入阶段）。 */
 uniform float skipAcrylic;
-/** 顶部色带高度（UV，0 = 关闭）：盖住探进画面上角的黑色锯齿块。 */
-uniform float uBandTop;
 in vec2 v_uv;
 out vec4 fragColor;
 
@@ -907,14 +905,6 @@ void main() {
             hdr = centerTap.rgb;
         }
         rgb = outputColor(aces(hdr, mix(0.76, 0.98, theme)));
-    }
-
-    // 顶部色带：3D 场景两侧最近那排 CD 盒的顶端会探进画面上角，那块照不到光，
-    // 只剩一团黑色锯齿块。这里直接取「色带下沿那一行」的画面颜色来填，
-    // 和背景严丝合缝（屏幕上的背景是地板平面，不是清屏色），看不出接缝。
-    if (uBandTop > 0.0 && v_uv.y < uBandTop) {
-        vec3 bandHdr = texture(sceneColor, flipY(vec2(v_uv.x, uBandTop))).rgb;
-        rgb = outputColor(aces(bandHdr, mix(0.76, 0.98, theme)));
     }
 
     if (skipAcrylic < 0.5 && backend.w > 0.5 && backend.y > 0.0) {

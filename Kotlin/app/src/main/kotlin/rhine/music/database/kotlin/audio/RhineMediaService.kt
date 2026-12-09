@@ -158,6 +158,18 @@ class RhineMediaService : MediaSessionService() {
             }
         }
 
+        /**
+         * 丢弃某个流式缓存键的内容。
+         *
+         * 加载被网络中断时，SimpleCache 会留下一段半截 span，其内容长度元数据与真实文件不符；
+         * 之后向该 span 之外的进度续播（seek）会直接报 Source error，必须先丢掉这段坏数据。
+         */
+        fun dropStreamCacheEntry(url: String) {
+            if (url.isBlank()) return
+            val cache = audioCache ?: return
+            runCatching { cache.removeResource(url) }
+        }
+
         /** 指定 URL（或稳定缓存键）是否已完整缓存。 */
         fun isCached(url: String, key: String = ""): Boolean {
             if (key.isNotBlank() && SongCacheKeys.isSongKey(key)) return SongCacheEngine.isCached(key)

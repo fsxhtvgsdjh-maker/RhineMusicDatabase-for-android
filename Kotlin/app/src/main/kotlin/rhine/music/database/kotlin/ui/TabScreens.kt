@@ -63,6 +63,7 @@ import rhine.music.database.kotlin.protocol.AnimationSpeed
 import rhine.music.database.kotlin.protocol.ArchiveTheme
 import rhine.music.database.kotlin.protocol.ArchiveLane2Mode
 import rhine.music.database.kotlin.protocol.ArchiveLane3Mode
+import rhine.music.database.kotlin.protocol.ArchiveSearchSlotMode
 import rhine.music.database.kotlin.protocol.AudioOutputPolicy
 import rhine.music.database.kotlin.protocol.CdDetailScope
 import rhine.music.database.kotlin.protocol.MotionMode
@@ -788,7 +789,7 @@ data class SettingsCallbacks(
     val onSelectLane2: (ArchiveLane2Mode) -> Unit,
     val onSelectLane3: (ArchiveLane3Mode) -> Unit,
     val onSelectShowAlbums: (Boolean) -> Unit,
-    val onSelectShowSearch: (Boolean) -> Unit,
+    val onSelectSearchSlot: (ArchiveSearchSlotMode) -> Unit,
     val onSelectThemeMode: (ThemeMode) -> Unit,
     val onSelectArchiveTheme: (ArchiveTheme) -> Unit,
     val onStepGlassBoxTransparency: (Int) -> Unit,
@@ -1611,11 +1612,12 @@ fun SettingsScreen(
             SettingDropdownRow(
                 colors = colors,
                 fonts = fonts,
-                title = "搜索结果（搜索栏）",
-                valueLabel = if (settings.showSearchTab) "显示" else "隐藏此栏",
-                options = listOf("显示", "隐藏此栏"),
-                selectedIndex = if (settings.showSearchTab) 0 else 1,
-                onSelect = { callbacks.onSelectShowSearch(it == 0) },
+                title = "搜索结果 / 当前歌单（搜索栏）",
+                subtitle = "「当前歌单」把这一栏换成正在播放的歌单",
+                valueLabel = settings.searchSlotMode.label,
+                options = ArchiveSearchSlotMode.entries.map { it.label },
+                selectedIndex = settings.searchSlotMode.ordinal,
+                onSelect = { callbacks.onSelectSearchSlot(ArchiveSearchSlotMode.entries[it]) },
             )
 
             // 05 终端偏好 / TERMINAL PREFERENCES

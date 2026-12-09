@@ -1,13 +1,13 @@
 # 交接文档 · RMDKOTLIN（android-kotlin）
 
-> 更新时间：2026-12-09 11:42
+> 更新时间：2026-12-09 21:35
 > 工作区：`E:/antigravity/upstream-v1.3.25/android-kotlin`（仓库根 `E:/antigravity/upstream-v1.3.25`）
 
 ---
 
 ## 1. 当前状态一句话
 
-RMDKOTLIN V1.8 正式版已签名出包（V1.0.0 曾在真机验证通过；V1.1.1 ~ V1.1.5 在 MuMu 模拟器验证；
+RMDKOTLIN V1.9 正式版已签名出包并推送 GitHub（V1.0.0 曾在真机验证通过；V1.1.1 ~ V1.1.5 在 MuMu 模拟器验证；
 V1.1.6 的 QQ / 波点扫码登录修复、V1.1.7 的红心跨平台修复、V1.1.8 的三个缺陷修复与喜欢按钮反馈均已在真机验证；
 V1.1.9 的透明主题、CD 盒透明度与歌曲目录滑动手感、V1.1.10 的发现页 Qt 窄屏改版、
 V1.2.0 的发现页布局优化与雷达歌单标签在 MuMu 模拟器验证；
@@ -15,16 +15,126 @@ V1.3.0 的账号密码 / 短信验证码登录只验证了失败反馈，成功�
 V1.4 的歌单同步 / 收藏 / 蓝牙媒体键 / 加载失败重试已在真机验证；
 V1.5 修复了网易云手机号发码一直报「手机号格式错误」的问题；V1.6 修复了网易云删除歌单一直失败的问题；
 V1.7 修复了发现页选歌单放不出内容与开屏左上角黑弧 / 出线的问题；
+V1.8 补齐波点歌单曲目接口与酷狗云歌单链路（酷狗云歌单接口仍回 30227，需重新登录后再验）；
 V1.8 修掉了资料库页面左上角那团黑色锯齿块）；
+V1.9 对照四个 Qt 插件逐项修正 QQ / 网易云 / 波点 / 酷狗 接口，修掉长歌单名压红心，
+并把资料库顶部黑块从「色带遮住」改成根因修复（清屏色=雾色）、修掉网络中断后重播从头开始的问题；
+新增「资料库搜索结果栏可替换成《当前歌单》」选项，重做喜欢 / 取消喜欢提示弹窗的动画与 UI，
+并新增「导出已缓存音乐」（黑块、当前歌单栏、单曲喜欢 / 取消喜欢弹窗、导出均已在模拟器验证，
+断网续播与歌单收藏成功弹窗未能在模拟器复现）。
 **下一步是 Vulkan 后端（尚未开始，有架构前提待决策）与背景架降级着色（见 4.3）**。
 
 ---
 
 ## 2. 本轮已完成
 
-### 2.0 V1.8（2026-12-09）资料库顶部黑色锯齿块修复
+### 2.0 V1.9（2026-12-09）四平台接口对照插件逐项修正 + 长歌单名压红心修复 + 导出已缓存音乐（已发布）
 
-- 版本号提升到 versionCode **127** / versionName **`V1.8`**。
+- 版本号提升到 versionCode **129** / versionName **`V1.9`**。
+  Debug：`output/RMDKOTLIN.V1.9-debug.apk`（74,797,714 字节，debug 签名，SHA-256 `9dd96028…cd94c`）；
+  Release：`output/RMDKOTLIN.V1.9-android-arm64-v8a-signed.apk`（43,739,401 字节，release 签名，
+  SHA-256 `034cdd9a…bd8460`），随本次提交推送 GitHub。
+- 参照插件：`qq-2.0.2.rhineplugin` / `netease-2.1.6.rhineplugin` / `kugou-2.0.10.rhineplugin` / `bodian-0.1.8-2.rhineplugin`。
+- **QQ 音乐**（`QqMusicApiClient.kt`）：
+  - **读回校验一直失效**：`IsSongFanByMid` 的返回结构是 `data.m_fan = {<mid>: true/false}`，旧解析只找 `isFan` / 数组，
+    永远拿不到结果 → 喜欢 / 取消喜欢的写后校验被静默跳过。现优先解析 `m_fan[mid]`（Boolean / Number / String 兼容），
+    旧字段保留兜底。
+  - **Cookie 头与插件 `credentialCookieHeader` 对齐**：`uin` 用数字 musicid（原来写成 `uin=o<uin>`），并补 `qqmusic_uin`；
+    网页与原始两条请求路径都改了。
+  - 其余逐项核对一致，未改：`PlaylistDetailWrite` 的 `AddSonglist/DelSonglist`（dirId 201）、`PlaylistFavWrite`
+    （`{uin, v_playlistId:[tid]}`）、`DelPlaylist`（201–206 系统歌单拒删）、搜索 `DoSearchForQQMusicLite` +
+    `remoteplace=search.android.keyboard`、`UrlGetVkey`、`fcg_query_lyric_new.fcg`。
+- **网易云**（`NeteaseApiClient.kt`，11 处）：
+  - 喜欢：`/api/song/like` → 插件同款 weapi **`/api/radio/like`** `{alg:"itembased", trackId, like, time:"3"}`；
+  - 删除歌单：`/api/playlist/delete` → weapi **`/api/playlist/remove`** `{ids:"[id]"}`（以插件为准；
+    V1.6 的 `delete`+`pid` 实测也通，保留记录在 2.0 V1.6）；
+  - 重命名：→ eapi **`/api/playlist/update/name`** `{id, name}`；
+  - 增删曲目：→ eapi **`/api/playlist/manipulate/tracks`** `{op, pid, trackIds:"[...]", imme:"true"}`；
+  - 密码登录：→ weapi **`/api/w/login/cellphone`** `{type:"1", https:"true", phone, countrycode:"86",
+    password(md5), remember:"true", secureCaptcha:""}`；验证码登录同端点带 `captcha`；
+  - 发码补 `secrete:"music_middleuser_pclogin"`；
+  - 专辑 / 歌手订阅：→ **`/api/album/sub|unsub`**、**`/api/artist/sub|unsub`**（歌手带 `artistIds` 数组串）；
+  - 歌单订阅：拆分 **`/api/playlist/subscribe` / `unsubscribe`**；
+  - 新建歌单补 `type:"NORMAL"`；用户歌单 limit 40 → **2000**；歌单曲目 n 1000 → **100000**。
+  - 保守未动：eapi `/api/song/url/v1`（插件已转 xeapi，eapi 仍有效）、weapi `/api/v6/playlist/detail`、
+    `/api/song/like/get`；歌单订阅插件的 eapi + `X-antiCheatToken` v2 未跟进。
+- **波点**（`BodianApiClient.kt`）：
+  - `fetchPlaylistTracks` 按插件 `resolvePlaylist` 重写：支持 `pl-{source}-{raw}` 编码 id；未编码时按 **5 / 4 / 13**
+    顺序探测 `service/playlist/info`；曲目走 `service/playlist/{raw}/musicList?pn=&rn=100[&source=]` 分页，
+    上限 1000 首。原实现不带 `source` 且只取单页 200 首。
+- **酷狗**（`KugouApiClient.kt`）：
+  - `deleteCloudPlaylist` 改用插件 `playlist_del` 同款：android 签名（`signature = md5(salt + 排序 k=v + body + salt)`）+
+    AES-Base64 body 的 **`/v2/delete_list`**，参数含 `last_area / last_time / key`；原实现复用了 `/v2/get_all_list`
+    那套未加密的 `createCloudRequest`。**是否解决 30227 仍需真机复测**（本环境无 adb 设备）。
+- **UI 长歌单名压红心**（`ui/DiscoverScreen.kt` 的 `DiscoverRow`）：
+  - 行内红心按钮固定占 x=236..280dp，标题从 x=34 起、原宽延伸到 272/280dp，长歌单名直接压到红心上。
+  - 可播放行的标题 / 副标题统一收窄到 **198dp**（止于 x=232，留 4dp 间隙）；非可播放行维持原宽度。
+    其余发现页红心（网格卡 / 精选卡 / 搜索行 / 播放队列）经排查无固定坐标文字共存问题。
+- **资料库顶部黑块：改为根因修复，删掉 V1.7 的色带遮罩**：
+  - 根因：深色主题下清屏色用的是 `background`（#11181B），而远处背景架会淡入雾色 `fog`（#263136）；
+    屏幕纵横比很高时（1216×2688 → viewSpan≈18.6）背景架轮廓探到天空上，就露出一圈锯齿黑块。
+    V1.7 的「顶部 5% 色带」只是把它盖住，所以用户反馈「现在只是遮住了」。
+  - 修复：`OpticalArchiveRenderer` 清屏色改为 `snap.fogColor`（莱茵主题）；透明主题的玻璃场景仍用
+    `snap.backgroundColor`；`FINAL_FRAG` 的 `uBandTop` 色带、`setTopBandUniform()`、`TOP_BAND_RATIO` 全部删除。
+    浅色主题清屏色与雾色本来就相同（#EAE5E1），不受影响。
+  - 验证：MuMu 1216×2688 暗色主题，资料库**详情态**顶部干净无锯齿
+    （`output/v19-test/final_home.png`、`relaunch.png`）；浏览态在「清屏=雾色」的早期包上已验证
+    （`output/v19-test/fogclear.png`），删除色带后的新包未再单独截图（安装后直接进了详情态）。
+- **网络中断后手动重播从头开始（改为续播）**：
+  - 根因：网络错误后 `PlaybackRetry` 每 5 秒自动重试一次，用户手动重播也走同一条路 ——
+    `playTrack()` → `setMediaItem(item)`，播放位置被重置为 0。
+  - 修复（`audio/RhineAudioPlayer.kt`）：`onPlayerError` 记录中断位置 `errorResumeMs`（READY / ENDED 时清零）；
+    `playTrack()` 新增 `resumeAtMs`，改用 `setMediaItem(item, startPositionMs)`；
+    `togglePlayPause()` 在错误后的 IDLE 态先 `prepare()` 再 `play()`（同一 MediaItem 保留中断位置），并 `PlaybackRetry.cancel()`
+    把恢复动作交给用户。
+  - 修复（`MainActivity.loadAndPlayTrack`）：进入时记下 `previousKey`，同一曲目重试 / 重播时把
+    `audioPlayer.resumePositionOnErrorMs` 作为 `resumeAtMs` 传入；换歌仍从 0 开始。
+  - 追加（`audio/RhineMediaService.dropStreamCacheEntry`）：`onPlayerError` 里把流式 key 的
+    SimpleCache 条目删掉 —— 中断的加载会留下半截 span，长度元数据不可信，续播 seek 会被它顶成 Source error。
+  - 验证：编译 + 全量单测通过；**未能在设备上复现整条链路**（模拟器内用 Private DNS 断网后
+    已建立的 keep-alive 连接不会断，拿不到播放错误）。需真机断网复测。
+- **资料库「搜索结果」栏可替换成《当前歌单》**（设置 → 搜索结果 / 当前歌单（搜索栏））：
+  - 设置项由布尔 `showSearchTab` 换成三态 `ArchiveSearchSlotMode`：`SEARCH`（搜索结果）/
+    `CURRENT_PLAYLIST`（当前歌单）/ `OFF`（隐藏此栏）；旧 `archive_show_search` 键做迁移兜底。
+  - `CURRENT_PLAYLIST` 时该栏的数据源直接返回 `customPlaylistTracks`（正在播放的歌单）。
+  - 队列语义：新增 `customColumnActive` 标记区分「自定义栏顶替资料库选项」与「内容仍保留」；
+    搜索栏换成当前歌单后，浏览其它资料库选项只 `parkCustomColumn()`（停用但保留内容），
+    选中当前歌单栏本身不动队列。
+  - 验证：模拟器上三档下拉可切换、第 5 个标签变成「当前歌单」并显示 30 首队列、
+    切到每日推荐再切回内容仍在、重启后设置保持。
+- **喜欢 / 取消喜欢提示弹窗重做**（新文件 `ui/LikeToast.kt`）：
+  - 抽出独立文件 + `LikeToastEvents` 事件总线（`MainActivity` 只加一个 3 参调用），
+    否则 `RhineDatabaseApp` 会撞 JVM 64KB 方法上限（`MethodTooLargeException`）。
+  - 观感：顶部居中紧凑卡片（最宽 300dp），琥珀 / 低饱和描边 + 横向渐变底，入场 280ms 缩放上浮、
+    心形 1.32 倍回弹关键帧、底部 1.9s 倒计时条，退场 240ms 淡出上移。
+  - 取消喜欢用描边心 + 低饱和色；歌单收藏成功也走同一弹窗（`PlaylistFavorite.successEvents`）。
+  - 验证：模拟器上单曲「喜欢成功」「已取消喜欢」两种弹窗均已截图确认；
+    **歌单收藏成功弹窗未验证**（酷狗 / 波点无收藏写接口，只走闪红失败反馈）。
+- **喜欢歌单「无反馈」复核**：失败反馈是 0.6 秒闪红 + 抖动（酷狗 / 波点没有收藏写接口，恒走失败；
+  网易 / QQ 成功后红心填充），录屏逐帧确认动画确实触发（`output/v19-test/like.mp4`），用户已在模拟器上确认能看到。
+  本轮复测：列表布局与网格布局的发现页红心点击后都会闪红（截图窗口 0.6 秒内才能抓到）。
+- **导出已缓存音乐**（新文件 `audio/CachedAudioExporter.kt`）：
+  - 资料库「已缓存」页操作行改为三按钮：播放全部 / **导出全部** / 清空已缓存；导出中按钮显示「导出中…」，
+    按钮下方状态行实时显示「正在导出 x/y」，完成后显示「已导出 N 首 → 音乐/RMDKOTLIN」（有失败时带失败数）。
+  - **成功文案长时间保留**：导出状态提升为进程级（`CachedExportFeedback`，反馈按用户要求停留更久），
+    关闭 / 重新打开已缓存页、切换页面都不丢，直到下一次导出才更新；导出协程也改为进程级，
+    导出中关闭页面不会中断任务（`exporting` 在 `finally` 中复位）。
+  - Android 10+ 走 MediaStore 写入公共音乐 `Music/RMDKOTLIN/`（无需权限），写前先删同名 DISPLAY_NAME，
+    重复导出不会产生「(1)」副本；Android 9 写入 `getExternalFilesDir(DIRECTORY_MUSIC)/RMDKOTLIN`。
+  - 音频字节从手动缓存经 CacheDataSource（`setKey(cacheKey)`）读取，未缓存的条目跳过并计入失败，
+    单曲失败不中断整批。文件名 `$title - $artist [$qualityTag].$ext`，非法字符替换为空格、截断 96 字符；
+    扩展名按流式 URL 后缀猜（flac/wav/m4a/aac/ogg/opus，其余按 mp3）。
+  - 验证：模拟器（Android 12）缓存 1 首酷狗试听 → 导出 → `/sdcard/Music/RMDKOTLIN/错的时间遇见对的你 - 郑大钱 [KUGOU · 试听].mp3`
+    （960,142 字节与缓存一致）；重复导出无「(1)」副本；关闭再打开已缓存页成功文案仍在
+    （`output/v19-test/export_fb12.png`、`export_fb13.png`）。Android 9 路径未在设备验证。
+- 验证：`:app:compileDebugKotlin` / `:app:assembleRelease` / `:app:assembleDebug` 均通过；
+  全量单测 **125 项 0 失败**（`LikeProbeTest` 端点断言同步改为 `/api/radio/like`；
+  `NeteaseProtocolParsingTest` 的 `showSearchTab` 断言改为 `searchSlotMode = ArchiveSearchSlotMode.SEARCH` 并补导入）；
+  协议正确性以插件实现为准。
+
+### 2.0 V1.7（2026-12-09）资料库顶部黑色锯齿块修复（**已被 V1.9 的根因修复取代**）
+
+- 版本号提升到 versionCode **127** / versionName **`V1.7`**。
 - **现象**：资料库页面左上角（右上角也有一小块）有一团黑色锯齿块，会跟着 3D 场景一起动；
   只在高纵横比屏幕上出现：模拟器 1440×2560 没有，1216×2688 有；手机 1200×2608 有。
 - **定位**：
@@ -36,7 +146,37 @@ V1.8 修掉了资料库页面左上角那团黑色锯齿块）；
     等于把那小块几何体换成背景，CD 盒位置与取景完全不动；
   - 合成阶段填充，明暗主题都自适应；详情态（镜头很近）不启用该色带。
 - 验证：MuMu 模拟器（1216×2688）暗色与浅色主题下顶部都干净，色带像素与背景完全一致
-  （暗色 (20,31,36)、浅色 (208,206,204)）；全量单测 125 项 0 失败。改动文件见 7.16。
+  （暗色 (20,31,36)、浅色 (208,206,204)）；全量单测 125 项 0 失败。改动文件见 7.15。
+### 2.0 V1.8（2026-12-09）波点歌单曲目补齐 + 酷狗云歌单链路（**未闭环，尚未发布**）
+
+- 版本号提升到 versionCode **128** / versionName **`V1.8`**（**本版尚未发布**，包已打好待命）。
+- **波点歌单点开没有内容**（已修好）：`BodianApiClient.fetchPlaylistTracks` 之前是空实现（注释写着「波点暂未开放歌单曲目接口」）。
+  对照 Qt 插件 `bodian-0.1.8-2.rhineplugin` 后确认接口是开放的，已补齐 `service/playlist/{id}/musicList`（`pn` / `rn` 分页）。
+  逐项核对结果：基址 `https://bd-api.kuwo.cn/api/`、请求头（`plat=win` / `channel=W1` / `ver=1.1.7` / `svrver=13` /
+  `api-ver=application/json` / `brand=Windows` / `net=wifi` / `devid` / `qimei36` / UA `Dart/3.3 (dart:io)`）、
+  歌曲字段映射（`id`/`rid`/`musicRid`、`name`/`songName`、`artists[]`、`album`、`albumPic`/`albumPic120`/`pic`、`duration`）
+  都与插件一致；`service/playlist/fond`、`service/playlist/music`、`.../delete`、`service/playlist/userCreate`、
+- **波点验证状态（务必复核）**：模拟器切到波点后搜索能出歌单（302 / 615 首 ✓）、每日推荐 30 首 ✓；
+  但**点开搜索结果里的歌单后没有载入曲目栏**（两次点击都没打开自定义栏，可能是点击没命中，也可能是该接口还需复核）——
+  发版前必须再确认这一条，不能只看代码就发。
+  `service/collect/4/list`、`service/bang/{id}/musics` 原本就一致。**波点接口本身没问题，缺的只是歌单曲目这一个。**
+- **酷狗「我的歌单 / 收藏歌单」列不出来**（**未闭环**）：
+  - 根因方向：酷狗账号歌单走**云歌单体系（`listid`）**，与公开歌单（`specialid`，mobilecdn）不是一套 id，混用必然对不上；
+    之前完全没接这套接口，所以「我的歌单」恒为空（账号本身没有歌单时为空是正常的）。
+  - 已按 Qt 插件 `kugou-2.0.10.rhineplugin` 补齐整条链路：
+    - 设备注册 `userservice.kugou.com/risk/v3/r_register_dev`（请求体歌单 AES、响应体同 key 解密）→ **实测能拿到真实 dfid**；
+    - 用户歌单 `/v7/get_all_list`（`x-router: cloudlist.service.kugou.com`、明文 body + android 签名、`plat/userid/token` 进 query）；
+    - 歌单曲目 `/v4/get_list_all_file_v3`（按 `listid`）；
+    - 新建 `/cloudlist.service/v5/add_list`、删除 `/v2/delete_list`（云歌单加密协议：`key=md5(appid+appkey+clientver+clienttime)`、
+      `p=RSA(PKCS1){aes,uid,token}`、请求体与响应体都用 `md5(aes)[0:16]` / `[16:32]` 做 AES-CBC）；
+    - 设备指纹（guid / mid / dfid）与登录响应 `Set-Cookie` 落盘持久化（`rhine_kugou_device`），后续请求带 `Cookie` 头——
+      原来指纹每次启动都换、登录 Cookie 也不带，这两点与插件行为不一致，是这次新发现并已补上的。
+    - 发现页 / 资料库 / 歌单管理按「平台 + 是否榜单 + 是否账号歌单」分流（`MusicPlaylistSummary` 新增 `accountPlaylist`）。
+  - **仍未闭环**：用户歌单与新建接口都回 `{"status":0,"error_code":30227}`。已逐项排除：路径前缀、`x-router` 有无、
+    明文 android 签名 vs 云歌单加密协议、`Cookie` 请求头、`dfid` 请求头、`Content-Type`，以及「退出登录后重新扫码登录」——结果一致。
+    设备注册本身成功，所以更像是**账号态与设备指纹的绑定关系**没对齐（插件侧还有 `KUGOU_API_MID`、WebGL 指纹与完整 Cookie 罐）。
+  - 结论：本版**不建议发布**酷狗部分，建议回退酷狗云歌单相关代码，只发波点修复（见 4.5）。
+- 全量单测 125 项 0 失败。改动文件见 7.16。
 ### 2.0 V1.7（2026-12-09）发现页歌单取轨分流 + 开屏黑弧修复
 
 - 版本号提升到 versionCode **126** / versionName **`V1.7`**。
@@ -503,20 +643,34 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 
 ### 4.4 正式包状态
 
-`output/RMDKOTLIN.V1.8-android-arm64-v8a-signed.apk`（43,673,865 字节，versionCode **127** / **V1.8**）
+**V1.9（versionCode 129）**：
+- Debug：`output/RMDKOTLIN.V1.9-debug.apk`（74,797,714 字节，debug 签名，
+  包 SHA-256 `9dd96028fc444788e610f1c96d73f4b9b0c79c4b824dc99deb56e0d1c16cd94c`）。
+- Release：`output/RMDKOTLIN.V1.9-android-arm64-v8a-signed.apk`（43,739,401 字节，release 签名
+  `CN=RMDKOTLIN, OU=Rhine Lab, O=Rhine Lab, C=CN`，证书 SHA-256 `2936b1d9…e3d70a`，可直接覆盖升级；
+  包 SHA-256 `034cdd9a6c82f20a6489da16333bdc1cee0219499e90f6a6c200fe393fbd8460`），已推送 GitHub。
+- 全量单测 125 项 0 失败。
 
-- 在 V1.7 基础上加入：资料库顶部黑色锯齿块修复（合成阶段用背景色盖掉）
+**V1.8（versionCode 128）**：
+
+- 在 V1.7 基础上加入：波点歌单曲目接口（`service/playlist/{id}/musicList`）、酷狗云歌单整套链路（设备注册 / 用户歌单 / 曲目 / 新建 / 删除）
 - 签名校验通过：`CN=RMDKOTLIN, OU=Rhine Lab, O=Rhine Lab, C=CN`，
   证书 SHA-256 `2936b1d9…e3d70a`（与 2.2 的发布密钥一致，可直接覆盖升级）
-- 包 SHA-256：`8b21d5498de0ab465c7288efc4750d18cada0b780ddc19b044717a69dd90386a`
+- 包 SHA-256：`118618313138ea91ba7235244b9600aba809f5fe8dabed8eced8e02c46816897`
 - 全量单测 125 项 0 失败
 
-上一版：`output/RMDKOTLIN.V1.7-android-arm64-v8a-signed.apk`（43,673,865 字节，versionCode 126 / V1.7，
-包 SHA-256 `f57ac241…654a24f`）
+上一版：`output/RMDKOTLIN.V1.7-android-arm64-v8a-signed.apk`（43,673,865 字节，versionCode 127 / V1.7，
+包 SHA-256 `8b21d549…90386a`）
 
-更早一版：`output/RMDKOTLIN.V1.6-android-arm64-v8a-signed.apk`（43,673,865 字节，versionCode 125 / V1.6，
-包 SHA-256 `7e7cea36…e52958`）
+### 4.5 酷狗云歌单接口未闭环（V1.8 未决）
 
+- 现象：登录酷狗后「我的歌单 / 收藏歌单」仍为空，新建歌单失败，服务端 `error_code=30227`。
+- 已完成：设备注册（成功拿到 dfid）、请求形态与 Qt 插件逐项对齐、设备指纹与登录 Cookie 持久化、退出后重新登录复测。
+- 待查方向（建议抓包对照酷狗 App）：`mid` 的真实算法（插件用 `KUGOU_API_MID` + WebGL 指纹，不是 md5(guid)）、
+  登录响应带回来的完整 Cookie 集合、`total_ver` 与 `type` 的真实取值。
+- 未决：本轮**是否回退**酷狗云歌单相关代码（`KugouApiClient` 的 `fetchCloudPlaylists` / `fetchCloudPlaylistTracks` /
+  `createCloudPlaylist` / `deleteCloudPlaylist` / `ensureDeviceId`，以及 `MusicPlaylistSummary.accountPlaylist` 与
+  `MainActivity` 里的酷狗接线），只发「波点歌单曲目」修复版 V1.8。
 ---
 
 ## 5. 关键坑（踩过的，别再踩）
@@ -778,11 +932,42 @@ cp app/build/outputs/apk/release/app-release.apk \
 
 | 文件 | 改动 |
 |---|---|
-| `app/build.gradle.kts` | versionCode 127 / versionName `V1.8` |
-| `.../scene3d/OpticalShaders.kt` | `FINAL_FRAG` 增加 `uBandTop`：顶部色带取色带下沿那一行的画面颜色 |
-| `.../scene3d/OpticalArchiveRenderer.kt` | 三处合成 pass 分别设置色带开关（详情态不启用） |
+| `app/build.gradle.kts` | versionCode 128 / versionName `V1.8` |
+| `.../protocol/BodianApiClient.kt` | 补齐波点歌单曲目接口 `service/playlist/{id}/musicList` |
+| `.../protocol/KugouApiClient.kt` | 云歌单链路：设备注册、用户歌单、歌单曲目、新建、删除；歌单 AES / RSA(PKCS1) / `key` 签名 |
+| `.../protocol/MusicModels.kt` | `MusicPlaylistSummary` 增加 `accountPlaylist` 字段 |
+| `.../MainActivity.kt` | 酷狗接进发现页 / 资料库 / 歌单管理；取轨分流新增账号歌单一路 |
+| `.../ui/PlaylistOverlay.kt` | 歌单管理按类型显示动作（重命名 / 删除 / 取消收藏 / 系统歌单） |
+### 7.17 本轮（V1.9）改动文件清单
+
+| 文件 | 改动 |
+|---|---|
+| `app/build.gradle.kts` | versionCode 129 / versionName `V1.9` |
+| `.../protocol/QqMusicApiClient.kt` | `isSongFav` 解析官方 `data.m_fan[mid]`；Cookie 头补 `qqmusic_uin`、`uin` 改数字（两条请求路径） |
+| `.../protocol/NeteaseApiClient.kt` | 喜欢改 `/api/radio/like`；删除改 `/api/playlist/remove`；重命名 / 增删曲目改 eapi 新路径；登录改 `/api/w/login/cellphone`；发码补 `secrete`；专辑 / 歌手 / 歌单订阅端点修正；limit 2000、n=1e5、`type:"NORMAL"` |
+| `.../protocol/BodianApiClient.kt` | `fetchPlaylistTracks` 支持 `pl-{source}-{raw}`、source 探测（5/4/13）、`rn=100` 分页至 1000 首 |
+| `.../protocol/KugouApiClient.kt` | `deleteCloudPlaylist` 改插件同款 android 签名 + AES body 的 `/v2/delete_list`（新增 `deleteListRequest`） |
+| `.../ui/DiscoverScreen.kt` | `DiscoverRow` 可播放行标题 / 副标题收窄到 198dp，修长歌单名压红心 |
+| `.../scene3d/OpticalArchiveRenderer.kt` | 清屏色改 `snap.fogColor`（玻璃主题仍 `backgroundColor`）；删除 `setTopBandUniform()` / `TOP_BAND_RATIO` |
+| `.../scene3d/OpticalShaders.kt` | 删除 `FINAL_FRAG` 的 `uBandTop` 顶部色带（uniform + 填充分支） |
+| `.../audio/RhineAudioPlayer.kt` | 错误中断位置记录与续播：`errorResumeMs` / `resumePositionOnErrorMs`、`playTrack(resumeAtMs)`、`togglePlayPause` 错误后先 `prepare()`；`onPlayerError` 里丢弃坏掉的流式缓存 |
+| `.../audio/RhineMediaService.kt` | 新增 `dropStreamCacheEntry(url)`，删除中断留下的半截 SimpleCache span |
+| `.../protocol/MusicModels.kt` | 新增 `ArchiveSearchSlotMode`（搜索结果 / 当前歌单 / 隐藏） |
+| `.../data/RhineSettingsStore.kt` | `showSearchTab: Boolean` → `searchSlotMode: ArchiveSearchSlotMode`（旧键迁移） |
+| `.../ui/RhineTheme.kt` | `buildArchiveTabs` 按 `searchSlotMode` 决定第 5 个标签 |
+| `.../ui/TabScreens.kt` | 设置行改成三档下拉 `onSelectSearchSlot` |
+| `.../ui/ArchiveScreen.kt` | 当前歌单栏的空状态文案 |
+| `.../data/PlaylistFavorite.kt` | 新增 `successEvents: SharedFlow<PlaylistFavoriteSuccess>`，`toggle` 带 `title` |
+| `.../ui/LikeToast.kt` | **新文件**：喜欢 / 取消喜欢弹窗 + `LikeToastEvents` 事件总线 |
+| `.../audio/CachedAudioExporter.kt` | **新文件**：导出已缓存音乐（MediaStore `Music/RMDKOTLIN` / Android 9 私有目录；CacheDataSource 读缓存；同名去重；格式猜测） |
+| `.../ui/CachedSongsPage.kt` | 操作行改三按钮（播放全部 / 导出全部 / 清空）；新增导出状态行 `exportText` / `exporting` |
+| `.../MainActivity.kt` | 续播传 `resumeAtMs`；`customColumnActive` / `parkCustomColumn()` / 当前歌单数据源；弹窗宿主与设置回调；`CachedSongsPageHost` 接导出（进程级 `CachedExportFeedback`，文案关闭页面后仍保留、导出不被页面关闭中断） |
+| `app/src/test/.../LikeProbeTest.kt` | 端点断言更新为 `/api/radio/like`、`time:"3"` |
+| `app/src/test/.../NeteaseProtocolParsingTest.kt` | `showSearchTab` → `searchSlotMode = ArchiveSearchSlotMode.SEARCH`，补导入 |
 **产物与临时文件**
-- `output/RMDKOTLIN.V1.8-android-arm64-v8a-signed.apk` — 正式版交付物（本轮）
+- `output/RMDKOTLIN.V1.9-android-arm64-v8a-signed.apk` — 本轮正式包（已推送 GitHub）
+- `output/RMDKOTLIN.V1.9-debug.apk` — 本轮 Debug 包（安装验证用）
+- `output/RMDKOTLIN.V1.8-android-arm64-v8a-signed.apk` — 上一版正式包
 - `output/RMDKOTLIN.V1.7-android-arm64-v8a-signed.apk` — 上一版正式包
 - `output/RMDKOTLIN.V1.6-android-arm64-v8a-signed.apk` — 上一版正式包
 - `output/RMDKOTLIN.V1.5-android-arm64-v8a-signed.apk` — 上一版正式包

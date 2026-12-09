@@ -152,7 +152,18 @@ class QqMusicApiClient(
         )
         if (req.optInt("code", -1) != 0) return null
         val data = req.optJSONObject("data") ?: return null
-        // 不同版本返回结构不一：优先取布尔字段，其次在数组里找同 mid 的条目。
+        // 官方返回结构：data.m_fan = { "<songmid>": true/false }（对标插件 decode）。
+        data.optJSONObject("m_fan")?.let { fan ->
+            if (fan.has(songMid)) {
+                return when (val v = fan.opt(songMid)) {
+                    is Boolean -> v
+                    is Number -> v.toInt() != 0
+                    is String -> v == "1" || v.equals("true", ignoreCase = true)
+                    else -> null
+                }
+            }
+        }
+        // 兼容其它版本：布尔字段或数组里找同 mid 的条目。
         data.optBoolean("isFan", false).let { if (data.has("isFan")) return it }
         val arr = data.optJSONArray("v_songMid") ?: data.optJSONArray("list") ?: return null
         for (i in 0 until arr.length()) {
@@ -455,7 +466,7 @@ class QqMusicApiClient(
             .put("req_0", JSONObject().put("module", module).put("method", method).put("param", param))
         val req = Request.Builder()
             .url(musicuUrl)
-            .header("Cookie", "uin=o$uin; qm_keyst=$musicKey; qqmusic_key=$musicKey")
+            .header("Cookie", "uin=$uin; qqmusic_uin=$uin; qm_keyst=$musicKey; qqmusic_key=$musicKey")
             .header("Referer", "https://y.qq.com/")
             .header("User-Agent", WEB_USER_AGENT)
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -871,7 +882,8 @@ class QqMusicApiClient(
             )
 
         val cookieHeader = if (hasCredential()) {
-            "uin=o$uin; qm_keyst=$musicKey; qqmusic_key=$musicKey"
+            // 对标插件 credentialCookieHeader：uin/qqmusic_uin 都是数字 musicid。
+            "uin=$uin; qqmusic_uin=$uin; qm_keyst=$musicKey; qqmusic_key=$musicKey"
         } else {
             "tmeLoginType=-1"
         }

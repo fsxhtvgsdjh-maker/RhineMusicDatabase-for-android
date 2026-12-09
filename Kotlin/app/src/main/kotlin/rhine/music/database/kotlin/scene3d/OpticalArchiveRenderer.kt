@@ -727,12 +727,11 @@ class OpticalArchiveRenderer(
         // 1. 离屏 HDR 场景绘制
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboId)
         GLES30.glViewport(0, 0, fboWidth, fboHeight)
-        GLES30.glClearColor(
-            snap.backgroundColor.x,
-            snap.backgroundColor.y,
-            snap.backgroundColor.z,
-            1f,
-        )
+        // 清屏色必须与雾色一致：远处背景架会淡入雾色，若清屏用更暗的 background，
+        // 深色主题下架体轮廓会在天空上露出一圈锯齿状黑块（上游 Qt 的黑块同源）。
+        // 透明主题的玻璃场景沿用原来的 background 清屏。
+        val clear = if (useGlass) snap.backgroundColor else snap.fogColor
+        GLES30.glClearColor(clear.x, clear.y, clear.z, 1f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
 
         if (useGlass) {
@@ -781,7 +780,6 @@ class OpticalArchiveRenderer(
             bindTexture(GLES30.GL_TEXTURE7, GLES30.GL_TEXTURE_2D, whiteTex)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(finalProgram, "useAa"), 0f)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(finalProgram, "skipAcrylic"), 1f)
-            setTopBandUniform(snap.detail <= 0.25f)
             drawFullscreenQuad()
 
             // 2b. 时域累积（TAA）或边缘自适应放大 + 锐化（FSR）。
@@ -796,7 +794,6 @@ class OpticalArchiveRenderer(
             bindTexture(GLES30.GL_TEXTURE7, GLES30.GL_TEXTURE_2D, aaTex)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(finalProgram, "useAa"), 1f)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(finalProgram, "skipAcrylic"), 0f)
-            setTopBandUniform(false)
             drawFullscreenQuad()
             prevViewProj = unjitteredViewProj
         } else {
@@ -809,7 +806,6 @@ class OpticalArchiveRenderer(
             bindTexture(GLES30.GL_TEXTURE7, GLES30.GL_TEXTURE_2D, whiteTex)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(finalProgram, "useAa"), 0f)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(finalProgram, "skipAcrylic"), 0f)
-            setTopBandUniform(snap.detail <= 0.25f)
             drawFullscreenQuad()
             prevViewProj = null
             taaHistoryValid = false
@@ -1976,19 +1972,6 @@ class OpticalArchiveRenderer(
     private fun bindTexture(unit: Int, target: Int, texId: Int) {
         GLES30.glActiveTexture(unit)
         GLES30.glBindTexture(target, texId)
-    }
-
-    /** 顶部色带占画面高度的比例：只需盖住探进上角的那一小块，不动到 CD 盒。 */
-    private val TOP_BAND_RATIO = 0.05f
-
-    /**
-     * 顶部色带开关：色值由 FINAL_FRAG 取「色带下沿那一行」的画面颜色，
-     * 所以和背景严丝合缝（屏幕上的背景其实是地板平面，不是清屏色）。
-     */
-    private fun setTopBandUniform(enabled: Boolean) {
-        val loc = GLES30.glGetUniformLocation(finalProgram, "uBandTop")
-        if (loc < 0) return
-        GLES30.glUniform1f(loc, if (enabled) TOP_BAND_RATIO else 0f)
     }
 
     private fun drawFullscreenQuad() {

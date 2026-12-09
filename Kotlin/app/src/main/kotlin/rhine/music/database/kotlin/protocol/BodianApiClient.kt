@@ -224,10 +224,46 @@ class BodianApiClient(
     }
 
     /**
-     * 波点暂未开放歌单曲目接口，返回空列表。
+     * 波点歌单曲目：`service/playlist/{id}/musicList`（与 Qt 版插件同款接口）。
+     *
+     * 插件把歌单 id 编成 `pl-{source}-{raw}`（source：5 自建 / 4 收藏 / 13 平台），
+     * musicList 必须带正确的 source 才能取到曲目；本方法兼容两种 id 形态，
+     * 纯数字 id 时用 `service/playlist/info/{id}` 依次探测来源，再按 rn=100 分页（上限 1000 首）。
      */
     override suspend fun fetchPlaylistTracks(playlistId: String): List<MusicTrack> = withContext(Dispatchers.IO) {
-        emptyList()
+        val id = playlistId.trim()
+        if (id.isEmpty()) return@withContext emptyList()
+        val match = Regex("""^pl-(\d+)-(\d+)$""").find(id)
+        val raw = match?.groupValues?.get(2) ?: id
+        if (raw.isEmpty() || !raw.all { it.isDigit() }) return@withContext emptyList()
+        val source = match?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
+            ?: resolvePlaylistSource(raw)
+        val out = ArrayList<MusicTrack>()
+        for (pn in 1..20) {
+            val query = linkedMapOf("pn" to pn.toString(), "rn" to "100")
+            if (source != null) query["source"] = source.toString()
+            val data = runCatching {
+                request(path = "service/playlist/$raw/musicList", query = query)
+            }.getOrNull() ?: break
+            val arr = data.optJSONArray("list") ?: break
+            if (arr.length() == 0) break
+            out += parseTracks(arr)
+            if (out.size >= 1000) break
+            val total = data.optInt("total", 0)
+            if (total > 0 && out.size >= total) break
+        }
+        out.take(1000)
+    }
+
+    /** 歌单来源探测，顺序对标插件 resolvePlaylist：[5, 4, 13]。 */
+    private suspend fun resolvePlaylistSource(raw: String): Int? {
+        for (candidate in intArrayOf(5, 4, 13)) {
+            val info = runCatching {
+                request(path = "service/playlist/info/$raw", query = mapOf("source" to candidate.toString()))
+            }.getOrNull() ?: continue
+            if (info.optString("id").isNotBlank() && info.optString("name").isNotBlank()) return candidate
+        }
+        return null
     }
 
     /**

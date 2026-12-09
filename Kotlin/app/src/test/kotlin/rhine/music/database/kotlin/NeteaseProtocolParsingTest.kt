@@ -8,6 +8,7 @@ import rhine.music.database.kotlin.data.RhineAppSettings
 import rhine.music.database.kotlin.protocol.AaMode
 import rhine.music.database.kotlin.protocol.ArchiveLane2Mode
 import rhine.music.database.kotlin.protocol.ArchiveLane3Mode
+import rhine.music.database.kotlin.protocol.ArchiveSearchSlotMode
 import rhine.music.database.kotlin.protocol.AudioOutputPolicy
 import rhine.music.database.kotlin.protocol.BodianApiClient
 import rhine.music.database.kotlin.protocol.CdDetailScope
@@ -97,7 +98,7 @@ class NeteaseProtocolParsingTest {
             lane2Mode = ArchiveLane2Mode.DAILY,
             lane3Mode = ArchiveLane3Mode.RADAR,
             showAlbumsTab = false,
-            showSearchTab = true,
+            searchSlotMode = ArchiveSearchSlotMode.SEARCH,
         )
         assertEquals(6, MusicPlatform.entries.size)
         for (p in MusicPlatform.entries) {
