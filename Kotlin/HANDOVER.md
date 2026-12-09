@@ -1,6 +1,6 @@
 # 交接文档 · RMDKOTLIN（android-kotlin）
 
-> 更新时间：2026-12-09 21:35
+> 更新时间：2026-12-09 21:42
 > 工作区：`E:/antigravity/upstream-v1.3.25/android-kotlin`（仓库根 `E:/antigravity/upstream-v1.3.25`）
 
 ---
@@ -20,7 +20,8 @@ V1.8 修掉了资料库页面左上角那团黑色锯齿块）；
 V1.9 对照四个 Qt 插件逐项修正 QQ / 网易云 / 波点 / 酷狗 接口，修掉长歌单名压红心，
 并把资料库顶部黑块从「色带遮住」改成根因修复（清屏色=雾色）、修掉网络中断后重播从头开始的问题；
 新增「资料库搜索结果栏可替换成《当前歌单》」选项，重做喜欢 / 取消喜欢提示弹窗的动画与 UI，
-并新增「导出已缓存音乐」（黑块、当前歌单栏、单曲喜欢 / 取消喜欢弹窗、导出均已在模拟器验证，
+并新增「导出已缓存音乐」，修复界面音效在系统流被静音的机型上无声的问题
+（黑块、当前歌单栏、单曲喜欢 / 取消喜欢弹窗、导出已在模拟器验证，界面音效已在真机 NX733J 验证；
 断网续播与歌单收藏成功弹窗未能在模拟器复现）。
 **下一步是 Vulkan 后端（尚未开始，有架构前提待决策）与背景架降级着色（见 4.3）**。
 
@@ -31,9 +32,9 @@ V1.9 对照四个 Qt 插件逐项修正 QQ / 网易云 / 波点 / 酷狗 接口�
 ### 2.0 V1.9（2026-12-09）四平台接口对照插件逐项修正 + 长歌单名压红心修复 + 导出已缓存音乐（已发布）
 
 - 版本号提升到 versionCode **129** / versionName **`V1.9`**。
-  Debug：`output/RMDKOTLIN.V1.9-debug.apk`（74,797,714 字节，debug 签名，SHA-256 `9dd96028…cd94c`）；
-  Release：`output/RMDKOTLIN.V1.9-android-arm64-v8a-signed.apk`（43,739,401 字节，release 签名，
-  SHA-256 `034cdd9a…bd8460`），随本次提交推送 GitHub。
+  Debug：`output/RMDKOTLIN.V1.9-debug.apk`（74,797,714 字节，debug 签名，SHA-256 `685d561f…bb445`）；
+  Release：`output/RMDKOTLIN.V1.9-android-arm64-v8a-signed.apk`（43,723,017 字节，release 签名，
+  SHA-256 `9f4fe59d…3ce8c6`），随本次提交推送 GitHub。
 - 参照插件：`qq-2.0.2.rhineplugin` / `netease-2.1.6.rhineplugin` / `kugou-2.0.10.rhineplugin` / `bodian-0.1.8-2.rhineplugin`。
 - **QQ 音乐**（`QqMusicApiClient.kt`）：
   - **读回校验一直失效**：`IsSongFanByMid` 的返回结构是 `data.m_fan = {<mid>: true/false}`，旧解析只找 `isFan` / 数组，
@@ -127,6 +128,16 @@ V1.9 对照四个 Qt 插件逐项修正 QQ / 网易云 / 波点 / 酷狗 接口�
   - 验证：模拟器（Android 12）缓存 1 首酷狗试听 → 导出 → `/sdcard/Music/RMDKOTLIN/错的时间遇见对的你 - 郑大钱 [KUGOU · 试听].mp3`
     （960,142 字节与缓存一致）；重复导出无「(1)」副本；关闭再打开已缓存页成功文案仍在
     （`output/v19-test/export_fb12.png`、`export_fb13.png`）。Android 9 路径未在设备验证。
+- **界面音效在部分手机无声**（真机 NX733J 复现并修复）：
+  - 根因：`UiSoundFeedback` 的 SoundPool 使用 `USAGE_ASSISTANCE_SONIFICATION`，该 usage 路由到系统流
+    （STREAM_SYSTEM / STREAM_SYSTEM_ENFORCED）。真机 `dumpsys audio`：系统流 `Muted:true`、`streamVolume:0`，
+    媒体流 150/150 正常 → 所有界面音效被静音。部分机型默认静音系统流，所以表现为「部分手机没有声音」。
+  - 修复（`audio/UiSoundFeedback.kt`）：`AudioAttributes` 改为 **`USAGE_MEDIA + CONTENT_TYPE_SONIFICATION`**，
+    走媒体流，与音乐播放天然混音、音量跟随媒体音量；顺手修掉 `AssetFileDescriptor` 在 `SoundPool.load`
+    完成前被 close 的竞态（改为 `onLoadComplete` 回调后关闭；加载失败记入 `failedLoads`，
+    下次 `preload()` / `playCue()` 会重试）。
+  - 验证：NX733J 真机安装后打开播放队列面板，`dumpsys audio` 出现本应用（uid 10639）的 SoundPool 播放器
+    `usage=USAGE_MEDIA content=CONTENT_TYPE_SONIFICATION` 且已播放过；媒体流未静音（150/150）。
 - 验证：`:app:compileDebugKotlin` / `:app:assembleRelease` / `:app:assembleDebug` 均通过；
   全量单测 **125 项 0 失败**（`LikeProbeTest` 端点断言同步改为 `/api/radio/like`；
   `NeteaseProtocolParsingTest` 的 `showSearchTab` 断言改为 `searchSlotMode = ArchiveSearchSlotMode.SEARCH` 并补导入）；
@@ -645,10 +656,10 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 
 **V1.9（versionCode 129）**：
 - Debug：`output/RMDKOTLIN.V1.9-debug.apk`（74,797,714 字节，debug 签名，
-  包 SHA-256 `9dd96028fc444788e610f1c96d73f4b9b0c79c4b824dc99deb56e0d1c16cd94c`）。
-- Release：`output/RMDKOTLIN.V1.9-android-arm64-v8a-signed.apk`（43,739,401 字节，release 签名
+  包 SHA-256 `685d561fca302c6c8e5dc22e8aed3f6e42d8afd7b3d66fb94a696d316c4bb445`）。
+- Release：`output/RMDKOTLIN.V1.9-android-arm64-v8a-signed.apk`（43,723,017 字节，release 签名
   `CN=RMDKOTLIN, OU=Rhine Lab, O=Rhine Lab, C=CN`，证书 SHA-256 `2936b1d9…e3d70a`，可直接覆盖升级；
-  包 SHA-256 `034cdd9a6c82f20a6489da16333bdc1cee0219499e90f6a6c200fe393fbd8460`），已推送 GitHub。
+  包 SHA-256 `9f4fe59dd5899f9694bff8179ac6a29c61417b029fd91d253bc0d76fbb3ce8c6`），已推送 GitHub。
 - 全量单测 125 项 0 失败。
 
 **V1.8（versionCode 128）**：
@@ -960,6 +971,7 @@ cp app/build/outputs/apk/release/app-release.apk \
 | `.../data/PlaylistFavorite.kt` | 新增 `successEvents: SharedFlow<PlaylistFavoriteSuccess>`，`toggle` 带 `title` |
 | `.../ui/LikeToast.kt` | **新文件**：喜欢 / 取消喜欢弹窗 + `LikeToastEvents` 事件总线 |
 | `.../audio/CachedAudioExporter.kt` | **新文件**：导出已缓存音乐（MediaStore `Music/RMDKOTLIN` / Android 9 私有目录；CacheDataSource 读缓存；同名去重；格式猜测） |
+| `.../audio/UiSoundFeedback.kt` | 界面音效改 `USAGE_MEDIA` 走媒体流（修系统流静音机型无声）；AFD 延迟到 onLoadComplete 关闭，失败可重试 |
 | `.../ui/CachedSongsPage.kt` | 操作行改三按钮（播放全部 / 导出全部 / 清空）；新增导出状态行 `exportText` / `exporting` |
 | `.../MainActivity.kt` | 续播传 `resumeAtMs`；`customColumnActive` / `parkCustomColumn()` / 当前歌单数据源；弹窗宿主与设置回调；`CachedSongsPageHost` 接导出（进程级 `CachedExportFeedback`，文案关闭页面后仍保留、导出不被页面关闭中断） |
 | `app/src/test/.../LikeProbeTest.kt` | 端点断言更新为 `/api/radio/like`、`time:"3"` |
