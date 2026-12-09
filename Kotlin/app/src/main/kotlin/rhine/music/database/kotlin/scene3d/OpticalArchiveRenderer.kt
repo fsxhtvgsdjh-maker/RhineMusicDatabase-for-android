@@ -781,6 +781,7 @@ class OpticalArchiveRenderer(
             bindTexture(GLES30.GL_TEXTURE7, GLES30.GL_TEXTURE_2D, whiteTex)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(finalProgram, "useAa"), 0f)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(finalProgram, "skipAcrylic"), 1f)
+            setTopBandUniform(snap.detail <= 0.25f)
             drawFullscreenQuad()
 
             // 2b. 时域累积（TAA）或边缘自适应放大 + 锐化（FSR）。
@@ -795,6 +796,7 @@ class OpticalArchiveRenderer(
             bindTexture(GLES30.GL_TEXTURE7, GLES30.GL_TEXTURE_2D, aaTex)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(finalProgram, "useAa"), 1f)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(finalProgram, "skipAcrylic"), 0f)
+            setTopBandUniform(false)
             drawFullscreenQuad()
             prevViewProj = unjitteredViewProj
         } else {
@@ -807,6 +809,7 @@ class OpticalArchiveRenderer(
             bindTexture(GLES30.GL_TEXTURE7, GLES30.GL_TEXTURE_2D, whiteTex)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(finalProgram, "useAa"), 0f)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(finalProgram, "skipAcrylic"), 0f)
+            setTopBandUniform(snap.detail <= 0.25f)
             drawFullscreenQuad()
             prevViewProj = null
             taaHistoryValid = false
@@ -1973,6 +1976,19 @@ class OpticalArchiveRenderer(
     private fun bindTexture(unit: Int, target: Int, texId: Int) {
         GLES30.glActiveTexture(unit)
         GLES30.glBindTexture(target, texId)
+    }
+
+    /** 顶部色带占画面高度的比例：只需盖住探进上角的那一小块，不动到 CD 盒。 */
+    private val TOP_BAND_RATIO = 0.05f
+
+    /**
+     * 顶部色带开关：色值由 FINAL_FRAG 取「色带下沿那一行」的画面颜色，
+     * 所以和背景严丝合缝（屏幕上的背景其实是地板平面，不是清屏色）。
+     */
+    private fun setTopBandUniform(enabled: Boolean) {
+        val loc = GLES30.glGetUniformLocation(finalProgram, "uBandTop")
+        if (loc < 0) return
+        GLES30.glUniform1f(loc, if (enabled) TOP_BAND_RATIO else 0f)
     }
 
     private fun drawFullscreenQuad() {

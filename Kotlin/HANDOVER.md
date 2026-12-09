@@ -1,26 +1,42 @@
 # 交接文档 · RMDKOTLIN（android-kotlin）
 
-> 更新时间：2026-12-09 11:05
+> 更新时间：2026-12-09 11:42
 > 工作区：`E:/antigravity/upstream-v1.3.25/android-kotlin`（仓库根 `E:/antigravity/upstream-v1.3.25`）
 
 ---
 
 ## 1. 当前状态一句话
 
-RMDKOTLIN V1.7 正式版已签名出包（V1.0.0 曾在真机验证通过；V1.1.1 ~ V1.1.5 在 MuMu 模拟器验证；
+RMDKOTLIN V1.8 正式版已签名出包（V1.0.0 曾在真机验证通过；V1.1.1 ~ V1.1.5 在 MuMu 模拟器验证；
 V1.1.6 的 QQ / 波点扫码登录修复、V1.1.7 的红心跨平台修复、V1.1.8 的三个缺陷修复与喜欢按钮反馈均已在真机验证；
 V1.1.9 的透明主题、CD 盒透明度与歌曲目录滑动手感、V1.1.10 的发现页 Qt 窄屏改版、
 V1.2.0 的发现页布局优化与雷达歌单标签在 MuMu 模拟器验证；
 V1.3.0 的账号密码 / 短信验证码登录只验证了失败反馈，成功路径待真机或真实账号验证）；
 V1.4 的歌单同步 / 收藏 / 蓝牙媒体键 / 加载失败重试已在真机验证；
 V1.5 修复了网易云手机号发码一直报「手机号格式错误」的问题；V1.6 修复了网易云删除歌单一直失败的问题；
-V1.7 修复了发现页选歌单放不出内容与开屏左上角黑弧 / 出线的问题）；
+V1.7 修复了发现页选歌单放不出内容与开屏左上角黑弧 / 出线的问题；
+V1.8 修掉了资料库页面左上角那团黑色锯齿块）；
 **下一步是 Vulkan 后端（尚未开始，有架构前提待决策）与背景架降级着色（见 4.3）**。
 
 ---
 
 ## 2. 本轮已完成
 
+### 2.0 V1.8（2026-12-09）资料库顶部黑色锯齿块修复
+
+- 版本号提升到 versionCode **127** / versionName **`V1.8`**。
+- **现象**：资料库页面左上角（右上角也有一小块）有一团黑色锯齿块，会跟着 3D 场景一起动；
+  只在高纵横比屏幕上出现：模拟器 1440×2560 没有，1216×2688 有；手机 1200×2608 有。
+- **定位**：
+  - 关掉 `drawRackInstances`（背景密集 CD 架的实例化绘制）后黑块消失 → 来源是背景卡片，不是 Compose 层；
+  - 逐项排除都无效：候选视锥放宽 18%（改用真实视锥）、剔除镜头侧面栏位、按纵深剔除近距卡片，都没命中它；
+  - 像素取样：黑块处 (11,20,24)，正常背景 (20,31,36) → 确实是场景几何，而不是清屏色。
+- **修复**（按「用同色块盖住」的思路做，色值取自画面本身，所以没有接缝）：
+  - `FINAL_FRAG` 增加 `uBandTop`：画面顶部 5% 改用「色带下沿那一行」的画面颜色填充，
+    等于把那小块几何体换成背景，CD 盒位置与取景完全不动；
+  - 合成阶段填充，明暗主题都自适应；详情态（镜头很近）不启用该色带。
+- 验证：MuMu 模拟器（1216×2688）暗色与浅色主题下顶部都干净，色带像素与背景完全一致
+  （暗色 (20,31,36)、浅色 (208,206,204)）；全量单测 125 项 0 失败。改动文件见 7.16。
 ### 2.0 V1.7（2026-12-09）发现页歌单取轨分流 + 开屏黑弧修复
 
 - 版本号提升到 versionCode **126** / versionName **`V1.7`**。
@@ -487,15 +503,18 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 
 ### 4.4 正式包状态
 
-`output/RMDKOTLIN.V1.7-android-arm64-v8a-signed.apk`（43,673,865 字节，versionCode **126** / **V1.7**）
+`output/RMDKOTLIN.V1.8-android-arm64-v8a-signed.apk`（43,673,865 字节，versionCode **127** / **V1.8**）
 
-- 在 V1.6 基础上加入：发现页歌单取轨分流（榜单 / 用户歌单）、开屏纸色弧不再横穿屏幕
+- 在 V1.7 基础上加入：资料库顶部黑色锯齿块修复（合成阶段用背景色盖掉）
 - 签名校验通过：`CN=RMDKOTLIN, OU=Rhine Lab, O=Rhine Lab, C=CN`，
   证书 SHA-256 `2936b1d9…e3d70a`（与 2.2 的发布密钥一致，可直接覆盖升级）
-- 包 SHA-256：`f57ac241642e8a64bb65d1b8d412c4f14da4eae68f28d3fc73e2b1787654a24f`
+- 包 SHA-256：`8b21d5498de0ab465c7288efc4750d18cada0b780ddc19b044717a69dd90386a`
 - 全量单测 125 项 0 失败
 
-上一版：`output/RMDKOTLIN.V1.6-android-arm64-v8a-signed.apk`（43,673,865 字节，versionCode 125 / V1.6，
+上一版：`output/RMDKOTLIN.V1.7-android-arm64-v8a-signed.apk`（43,673,865 字节，versionCode 126 / V1.7，
+包 SHA-256 `f57ac241…654a24f`）
+
+更早一版：`output/RMDKOTLIN.V1.6-android-arm64-v8a-signed.apk`（43,673,865 字节，versionCode 125 / V1.6，
 包 SHA-256 `7e7cea36…e52958`）
 
 ---
@@ -755,8 +774,16 @@ cp app/build/outputs/apk/release/app-release.apk \
 | `.../MainActivity.kt` | `playlistTrackRoute` / `fetchPlaylistTracksOf` 分流；发现页空内容提示 |
 | `.../ui/BootOverlay.kt` | 纸色扫描弧按安全半径淡出，不再横穿屏幕角落 |
 | `app/src/test/.../PlaylistRoutingTest.kt`（新） | 取轨分流断言 |
+### 7.16 本轮（V1.8）改动文件清单
+
+| 文件 | 改动 |
+|---|---|
+| `app/build.gradle.kts` | versionCode 127 / versionName `V1.8` |
+| `.../scene3d/OpticalShaders.kt` | `FINAL_FRAG` 增加 `uBandTop`：顶部色带取色带下沿那一行的画面颜色 |
+| `.../scene3d/OpticalArchiveRenderer.kt` | 三处合成 pass 分别设置色带开关（详情态不启用） |
 **产物与临时文件**
-- `output/RMDKOTLIN.V1.7-android-arm64-v8a-signed.apk` — 正式版交付物（本轮）
+- `output/RMDKOTLIN.V1.8-android-arm64-v8a-signed.apk` — 正式版交付物（本轮）
+- `output/RMDKOTLIN.V1.7-android-arm64-v8a-signed.apk` — 上一版正式包
 - `output/RMDKOTLIN.V1.6-android-arm64-v8a-signed.apk` — 上一版正式包
 - `output/RMDKOTLIN.V1.5-android-arm64-v8a-signed.apk` — 上一版正式包
 - `output/RMDKOTLIN.V1.4-android-arm64-v8a-signed.apk` — 上一版正式包
