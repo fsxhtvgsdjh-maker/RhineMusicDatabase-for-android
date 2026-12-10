@@ -54,6 +54,17 @@ enum class ArchiveLane3Mode(val id: String, val label: String, val tabTitle: Str
     }
 }
 
+enum class ArchiveSearchSlotMode(val id: String, val label: String, val tabTitle: String) {
+    SEARCH("search", "显示 · 搜索结果", "搜索结果"),
+    CURRENT_PLAYLIST("current_playlist", "替换为 · 当前歌单", "当前歌单"),
+    OFF("off", "隐藏此栏", ""),
+    ;
+
+    companion object {
+        fun fromId(id: String?): ArchiveSearchSlotMode = entries.firstOrNull { it.id == id } ?: SEARCH
+    }
+}
+
 enum class AudioOutputPolicy(val id: String, val label: String) {
     SYSTEM("system", "跟随系统（推荐）"),
     SOURCE("source", "保留源格式"),
@@ -82,6 +93,19 @@ enum class ThemeMode(val id: String, val label: String) {
 
     companion object {
         fun fromId(id: String?): ThemeMode = entries.firstOrNull { it.id == id } ?: DARK
+    }
+}
+
+/**
+ * 归档 3D 场景主题：独立于「界面配色」，只切换 CD 架的模型与着色，不改动任何既有设置项。
+ */
+enum class ArchiveTheme(val id: String, val label: String) {
+    RHINE("rhine", "莱茵"),
+    GLASS("glass", "透明"),
+    ;
+
+    companion object {
+        fun fromId(id: String?): ArchiveTheme = entries.firstOrNull { it.id == id } ?: RHINE
     }
 }
 
@@ -178,6 +202,16 @@ data class MusicPlaylistSummary(
     val coverUrl: String,
     val trackCount: Int,
     val platform: MusicPlatform,
+    /** 网易云：true 表示这是收藏的歌单（不是自己建的），管理动作应走取消收藏。 */
+    val subscribed: Boolean = false,
+    /** 网易云：系统歌单（我喜欢的音乐等），服务端不允许重命名 / 删除。 */
+    val special: Boolean = false,
+    /** true = 榜单条目：QQ / 酷狗 / 波点的榜单与用户歌单是两套接口，取轨时必须分开。 */
+    val isChart: Boolean = false,
+    /** true = 账号歌单（酷狗云歌单用 listid，公开歌单用 specialid）。 */
+    val accountPlaylist: Boolean = false,
+    /** 酷狗公开歌单取轨用的 specialid（id 存的是收藏用的 global_collection_id）。 */
+    val specialId: String = "",
 )
 
 data class NeteaseAccount(
@@ -200,6 +234,13 @@ data class NeteaseQrCheckResult(
 data class PlatformAuthSession(
     val cookieOrToken: String = "",
     val accountLabel: String = "",
+)
+
+/** 账号密码 / 短信验证码登录结果：成功时 [credential] 是可直接落库的凭据串。 */
+data class PlatformLoginResult(
+    val ok: Boolean,
+    val message: String,
+    val credential: String = "",
 )
 
 /**

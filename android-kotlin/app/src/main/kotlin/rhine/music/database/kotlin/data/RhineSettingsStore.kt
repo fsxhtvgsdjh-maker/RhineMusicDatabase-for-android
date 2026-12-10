@@ -2,11 +2,14 @@ package rhine.music.database.kotlin.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import rhine.music.database.kotlin.audio.PlaybackFailurePolicy
 import rhine.music.database.kotlin.audio.SongCacheEngine
 import rhine.music.database.kotlin.protocol.AaMode
 import rhine.music.database.kotlin.protocol.AnimationSpeed
+import rhine.music.database.kotlin.protocol.ArchiveTheme
 import rhine.music.database.kotlin.protocol.ArchiveLane2Mode
 import rhine.music.database.kotlin.protocol.ArchiveLane3Mode
+import rhine.music.database.kotlin.protocol.ArchiveSearchSlotMode
 import rhine.music.database.kotlin.protocol.AudioOutputPolicy
 import rhine.music.database.kotlin.protocol.CdDetailScope
 import rhine.music.database.kotlin.protocol.MotionMode
@@ -26,6 +29,8 @@ data class RhineAppSettings(
     val soundQuality: SoundQuality = SoundQuality.LOSSLESS,
     val audioOutputPolicy: AudioOutputPolicy = AudioOutputPolicy.SYSTEM,
     val alternateSource: Boolean = false,
+    /** 加载失败后的处理方式：自动重试约 20 秒仍失败时，是继续等待还是切到已缓存歌曲。 */
+    val playbackFailurePolicy: PlaybackFailurePolicy = PlaybackFailurePolicy.USE_CACHED,
     val singlePlayMode: SinglePlayMode = SinglePlayMode.REPLACE,
     val detailAutoplay: Boolean = false,
     val keepListOnSwitch: Boolean = false,
@@ -33,8 +38,13 @@ data class RhineAppSettings(
     val lane2Mode: ArchiveLane2Mode = ArchiveLane2Mode.DAILY,
     val lane3Mode: ArchiveLane3Mode = ArchiveLane3Mode.RADAR,
     val showAlbumsTab: Boolean = true,
-    val showSearchTab: Boolean = true,
+    /** 搜索栏内容：搜索结果 / 当前歌单 / 隐藏。 */
+    val searchSlotMode: ArchiveSearchSlotMode = ArchiveSearchSlotMode.SEARCH,
     val themeMode: ThemeMode = ThemeMode.DARK,
+    /** 归档 3D 场景主题（莱茵 / 透明）；与 themeMode 相互独立。 */
+    val archiveTheme: ArchiveTheme = ArchiveTheme.RHINE,
+    /** 透明主题 CD 盒透明度（百分比）：数值越高盒体越通透，60 为默认观感。 */
+    val glassBoxTransparencyPercent: Int = 60,
     val isDark: Boolean = true,
     val archiveMaskPercent: Int = 50,
     val startupAnimation: Boolean = true,
@@ -119,6 +129,9 @@ class RhineSettingsStore(context: Context) {
             soundQuality = SoundQuality.fromLevel(prefs.getString(KEY_QUALITY, SoundQuality.LOSSLESS.apiLevel)),
             audioOutputPolicy = AudioOutputPolicy.fromId(prefs.getString(KEY_AUDIO_OUTPUT, AudioOutputPolicy.SYSTEM.id)),
             alternateSource = prefs.getBoolean(KEY_ALTERNATE_SOURCE, false),
+            playbackFailurePolicy = PlaybackFailurePolicy.fromId(
+                prefs.getString(KEY_PLAYBACK_FAILURE_POLICY, PlaybackFailurePolicy.USE_CACHED.id),
+            ),
             singlePlayMode = SinglePlayMode.fromId(prefs.getString(KEY_SINGLE_PLAY_MODE, SinglePlayMode.REPLACE.id)),
             detailAutoplay = prefs.getBoolean(KEY_DETAIL_AUTOPLAY, false),
             keepListOnSwitch = prefs.getBoolean(KEY_KEEP_LIST_ON_SWITCH, false),
@@ -126,8 +139,16 @@ class RhineSettingsStore(context: Context) {
             lane2Mode = ArchiveLane2Mode.fromId(prefs.getString(KEY_LANE2, ArchiveLane2Mode.DAILY.id)),
             lane3Mode = ArchiveLane3Mode.fromId(prefs.getString(KEY_LANE3, ArchiveLane3Mode.RADAR.id)),
             showAlbumsTab = prefs.getBoolean(KEY_SHOW_ALBUMS, true),
-            showSearchTab = prefs.getBoolean(KEY_SHOW_SEARCH, true),
+            // 旧版只存了「显示 / 隐藏」布尔值，首次读取时迁移到三态。
+            searchSlotMode = prefs.getString(KEY_SEARCH_SLOT_MODE, null)?.let { ArchiveSearchSlotMode.fromId(it) }
+                ?: if (prefs.getBoolean(KEY_SHOW_SEARCH, true)) {
+                    ArchiveSearchSlotMode.SEARCH
+                } else {
+                    ArchiveSearchSlotMode.OFF
+                },
             themeMode = themeMode,
+            archiveTheme = ArchiveTheme.fromId(prefs.getString(KEY_ARCHIVE_THEME, ArchiveTheme.RHINE.id)),
+            glassBoxTransparencyPercent = prefs.getInt(KEY_GLASS_BOX_TRANSPARENCY, 60).coerceIn(0, 100),
             isDark = legacyDark,
             archiveMaskPercent = prefs.getInt(KEY_ARCHIVE_MASK, 50).coerceIn(0, 100),
             startupAnimation = prefs.getBoolean(KEY_STARTUP_ANIMATION, true),
@@ -168,6 +189,7 @@ class RhineSettingsStore(context: Context) {
             .putString(KEY_QUALITY, settings.soundQuality.apiLevel)
             .putString(KEY_AUDIO_OUTPUT, settings.audioOutputPolicy.id)
             .putBoolean(KEY_ALTERNATE_SOURCE, settings.alternateSource)
+            .putString(KEY_PLAYBACK_FAILURE_POLICY, settings.playbackFailurePolicy.id)
             .putString(KEY_SINGLE_PLAY_MODE, settings.singlePlayMode.id)
             .putBoolean(KEY_DETAIL_AUTOPLAY, settings.detailAutoplay)
             .putBoolean(KEY_KEEP_LIST_ON_SWITCH, settings.keepListOnSwitch)
@@ -175,8 +197,10 @@ class RhineSettingsStore(context: Context) {
             .putString(KEY_LANE2, settings.lane2Mode.id)
             .putString(KEY_LANE3, settings.lane3Mode.id)
             .putBoolean(KEY_SHOW_ALBUMS, settings.showAlbumsTab)
-            .putBoolean(KEY_SHOW_SEARCH, settings.showSearchTab)
+            .putString(KEY_SEARCH_SLOT_MODE, settings.searchSlotMode.id)
             .putString(KEY_THEME_MODE, settings.themeMode.id)
+            .putString(KEY_ARCHIVE_THEME, settings.archiveTheme.id)
+            .putInt(KEY_GLASS_BOX_TRANSPARENCY, settings.glassBoxTransparencyPercent)
             .putBoolean(KEY_DARK, settings.isDark)
             .putInt(KEY_ARCHIVE_MASK, settings.archiveMaskPercent)
             .putBoolean(KEY_STARTUP_ANIMATION, settings.startupAnimation)
@@ -214,6 +238,7 @@ class RhineSettingsStore(context: Context) {
         const val KEY_QUALITY = "sound_quality"
         const val KEY_AUDIO_OUTPUT = "audio_output_policy"
         const val KEY_ALTERNATE_SOURCE = "alternate_source"
+        const val KEY_PLAYBACK_FAILURE_POLICY = "playback_failure_policy"
         const val KEY_SINGLE_PLAY_MODE = "single_play_mode"
         const val KEY_DETAIL_AUTOPLAY = "detail_autoplay"
         const val KEY_KEEP_LIST_ON_SWITCH = "keep_list_on_switch"
@@ -222,7 +247,10 @@ class RhineSettingsStore(context: Context) {
         const val KEY_LANE3 = "archive_lane3"
         const val KEY_SHOW_ALBUMS = "archive_show_albums"
         const val KEY_SHOW_SEARCH = "archive_show_search"
+        const val KEY_SEARCH_SLOT_MODE = "archive_search_slot_mode"
         const val KEY_THEME_MODE = "theme_mode"
+        const val KEY_ARCHIVE_THEME = "archive_scene_theme"
+        const val KEY_GLASS_BOX_TRANSPARENCY = "glass_box_transparency_percent"
         const val KEY_DARK = "theme_dark"
         const val KEY_ARCHIVE_MASK = "archive_mask_percent"
         const val KEY_STARTUP_ANIMATION = "startup_animation"

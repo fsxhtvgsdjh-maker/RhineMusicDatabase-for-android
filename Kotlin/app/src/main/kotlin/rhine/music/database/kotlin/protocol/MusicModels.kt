@@ -210,6 +210,8 @@ data class MusicPlaylistSummary(
     val isChart: Boolean = false,
     /** true = 账号歌单（酷狗云歌单用 listid，公开歌单用 specialid）。 */
     val accountPlaylist: Boolean = false,
+    /** 酷狗公开歌单取轨用的 specialid（id 存的是收藏用的 global_collection_id）。 */
+    val specialId: String = "",
 )
 
 data class NeteaseAccount(

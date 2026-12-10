@@ -31,9 +31,13 @@ import androidx.compose.ui.unit.dp
 import rhine.music.database.kotlin.data.RhineAppSettings
 import rhine.music.database.kotlin.protocol.ArchiveLane2Mode
 import rhine.music.database.kotlin.protocol.ArchiveLane3Mode
+import rhine.music.database.kotlin.protocol.ArchiveSearchSlotMode
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
+
+/** 喜欢失败时心形图标闪烁用的红色。 */
+val RhineLikeFailRed = Color(0xFFE5484D)
 
 @Immutable
 data class RhineColors(
@@ -117,8 +121,10 @@ fun buildArchiveTabs(settings: RhineAppSettings): List<ArchiveTabSlot> {
     if (settings.showAlbumsTab) {
         list += ArchiveTabSlot(ArchiveSlotKey.ALBUMS, "收藏专辑", "albums")
     }
-    if (settings.showSearchTab) {
-        list += ArchiveTabSlot(ArchiveSlotKey.SEARCH, "搜索结果", "search")
+    when (settings.searchSlotMode) {
+        ArchiveSearchSlotMode.SEARCH -> list += ArchiveTabSlot(ArchiveSlotKey.SEARCH, "搜索结果", "search")
+        ArchiveSearchSlotMode.CURRENT_PLAYLIST -> list += ArchiveTabSlot(ArchiveSlotKey.SEARCH, "当前歌单", "current_playlist")
+        ArchiveSearchSlotMode.OFF -> Unit
     }
     return list.ifEmpty {
         listOf(ArchiveTabSlot(ArchiveSlotKey.LANE2, "每日推荐", "daily"))
@@ -256,6 +262,63 @@ fun RhineArrowRightIcon(
         drawLine(color, Offset(w * 0.14f, h * 0.50f), Offset(w * 0.84f, h * 0.50f), strokeWidth = sw, cap = StrokeCap.Round)
         drawLine(color, Offset(w * 0.58f, h * 0.24f), Offset(w * 0.86f, h * 0.50f), strokeWidth = sw, cap = StrokeCap.Round)
         drawLine(color, Offset(w * 0.58f, h * 0.76f), Offset(w * 0.86f, h * 0.50f), strokeWidth = sw, cap = StrokeCap.Round)
+    }
+}
+
+/**
+ * 列表循环 / 单曲循环：上下两条反向箭头（24 网格）。
+ * 详情页与歌词页共用同一份画法，避免两处各画各的导致图标不一致。
+ */
+@Composable
+fun RhineRepeatIcon(
+    color: Color,
+    size: Dp = 20.dp,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val k = this.size.width / 24f
+        val path = Path().apply {
+            moveTo(3f * k, 7f * k)
+            lineTo(19f * k, 7f * k)
+            lineTo(15f * k, 3f * k)
+            moveTo(19f * k, 7f * k)
+            lineTo(19f * k, 11f * k)
+            moveTo(21f * k, 17f * k)
+            lineTo(5f * k, 17f * k)
+            lineTo(9f * k, 21f * k)
+            moveTo(5f * k, 17f * k)
+            lineTo(5f * k, 13f * k)
+        }
+        drawPath(path, color = color, style = Stroke(width = 1.5f * k, cap = StrokeCap.Butt, join = StrokeJoin.Miter))
+    }
+}
+
+/** 随机播放：两条交叉箭头（24 网格）。详情页与歌词页共用。 */
+@Composable
+fun RhineShuffleIcon(
+    color: Color,
+    size: Dp = 20.dp,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val k = this.size.width / 24f
+        val path = Path().apply {
+            moveTo(3f * k, 5f * k)
+            lineTo(6f * k, 5f * k)
+            cubicTo(10f * k, 5f * k, 14f * k, 19f * k, 18f * k, 19f * k)
+            lineTo(22f * k, 19f * k)
+            lineTo(18f * k, 15f * k)
+            moveTo(22f * k, 19f * k)
+            lineTo(18f * k, 23f * k)
+            moveTo(3f * k, 19f * k)
+            lineTo(6f * k, 19f * k)
+            cubicTo(10f * k, 19f * k, 14f * k, 5f * k, 18f * k, 5f * k)
+            lineTo(22f * k, 5f * k)
+            lineTo(18f * k, 1f * k)
+            moveTo(22f * k, 5f * k)
+            lineTo(18f * k, 9f * k)
+        }
+        drawPath(path, color = color, style = Stroke(width = 1.5f * k, cap = StrokeCap.Butt, join = StrokeJoin.Miter))
     }
 }
 

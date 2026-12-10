@@ -382,6 +382,301 @@ void main() {
 """
 
     /**
+     * 透明（玻璃）主题的顶点着色器，移植自上游 Qt/shaders/enhancement/glassGeometry.vert。
+     *
+     * 与莱茵主题的 SURFACE_VERT 隔离：不输出表面图集 / 光场 / 法线响应的 UV，
+     * 额外输出封条发光用的 v_emitter 与盘面视线求交用的 v_localEye。
+     */
+    const val GLASS_VERT = """#version 300 es
+precision highp float;
+$COMMON_BLOCK
+layout(location = 0) in vec3 position;
+layout(location = 1) in vec3 normal;
+layout(location = 2) in vec2 uv;
+layout(location = 3) in vec4 model0;
+layout(location = 4) in vec4 model1;
+layout(location = 5) in vec4 model2;
+layout(location = 6) in vec4 model3;
+layout(location = 7) in vec4 state;
+
+out vec2 v_uv;
+flat out float v_theme;
+out float v_viewZ;
+out float v_quality;
+out vec3 v_local;
+out float v_clarity;
+out vec3 v_world;
+out vec3 v_normal;
+out float v_mode;
+out vec3 v_emitter;
+flat out vec3 v_localEye;
+
+void main() {
+    mat4 model = mat4(model0, model1, model2, model3);
+    vec4 world = model * vec4(position, 1.0);
+    vec4 eye = g.view * world;
+    gl_Position = correction * g.projection * eye;
+    v_uv = uv;
+    v_theme = state.z;
+    v_viewZ = -eye.z;
+    v_quality = state.x;
+    v_local = position;
+    v_clarity = state.y;
+    v_world = world.xyz;
+    v_normal = normalize((model * vec4(normal, 0.0)).xyz);
+    v_mode = state.w;
+    v_emitter = (emitterInverse * world).xyz;
+    // 唱片盒使用刚体矩阵：把眼睛投影到局部基底，整个实例复用。
+    v_localEye = transpose(mat3(model)) * (g.eye.xyz - model3.xyz);
+}
+"""
+
+    /**
+     * 透明（玻璃）主题的片元着色器，移植自上游 glassSurfaceNoMrt.frag + glassCommon.glsl。
+     *
+     * 材质编号沿用上游：13 = 架上 / 近景结构件，14 = 银盘，15 = 玻璃外盖，16 = 带封面的盘印，
+     * 10 = 封条。封条按要求只画底色与底端刻度标，不画曲名——所有主题一致。
+     */
+    const val GLASS_FRAG = """#version 300 es
+precision highp float;
+$COMMON_BLOCK
+
+in vec2 v_uv;
+flat in float v_theme;
+in float v_viewZ;
+in float v_quality;
+in vec3 v_local;
+in float v_clarity;
+in vec3 v_world;
+in vec3 v_normal;
+in float v_mode;
+in vec3 v_emitter;
+flat in vec3 v_localEye;
+
+layout(std140) uniform SurfaceBlock {
+    Surface m;
+};
+
+uniform sampler2D label;
+uniform sampler2D cover;
+
+out vec4 fragColor;
+
+// 暗场以冷色顶光勾勒倒角，环境光只抬起内托的暗部。
+vec3 glassIrradiance(vec3 n, float visibility) {
+    float key = max(dot(n, normalize(vec3(-0.33, 0.86, 0.39))), 0.0);
+    return vec3(0.020, 0.028, 0.045) * mix(0.48, 1.0, visibility) +
+           vec3(0.12, 0.16, 0.24) * key * visibility;
+}
+
+vec3 glassSealEmission(vec3 color) {
+    // 各色封条使用同一曝光标定，深色封条也有受控的边缘透光。
+    return color / (0.24 + max(max(color.r, color.g), color.b));
+}
+
+// 外盖与盘印在唱片局部空间中相交，透视、倾斜和 MSAA 都使用同一条视线。
+float glassCoverMask(Surface material, vec3 local, vec3 localEye) {
+    vec3 ray = local - localEye;
+    if (abs(ray.z) < 0.00001) {
+        return 0.0;
+    }
+    float discZ = ray.z < 0.0 ? material.attenuation.w : material.attenuation.z;
+    float depth = discZ - local.z;
+    // 圆形边界两边同乘 ray.z²，可省掉斜视时的透视除法。
+    vec2 radial = (local.xy - material.attenuation.xy) * ray.z + depth * ray.xy;
+    float radiusSquared = material.physical.x * ray.z * ray.z;
+    float radialSquared = dot(radial, radial);
+    // 仅在盘印的圆环范围内省略盖面。中心衬边外半径 0.251，盘片外半径 1.718。
+    const float hubRatio = 0.251 / 1.718;
+    float boundary = max(radialSquared - radiusSquared, radiusSquared * hubRatio * hubRatio - radialSquared);
+    float edge = max(0.0001, fwidth(boundary));
+    return step(0.0, depth * ray.z) * (1.0 - smoothstep(-edge, edge, boundary)) *
+           saturate(material.optics.w);
+}
+
+vec4 glassSurface(Surface material, sampler2D atlas, sampler2D coverTex, vec2 uv, vec3 normal, vec3 world,
+                  float depth, float clarity, vec3 local, float neighborRgb, vec3 emitter, vec3 localEye) {
+    bool glass = material.flags.x == 15.0;
+    bool rim = uv.x < 0.0;
+    float coverMask = 0.0;
+    if (glass && !rim && material.optics.w > 0.001) {
+        coverMask = glassCoverMask(material, local, localEye);
+        if (coverMask >= 0.999) {
+            discard;
+        }
+    }
+    vec3 eye = normalize(g.eye.xyz - world);
+    vec3 n = faceforward(normalize(normal), -eye, normalize(normal));
+    float ndv = clamp(dot(n, eye), 0.0, 1.0);
+    float grazing = pow(1.0 - ndv, 3.0);
+    vec3 reflection = reflect(-eye, n);
+    float window = max(dot(reflection, normalize(vec3(-0.48, 0.73, 0.48))), 0.0);
+    float fog = smoothstep(g.fog.x, g.fog.y, depth);
+    bool shelved = material.darkColor.w > 0.5;
+    // 入射光从 +Z 侧跨过实际相邻盒沿；抬起或归位时，投影高度跟随盒体矩阵。
+    float visibility = 1.0;
+    if (shelved && !glass) {
+        float clearance = world.y - clarity + 0.16;
+        visibility = mix(0.32, 1.0, smoothstep(-0.34, 0.10, clearance));
+        // 上表面接收天光，挡光主要发生在相邻的竖直盒面。
+        visibility = mix(visibility, 1.0, smoothstep(0.42, 0.92, n.y));
+    }
+    vec3 illumination = glassIrradiance(n, visibility);
+    if (shelved && !glass) {
+        float ceiling = smoothstep(0.10, 0.92, n.y);
+        illumination *= mix(0.55, 0.93, ceiling);
+    }
+    // 发光区域覆盖整个折到正面的封条，亮度随离开封条的距离与放入/放出进度衰减。
+    vec3 toSeal = vec3(clamp(emitter.x, -2.501, -2.159), clamp(emitter.y, 0.006, 3.696), 0.13) - emitter;
+    float focusLight = opticalLight.w / (1.0 + 4.2 * dot(toSeal, toSeal));
+    vec3 sealLight = glassSealEmission(linearColor(emissionColor.rgb)) * focusLight;
+    illumination += sealLight * 0.58;
+    if (shelved && !glass) {
+        float rgb = floor(neighborRgb + 0.5);
+        vec3 tint = vec3(floor(rgb / 2048.0), mod(floor(rgb / 32.0), 64.0), mod(rgb, 32.0));
+        float dx = local.x + 2.498;
+        float dy = max(world.y - clarity, 0.0) + max(clarity - 3.59 - world.y, 0.0);
+        illumination += glassSealEmission(linearColor(tint / vec3(31, 63, 31))) * opticalLight.x *
+                        (0.21 / (1.0 + 5.4 * (dx * dx + dy * dy)));
+    }
+    float frost = g.viewport.w > 0.5 ? mix(0.90, 0.17, clamp(clarity, 0.0, 1.0)) : 0.44;
+    vec3 color;
+    float alpha = 1.0;
+    if (glass) {
+        float roughness = rim ? 0.90 : mix(0.20, 0.88, frost);
+        float fresnel = 0.043 + 0.957 * pow(1.0 - ndv, 5.0);
+        float windowReflection = pow(window, mix(18.0, 6.0, roughness)) * (rim ? 0.05 : 0.037);
+        float broadLight = rim ? 0.032 + 0.019 * n.y : 0.0;
+        vec3 sky = vec3(0.47, 0.58, 0.76);
+        vec3 reflected = sky * (fresnel * 0.082 + windowReflection + broadLight);
+        reflected += sealLight * (rim ? 0.20 : 0.10);
+        float density = rim ? 0.54 : mix(0.13, 0.30, roughness);
+        float attenuation = exp(-density / max(ndv, 0.45));
+        vec3 tint = rim ? vec3(0.032, 0.042, 0.061) : vec3(0.025, 0.034, 0.056);
+        vec3 scatter = tint + sealLight * 0.19;
+        // 用已有背景颜色做透射混合。覆膜权重独立于透射率，保留原有薄面和倒角的明度。
+        float coverage = rim ? 0.86 : mix(0.52, 0.93, roughness);
+        float absorption = 1.0 - attenuation;
+        color = scatter + reflected / max(absorption, 0.001);
+        // emission.y：宿主「CD 盒透明度」换算出的外盖不透明度系数（1 = 默认观感）。
+        alpha = saturate(coverage * absorption * (1.0 - coverMask) * m.emission.y);
+    } else if (material.flags.x == 14.0 || material.flags.x == 16.0) {
+        vec2 center = vec2(uv.x, 1.0 - uv.y) - 0.5;
+        vec2 discUv = mat2(material.extra.z, -material.extra.w, material.extra.w, material.extra.z) * center + 0.5;
+        vec2 ray = (eye - n * ndv).xy;
+        vec2 transmittedUv = discUv + ray * (0.004 + 0.008 * smoothstep(0.32, 0.5, length(center)));
+        vec3 base = linearColor(texture(atlas, vec2(0.0, 0.5) + clamp(transmittedUv, 0.006, 0.994) * 0.5).rgb);
+        float groove = dot(center / max(length(center), 0.001), vec2(0.6, -0.8));
+        float sheen = pow(1.0 - abs(groove), 3.0);
+        float radius = length(center) * 2.0;
+        float perimeter = smoothstep(1.0 - 0.19 * frost, 1.0, radius);
+        float hub = 1.0 - smoothstep(0.16, 0.32, radius);
+        vec3 silver = base * (0.77 + 0.11 * sheen);
+        vec3 discColor = mix(silver, vec3(0.40, 0.46, 0.55), max(perimeter, hub) * frost) * illumination;
+        color = discColor;
+        if (material.flags.x == 16.0) {
+            float coverFade = saturate(material.optics.w);
+            vec3 printColor = linearColor(texture(coverTex, discUv).rgb) * (0.48 + 0.82 * illumination);
+            // 在已有盘印采样上近似薄盖反光，随封面淡入，避免叠画一层透明片元。
+            printColor += vec3(0.47, 0.58, 0.76) * (0.008 * grazing + 0.012 * window * window);
+            float foil = smoothstep(0.972, 0.980, radius);
+            vec3 edgeColor = vec3(0.32, 0.38, 0.46) * (0.38 + sheen + 0.48 * grazing);
+            color = mix(discColor, mix(printColor, edgeColor, foil), coverFade);
+        }
+        // 印刷层止于孔口的窄倒角，裸露的孔壁按自身法线受光。
+        if (radius < 0.136) {
+            float bore = 1.0 - smoothstep(0.132, 0.136, radius);
+            vec3 substrate = vec3(0.50, 0.60, 0.67) * (0.045 + illumination + 0.22 * grazing)
+                             + vec3(0.52, 0.60, 0.67) * pow(window, 14.0);
+            color = mix(color, substrate, bore);
+        }
+    } else if (material.flags.x == 17.0) {
+        // 纯色盘片：透明主题不画封面，颜料直接取封条底色，着色与封条同一套。
+        vec2 center = vec2(uv.x, 1.0 - uv.y) - 0.5;
+        float radius = length(center) * 2.0;
+        vec2 dir = center / max(length(center), 0.001);
+        float sheen = pow(1.0 - abs(dot(dir, vec2(0.6, -0.8))), 3.0);
+        vec3 pigment = linearColor(m.color.rgb);
+        color = pigment * illumination * 0.9 +
+                glassSealEmission(pigment) * (0.062 + 0.36 * opticalLight.x) * (0.90 + 0.20 * sheen);
+        color += vec3(0.47, 0.58, 0.76) * (0.010 * grazing + 0.012 * window * window);
+        // 印刷层止于孔口的窄倒角，裸露的孔壁按自身法线受光。
+        if (radius < 0.136) {
+            float bore = 1.0 - smoothstep(0.132, 0.136, radius);
+            vec3 substrate = vec3(0.50, 0.60, 0.67) * (0.045 + illumination + 0.22 * grazing)
+                             + vec3(0.52, 0.60, 0.67) * pow(window, 14.0);
+            color = mix(color, substrate, bore);
+        }
+    } else {
+        // 架上的低多边形唱片和近景结构件从同一图集取色。
+        vec3 base = linearColor(texture(atlas, uv).rgb);
+        bool metal = uv.y > 0.75 && uv.x > 0.5;
+        color = base * illumination;
+        color += vec3(0.16, 0.21, 0.30) *
+                 (metal ? 0.36 * pow(window, 18.0) : 0.09 * grazing + 0.08 * pow(window, 6.0));
+        if (shelved) {
+            // 厚盘的外圆在架上仍低于盒体边缘的反光。
+            color *= 0.46;
+        }
+    }
+    return vec4(mix(color, g.fogColor.rgb, fog), alpha);
+}
+
+// 封条：只保留底色与底端刻度标，不绘制曲名（按要求，所有主题一致）。
+// 刻度标沿用上游透明主题的图块坐标：贴图像素 x ∈ [5, 19)、y ∈ [246, 248)，
+// 浅底用莱茵建筑橙 #DF7106，深底用太阳金 #F2AC29。
+vec4 glassSealColor(vec2 uv, vec3 normal, vec3 world, float viewDepth, float sealGlow) {
+    vec2 tile = vec2(uv.x * 23.0 + 0.5, (1.0 - uv.y) * 255.0 + 0.5);
+    vec2 fw = max(fwidth(tile), vec2(1e-4));
+    float barX = smoothstep(5.0 - fw.x, 5.0 + fw.x, tile.x) *
+                 (1.0 - smoothstep(19.0 - fw.x, 19.0 + fw.x, tile.x));
+    float barY = smoothstep(246.0 - fw.y, 246.0 + fw.y, tile.y) *
+                 (1.0 - smoothstep(248.0 - fw.y, 248.0 + fw.y, tile.y));
+    vec3 paper = m.color.rgb;
+    float gray = dot(paper, vec3(0.299, 0.587, 0.114)) * 255.0;
+    vec3 mark = gray > 145.0 ? vec3(0.8745, 0.4431, 0.0235) : vec3(0.9490, 0.6745, 0.1608);
+    vec3 ink = linearColor(mix(paper, mark, barX * barY));
+    vec3 n = normalize(normal);
+    vec3 eye = normalize(g.eye.xyz - world);
+    if (dot(n, eye) < 0.0) {
+        n = -n;
+    }
+    float focus = opticalLight.x * saturate(sealGlow);
+    float luminance = dot(ink, vec3(0.2126, 0.7152, 0.0722));
+    vec3 pigment = mix(vec3(luminance), ink, 0.46 + 0.54 * focus);
+    vec3 shaded = pigment * glassIrradiance(n, 0.63) +
+                  glassSealEmission(pigment) * (0.062 + 0.54 * focus);
+    vec3 color = mix(shaded, g.fogColor.rgb, smoothstep(g.fog.x, g.fog.y, viewDepth));
+    return vec4(color, 1.0);
+}
+
+void main() {
+    if (m.flags.x >= 13.0) {
+        fragColor = glassSurface(m, label, cover, v_uv, v_normal, v_world, v_viewZ, v_clarity,
+                                 v_local, v_quality, v_emitter, v_localEye);
+        if (m.flags.x == 16.0) {
+            // 合成时保留高频盘印；HDR 颜色缓冲的 alpha 在这里充当清晰度标记。
+            fragColor.a = -1.0;
+        }
+        return;
+    }
+    if (m.flags.x == 10.0) {
+        fragColor = glassSealColor(v_uv, v_normal, v_world, v_viewZ, v_mode);
+        return;
+    }
+    // 地面与原场景使用同一雾效和受光衰减。
+    vec3 color = mix(m.color.rgb, m.darkColor.rgb, v_theme) * 0.8 + vec3(0.32);
+    vec3 n = normalize(v_normal);
+    vec3 v = normalize(g.eye.xyz - v_world);
+    vec3 l = normalize(vec3(0.28, 0.52, 0.81));
+    float ndl = max(dot(n, l), 0.0);
+    float spec = pow(max(dot(n, normalize(l + v)), 0.0), mix(20.0, 90.0, 0.15)) * mix(0.18, 0.85, 0.15);
+    color = color * (0.55 + 0.45 * ndl) + vec3(spec);
+    color = mix(color, g.fogColor.xyz, smoothstep(g.fog.x, g.fog.y, v_viewZ));
+    fragColor = vec4(color, m.color.a);
+}
+"""
+    /**
      * 背景 CD 架（rack）专用的精简表面着色器。
      *
      * 机架实例的绘制状态是固定的：`drawRackInstances` 只画 Frosted_Polymer(3) / Ivory_Edges(4) /
@@ -577,6 +872,10 @@ void main() {
         // 留下的两条分支与原来的 k≈1 分支逐位一致。
         vec2 texel = 1.0 / vec2(textureSize(sceneColor, 0));
         vec3 hdr;
+        // 透明主题的盘印在 HDR 缓冲里用负 alpha 标记：合成时保留原始清晰采样，
+        // 不参与柔化 / FXAA 邻域混合。莱茵主题从不写负 alpha，这段对它恒不触发。
+        vec4 centerTap = texture(sceneColor, flipY(v_uv));
+        bool sharpCover = centerTap.a < 0.0;
         if (normalParams.y > 0.5) {
             // 轻量 FXAA 亮度边缘检测平滑
             vec2 px = texel;
@@ -601,6 +900,9 @@ void main() {
                   + texture(sceneColor, flipY(v_uv + vec2(-halfTexel.x, halfTexel.y))).rgb
                   + texture(sceneColor, flipY(v_uv + vec2(halfTexel.x, -halfTexel.y))).rgb
                   + texture(sceneColor, flipY(v_uv + vec2(-halfTexel.x, -halfTexel.y))).rgb) * 4.0) / 16.0;
+        }
+        if (sharpCover) {
+            hdr = centerTap.rgb;
         }
         rgb = outputColor(aces(hdr, mix(0.76, 0.98, theme)));
     }

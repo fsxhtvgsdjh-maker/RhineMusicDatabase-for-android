@@ -12,6 +12,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -91,6 +92,62 @@ class NeteaseApiClient(
         val nickname = profile?.optString("nickname").orEmpty().ifBlank { "云音乐用户 $uid" }
         val avatar = profile?.optString("avatarUrl").orEmpty()
         NeteaseAccount(uid = uid, nickname = nickname, avatarUrl = avatar)
+    }
+
+    /** 手机号 + 密码登录（weapi `/api/login/cellphone`，密码按 md5 十六进制提交）。 */
+    suspend fun loginWithPassword(phone: String, password: String): PlatformLoginResult = withContext(Dispatchers.IO) {
+        val mobile = normalizePhone(phone)
+            ?: return@withContext PlatformLoginResult(false, "请输入 11 位手机号（纯数字，可带 +86）")
+        val payload = JSONObject()
+            .put("type", "1")
+            .put("https", "true")
+            .put("phone", mobile)
+            .put("countrycode", "86")
+            .put("password", loginMd5Hex(password))
+            .put("remember", "true")
+            .put("secureCaptcha", "")
+        loginByCellphone(payload, "密码登录", sms = false)
+    }
+
+    /** 发送登录短信验证码（weapi `/api/sms/captcha/sent`）。 */
+    suspend fun sendLoginSms(phone: String): PlatformLoginResult = withContext(Dispatchers.IO) {
+        val mobile = normalizePhone(phone)
+            ?: return@withContext PlatformLoginResult(false, "请输入 11 位手机号（纯数字，可带 +86）")
+        val resp = runCatching { weapiPost("/api/sms/captcha/sent", neteaseSmsSendPayload(mobile)) }
+            .getOrNull() ?: return@withContext PlatformLoginResult(false, "网络请求失败，请检查网络")
+        val code = resp.optInt("code", -1)
+        if (code == 200) {
+            PlatformLoginResult(true, "验证码已发送，请查看手机短信")
+        } else {
+            PlatformLoginResult(false, neteaseSmsSendErrorMessage(code, neteaseServerMessage(resp)))
+        }
+    }
+
+    /** 手机号 + 短信验证码登录。 */
+    suspend fun loginWithSms(phone: String, code: String): PlatformLoginResult = withContext(Dispatchers.IO) {
+        val mobile = normalizePhone(phone)
+            ?: return@withContext PlatformLoginResult(false, "请输入 11 位手机号（纯数字，可带 +86）")
+        val payload = JSONObject()
+            .put("type", "1")
+            .put("https", "true")
+            .put("phone", mobile)
+            .put("countrycode", "86")
+            .put("captcha", code.trim())
+            .put("remember", "true")
+            .put("secureCaptcha", "")
+        loginByCellphone(payload, "验证码登录", sms = true)
+    }
+
+    /** 手机号登录统一出口：成功时 weapi 已把 Set-Cookie 合并进 cookieJar。 */
+    private fun loginByCellphone(payload: JSONObject, label: String, sms: Boolean): PlatformLoginResult {
+        // 手机号登录走 PC 登录专用端点（对标插件 login_cellphone → `/api/w/login/cellphone`）。
+        val resp = runCatching { weapiPost("/api/w/login/cellphone", payload) }.getOrNull()
+            ?: return PlatformLoginResult(false, "网络请求失败，请检查网络")
+        val code = resp.optInt("code", -1)
+        if (code != 200 || !hasLoginCookie()) {
+            return PlatformLoginResult(false, neteaseLoginErrorMessage(code, neteaseServerMessage(resp), sms))
+        }
+        return PlatformLoginResult(true, "${label}成功", getCookieString())
     }
 
     suspend fun createQrLogin(): NeteaseQrSession = withContext(Dispatchers.IO) {
@@ -186,7 +243,14 @@ class NeteaseApiClient(
         out
     }
 
-    suspend fun fetchUserPlaylists(uid: Long, limit: Int = 40): List<MusicPlaylistSummary> = withContext(Dispatchers.IO) {
+    /**
+     * 账号歌单：自建与收藏混在同一个接口里，用 [subscribed] 区分（null = 不过滤）。
+     */
+    suspend fun fetchUserPlaylists(
+        uid: Long,
+        limit: Int = 2000,
+        subscribed: Boolean? = null,
+    ): List<MusicPlaylistSummary> = withContext(Dispatchers.IO) {
         if (uid <= 0L) return@withContext emptyList()
         val resp = weapiPost(
             "/api/user/playlist",
@@ -196,7 +260,9 @@ class NeteaseApiClient(
         val out = ArrayList<MusicPlaylistSummary>(arr.length())
         for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue
+            if (subscribed != null && item.optBoolean("subscribed", false) != subscribed) continue
             val creatorName = item.optJSONObject("creator")?.optString("nickname").orEmpty()
+            val specialType = item.optInt("specialType", 0)
             out += MusicPlaylistSummary(
                 id = item.optLong("id").toString(),
                 title = item.optString("name"),
@@ -204,6 +270,8 @@ class NeteaseApiClient(
                 coverUrl = item.optString("coverImgUrl"),
                 trackCount = item.optInt("trackCount", 0),
                 platform = MusicPlatform.NETEASE,
+                subscribed = item.optBoolean("subscribed", false),
+                special = specialType != 0,
             )
         }
         out
@@ -260,7 +328,8 @@ class NeteaseApiClient(
     override suspend fun fetchPlaylistTracks(playlistId: String): List<MusicTrack> = withContext(Dispatchers.IO) {
         val resp = weapiPost(
             "/api/v6/playlist/detail",
-            JSONObject().put("id", playlistId).put("n", 1000).put("s", 8),
+            // 插件用 n=100000 一次拿全量曲目；n 太小会把长歌单截断。
+            JSONObject().put("id", playlistId).put("n", 100000).put("s", 8),
         )
         val playlist = resp.optJSONObject("playlist") ?: return@withContext emptyList()
         val directTracks = playlist.optJSONArray("tracks")?.let { parseSongArray(it) }.orEmpty()
@@ -458,12 +527,27 @@ class NeteaseApiClient(
     }
 
     /**
+     * 歌单分类名列表（发现页「分类歌单」选择器使用）。
+     */
+    suspend fun fetchPlaylistCategories(): List<String> = withContext(Dispatchers.IO) {
+        val resp = runCatching { weapiPost("/api/playlist/catalogue", JSONObject()) }.getOrNull()
+            ?: return@withContext emptyList()
+        val sub = resp.optJSONArray("sub") ?: return@withContext emptyList()
+        val out = LinkedHashSet<String>()
+        for (i in 0 until sub.length()) {
+            val name = sub.optJSONObject(i)?.optString("name").orEmpty().trim()
+            if (name.isNotEmpty()) out += name
+        }
+        out.toList()
+    }
+
+    /**
      * 排行榜歌单列表。
      */
     suspend fun fetchToplists(): List<MusicPlaylistSummary> = withContext(Dispatchers.IO) {
         val resp = runCatching { weapiPost("/api/toplist/detail", JSONObject()) }.getOrNull()
             ?: return@withContext emptyList()
-        resp.optJSONArray("list")?.let { parsePlaylistArray(it) }.orEmpty()
+        resp.optJSONArray("list")?.let { parsePlaylistArray(it) }.orEmpty().map { it.copy(isChart = true) }
     }
 
     /**
@@ -503,9 +587,8 @@ class NeteaseApiClient(
     /**
      * 红心收藏 / 取消收藏歌曲。
      *
-     * 2026-12-06 匿名 weapi 探测：`/api/like` 已下线，返回
-     * `{"code":404,"message":"接口未找到！"}`；现行接口为 `/api/song/like`，
-     * 且参数名必须是 `trackId`（传 `id` 会返回 `code=400 请求参数错误`）。
+     * 对标插件 like → weapi `/api/radio/like`，参数为
+     * `alg=itembased` / `trackId` / `like` / `time=3`（`/api/like` 已下线返回 404）。
      */
     override suspend fun setSongLiked(track: MusicTrack, liked: Boolean): Result<Unit> =
         setSongLiked(track.id, liked)
@@ -518,40 +601,42 @@ class NeteaseApiClient(
         ) { }
     }
 
-    /** 收藏 / 取消收藏歌单。 */
+    /** 收藏 / 取消收藏歌单（订阅与退订是两个端点，对标插件 playlist_subscribe）。 */
     suspend fun setPlaylistSubscribed(playlistId: String, subscribed: Boolean): Result<Unit> =
         withContext(Dispatchers.IO) {
             runMutation(
                 {
                     weapiPost(
-                        "/api/playlist/subscribe",
-                        JSONObject().put("id", playlistId).put("t", if (subscribed) 1 else 2),
+                        if (subscribed) "/api/playlist/subscribe" else "/api/playlist/unsubscribe",
+                        JSONObject().put("id", playlistId),
                     )
                 },
             ) { }
         }
 
-    /** 收藏 / 取消收藏专辑。 */
+    /** 收藏 / 取消收藏专辑（对标插件 album_sub → `/api/album/{sub|unsub}`）。 */
     suspend fun setAlbumSubscribed(albumId: String, subscribed: Boolean): Result<Unit> =
         withContext(Dispatchers.IO) {
             runMutation(
                 {
                     weapiPost(
-                        "/api/album/sub",
-                        JSONObject().put("id", albumId).put("t", if (subscribed) 1 else 2),
+                        if (subscribed) "/api/album/sub" else "/api/album/unsub",
+                        JSONObject().put("id", albumId),
                     )
                 },
             ) { }
         }
 
-    /** 关注 / 取关歌手。 */
+    /** 关注 / 取关歌手（对标插件 artist_sub → `/api/artist/{sub|unsub}`）。 */
     suspend fun setArtistSubscribed(artistId: String, subscribed: Boolean): Result<Unit> =
         withContext(Dispatchers.IO) {
             runMutation(
                 {
                     weapiPost(
-                        "/api/artist/sub",
-                        JSONObject().put("id", artistId).put("t", if (subscribed) 1 else 2),
+                        if (subscribed) "/api/artist/sub" else "/api/artist/unsub",
+                        JSONObject()
+                            .put("artistId", artistId)
+                            .put("artistIds", "[$artistId]"),
                     )
                 },
             ) { }
@@ -564,7 +649,10 @@ class NeteaseApiClient(
                 {
                     weapiPost(
                         "/api/playlist/create",
-                        JSONObject().put("name", name).put("privacy", if (isPrivate) 10 else 0),
+                        JSONObject()
+                            .put("name", name)
+                            .put("privacy", if (isPrivate) "10" else "0")
+                            .put("type", "NORMAL"),
                     )
                 },
             ) { resp ->
@@ -580,23 +668,33 @@ class NeteaseApiClient(
             }
         }
 
-    /** 重命名歌单。 */
+    /** 重命名歌单（对标插件 playlist_name_update → eapi `/api/playlist/update/name`）。 */
     suspend fun renamePlaylist(playlistId: String, name: String): Result<Unit> = withContext(Dispatchers.IO) {
         runMutation(
             {
-                weapiPost(
-                    "/api/playlist/name/update",
+                eapiPost(
+                    "/api/playlist/update/name",
                     JSONObject().put("id", playlistId).put("name", name),
                 )
             },
         ) { }
     }
 
-    /** 删除歌单。 */
-    suspend fun deletePlaylist(playlistId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        runMutation(
-            { weapiPost("/api/playlist/delete", JSONObject().put("id", playlistId)) },
-        ) { }
+    /**
+     * 删除歌单：自建歌单走 weapi `/api/playlist/remove`（对标插件 playlist_delete，
+     * 参数是 `ids` 字符串数组）；收藏的歌单不是自己的，删除等价于取消收藏；
+     * 系统歌单服务端不允许删除。
+     */
+    suspend fun deletePlaylist(playlist: MusicPlaylistSummary): Result<Unit> = withContext(Dispatchers.IO) {
+        val id = playlist.id.trim().toLongOrNull()
+            ?: return@withContext Result.failure(IllegalArgumentException("歌单 id 无效"))
+        when {
+            playlist.subscribed -> setPlaylistSubscribed(playlist.id, false)
+            playlist.special -> Result.failure(IllegalStateException("系统歌单不能删除"))
+            else -> runMutation(
+                { weapiPost("/api/playlist/remove", JSONObject().put("ids", "[$id]")) },
+            ) { }
+        }
     }
 
     /** 向歌单添加歌曲。 */
@@ -616,12 +714,15 @@ class NeteaseApiClient(
         }
 
     private fun playlistTracksMutation(playlistId: String, songIds: List<String>, op: String): JSONObject {
-        return weapiPost(
-            "/api/playlist/tracks",
+        // 对标插件 playlist_tracks → eapi `/api/playlist/manipulate/tracks`：
+        // 参数名是 `trackIds`（JSON 数组字符串）且要带 `imme`。
+        return eapiPost(
+            "/api/playlist/manipulate/tracks",
             JSONObject()
                 .put("op", op)
                 .put("pid", playlistId)
-                .put("tracks", songIds.joinToString(prefix = "[", postfix = "]") { "\"$it\"" }),
+                .put("trackIds", songIds.joinToString(prefix = "[", postfix = "]") { "\"$it\"" })
+                .put("imme", "true"),
         )
     }
 
@@ -807,15 +908,15 @@ class NeteaseApiClient(
     companion object {
         private val IGNORE_COOKIE_ATTRS = setOf("PATH", "EXPIRES", "MAX-AGE", "DOMAIN", "SECURE", "HTTPONLY", "SAMESITE")
 
-        /** 现行红心接口路径（`/api/like` 自 2026-12-06 起返回 404 接口未找到）。 */
-        const val LIKE_ENDPOINT = "/api/song/like"
+        /** 现行红心接口路径（对标插件 like 模块）。 */
+        const val LIKE_ENDPOINT = "/api/radio/like"
 
-        /** 红心请求体：参数名必须是 `trackId`，传 `id` 会返回 400 请求参数错误。 */
+        /** 红心请求体：参数名必须是 `trackId`，`time` 按插件约定传字符串 "3"。 */
         fun likeRequestPayload(songId: String, liked: Boolean): JSONObject = JSONObject()
             .put("trackId", songId.trim())
             .put("like", liked)
             .put("alg", "itembased")
-            .put("time", 3)
+            .put("time", "3")
 
         fun parseSongArray(arr: JSONArray): List<MusicTrack> {
             val out = ArrayList<MusicTrack>(arr.length())
@@ -988,4 +1089,51 @@ class NeteaseApiClient(
             return if (https.contains("126.net") && !https.contains("?")) "$https?param=512y512" else https
         }
     }
+}
+
+/** 登录密码按 md5 十六进制提交（网易云手机号登录约定）。 */
+private fun loginMd5Hex(value: String): String {
+    val digest = MessageDigest.getInstance("MD5").digest(value.toByteArray(Charsets.UTF_8))
+    return digest.joinToString("") { "%02x".format(it) }
+}
+
+/** 手机号登录失败文案：优先用已知的网易云业务码，兜底用服务端 message。 */
+internal fun neteaseLoginErrorMessage(code: Int, serverMessage: String, sms: Boolean = false): String = when (code) {
+    400 -> "参数错误，请检查手机号"
+    501 -> "账号不存在"
+    502 -> if (sms) "验证码错误" else "密码错误"
+    503, 509 -> if (sms) "验证码错误或已过期，请重新获取" else "密码错误次数过多，请稍后再试"
+    401 -> "登录已失效，请重新登录"
+    461 -> "需要完成安全验证，请改用扫码登录"
+    250 -> if (sms) "登录失败，请检查手机号或验证码" else "登录失败，请检查账号或密码"
+    else -> serverMessage.ifBlank { "登录失败（code=$code）" }
+}
+
+/** 网易云的提示有的放在 `message`、有的放在 `msg`，统一取非空的那个。 */
+internal fun neteaseServerMessage(resp: JSONObject): String =
+    resp.optString("message").ifBlank { resp.optString("msg") }
+
+/**
+ * 发码请求体：参数名必须是 `cellphone`。
+ * 传 `phone` 时服务端对任何号码都返回 `{"msg":"参数错误","code":400}`。
+ */
+internal fun neteaseSmsSendPayload(mobile: String): JSONObject =
+    JSONObject()
+        .put("cellphone", mobile)
+        .put("ctcode", "86")
+        // PC 登录发码场景的固定标记（对标插件 captcha_sent）。
+        .put("secrete", "music_middleuser_pclogin")
+
+/** 验证码发送失败文案：优先用服务端原文，不把所有参数错误都说成「手机号格式不对」。 */
+internal fun neteaseSmsSendErrorMessage(code: Int, serverMessage: String): String = when {
+    serverMessage.isNotBlank() -> "验证码发送失败：$serverMessage（code=$code）"
+    code == 505 -> "验证码发送过于频繁，请稍后再试"
+    code == 400 -> "验证码发送失败：参数被拒绝（code=400），请确认手机号无误"
+    else -> "验证码发送失败（code=$code）"
+}
+
+/** 清理手机号：去掉空格 / 短横线 / +86 前缀，必须是 11 位且以 1 开头的数字。 */
+internal fun normalizePhone(raw: String): String? {
+    val digits = raw.filter { it.isDigit() }.removePrefix("86")
+    return if (digits.length == 11 && digits.startsWith("1")) digits else null
 }

@@ -47,6 +47,10 @@ val syncRhineAssets = tasks.register<SyncRhineAssetsTask>("syncRhineAssets") {
                 "archive-baked-surface.bin",
                 "archive-baked-light.bin",
                 "archive-baked-normal.bin",
+                "glass/glass-cassette.bin",
+                "glass/glass-cassette-indices.bin",
+                "glass/glass-cassette.json",
+                "glass/glass-surface.png",
                 "slots.json",
                 "boot-lettering-art.json",
                 "RhineMiSans-light.otf",
@@ -72,8 +76,8 @@ android {
         applicationId = "com.rmdkotlin.app"
         minSdk = 28
         targetSdk = 36
-        versionCode = 117
-        versionName = "V1.1.7"
+        versionCode = 130
+        versionName = "V2.0"
         ndk {
             abiFilters += "arm64-v8a"
         }

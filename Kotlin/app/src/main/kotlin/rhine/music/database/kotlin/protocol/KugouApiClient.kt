@@ -216,6 +216,10 @@ class KugouApiClient(
         val count: Int,
         val coverUrl: String,
         val collected: Boolean,
+        /** 收藏副本对应的原歌单 global_collection_id（自建歌单为空）。 */
+        val originId: String = "",
+        /** 官方「我喜欢」歌单（is_def=2），服务端不允许删除。 */
+        val favorite: Boolean = false,
     )
 
     /**
@@ -226,61 +230,164 @@ class KugouApiClient(
      *
      * 请求形态与插件 `module/user_playlist.js` 逐项对齐：明文 body + android 签名、
      * `plat/userid/token` 进 query、`x-router: cloudlist.service.kugou.com`（**必须带**）。
+     * 列表在 `data.info` 里，超过一页要翻页取全。
      */
     suspend fun fetchCloudPlaylists(): List<CloudPlaylist> = withContext(Dispatchers.IO) {
         if (!hasCredential()) return@withContext emptyList()
-        val body = JSONObject()
-            .put("userid", userId)
-            .put("token", token)
-            .put("total_ver", 979)
-            .put("type", 2)
-            .put("page", 1)
-            .put("pagesize", 30)
-            .toString()
         ensureDeviceId()
-        val resp = runCatching {
-            loginPost(
-                CLOUD_LIST_ORIGIN,
-                "/v7/get_all_list",
-                body,
-                mapOf("x-router" to "cloudlist.service.kugou.com"),
-                extraQuery = mapOf("plat" to "1", "userid" to userId.toString(), "token" to token),
+        val out = LinkedHashMap<String, CloudPlaylist>()
+        var page = 1
+        while (page <= CLOUD_PLAYLIST_MAX_PAGES) {
+            val body = JSONObject()
+                .put("userid", userId)
+                .put("token", token)
+                .put("total_ver", 979)
+                .put("type", 2)
+                .put("page", page)
+                .put("pagesize", CLOUD_PLAYLIST_PAGE_SIZE)
+                .toString()
+            val resp = runCatching {
+                loginPost(
+                    CLOUD_LIST_ORIGIN,
+                    "/v7/get_all_list",
+                    body,
+                    mapOf("x-router" to "cloudlist.service.kugou.com"),
+                    extraQuery = mapOf("plat" to "1", "userid" to userId.toString(), "token" to token),
+                )
+            }.getOrElse {
+                Log.i("RhineKugou", "cloudPlaylists EX=${it.javaClass.simpleName}: ${it.message}")
+                break
+            }
+            val rows = parseCloudPlaylists(resp)
+            Log.i(
+                "RhineKugou",
+                "cloudPlaylists page=$page status=${resp.optInt("status", -1)} code=${resp.optInt("error_code", 0)} rows=${rows.size}",
             )
-        }.getOrElse {
-            Log.i("RhineKugou", "cloudPlaylists EX=${it.javaClass.simpleName}: ${it.message}")
-            return@withContext emptyList()
+            if (rows.isEmpty()) break
+            val before = out.size
+            rows.forEach { out[it.listId] = it }
+            if (rows.size < CLOUD_PLAYLIST_PAGE_SIZE || out.size == before) break
+            page++
         }
-        Log.i("RhineKugou", "cloudPlaylists status=${resp.optInt("status", -1)} code=${resp.optInt("error_code", 0)}")
-        parseCloudPlaylists(resp)
+        out.values.toList()
     }
 
-    /** 云歌单内的曲目：`/v4/get_list_all_file_v3`（按 listid）。 */
-    suspend fun fetchCloudPlaylistTracks(listId: String, page: Int = 1, pagesize: Int = 300): List<MusicTrack> =
-        withContext(Dispatchers.IO) {
-            if (!hasCredential()) return@withContext emptyList()
+    /** 云歌单内的曲目：`/v4/get_list_all_file_v3`（按 listid，翻页取全）。 */
+    suspend fun fetchCloudPlaylistTracks(listId: String): List<MusicTrack> = withContext(Dispatchers.IO) {
+        if (!hasCredential()) return@withContext emptyList()
+        ensureDeviceId()
+        val out = ArrayList<MusicTrack>()
+        val seen = HashSet<String>()
+        var page = 1
+        while (page <= CLOUD_TRACK_MAX_PAGES) {
             val body = JSONObject()
                 .put("listid", listId)
                 .put("userid", userId)
                 .put("type", 0)
                 .put("page", page)
-                .put("pagesize", pagesize)
+                .put("pagesize", CLOUD_TRACK_PAGE_SIZE)
                 .put("area_code", 1)
                 .put("allplatform", 1)
                 .put("show_cover", 1)
                 .put("token", token)
                 .toString()
-            ensureDeviceId()
-            val resp = loginPost(
+            val resp = runCatching {
+                loginPost(
+                    CLOUD_LIST_ORIGIN,
+                    "/v4/get_list_all_file_v3",
+                    body,
+                    mapOf("x-router" to "cloudlist.service.kugou.com"),
+                    // 插件这条接口的 query 只有默认参数 + userid/token，**不带 plat**。
+                    extraQuery = mapOf("userid" to userId.toString(), "token" to token),
+                )
+            }.getOrElse {
+                Log.i("RhineKugou", "cloudTracks EX=${it.javaClass.simpleName}: ${it.message}")
+                break
+            }
+            val rows = parseCloudTracks(resp)
+            Log.i(
+                "RhineKugou",
+                "cloudTracks list=$listId page=$page status=${resp.optInt("status", -1)} code=${resp.optInt("error_code", 0)} rows=${rows.size}",
+            )
+            if (rows.isEmpty()) break
+            val before = out.size
+            rows.forEach { if (seen.add(it.id)) out += it }
+            if (rows.size < CLOUD_TRACK_PAGE_SIZE || out.size == before) break
+            page++
+        }
+        out
+    }
+
+    /**
+     * 收藏公开歌单：先取源歌单信息，再以 type=1 复制一份进云歌单（对标插件 playlist_subscribe）。
+     *
+     * 源歌单信息走 `/pubsongs/v2/get_other_list_file_nofilt`（`data.list_info`），
+     * 新建请求的 query 只有默认参数 + userid/token（type=1 不带 last_time / last_area）。
+     */
+    suspend fun subscribeCloudPlaylist(globalId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!hasCredential()) return@withContext Result.failure(IllegalStateException("请先登录酷狗音乐"))
+        val id = globalId.trim()
+        if (id.isBlank()) return@withContext Result.failure(IllegalArgumentException("歌单 id 无效"))
+        ensureDeviceId()
+        val detail = runCatching {
+            androidGet(
+                "/pubsongs/v2/get_other_list_file_nofilt",
+                mapOf(
+                    "area_code" to "1",
+                    "begin_idx" to "0",
+                    "plat" to "1",
+                    "type" to "1",
+                    "mode" to "1",
+                    "personal_switch" to "1",
+                    "extend_fields" to "abtags,hot_cmt,popularization",
+                    "pagesize" to "1",
+                    "global_collection_id" to id,
+                ),
+            )
+        }.getOrElse { return@withContext Result.failure(IllegalStateException("网络请求失败：${it.message}")) }
+        val info = detail.optJSONObject("data")?.optJSONObject("list_info")
+            ?: return@withContext Result.failure(
+                IllegalStateException("未取到歌单信息（error_code=${detail.optInt("error_code", 0)}）"),
+            )
+        val name = info.optString("name")
+        val createUserId = info.optLong("list_create_userid", 0L)
+        val createListId = info.optLong("list_create_listid", 0L)
+        if (name.isBlank() || createUserId <= 0L || createListId <= 0L) {
+            return@withContext Result.failure(
+                IllegalStateException("歌单信息不完整（error_code=${detail.optInt("error_code", 0)}）"),
+            )
+        }
+        val body = JSONObject()
+            .put("userid", userId)
+            .put("token", token)
+            .put("total_ver", 0)
+            .put("name", name)
+            .put("type", 1)
+            .put("source", info.optInt("source", 1))
+            .put("list_create_userid", createUserId)
+            .put("list_create_listid", createListId)
+            .put("list_create_gid", info.optString("list_create_gid").ifBlank { id })
+            .put("from_shupinmv", 0)
+            .toString()
+        val resp = runCatching {
+            loginPost(
                 CLOUD_LIST_ORIGIN,
-                "/v4/get_list_all_file_v3",
+                "/cloudlist.service/v5/add_list",
                 body,
-                mapOf("x-router" to "cloudlist.service.kugou.com"),
-                // 插件这条接口的 query 只有默认参数 + userid/token，**不带 plat**。
+                emptyMap(),
                 extraQuery = mapOf("userid" to userId.toString(), "token" to token),
             )
-            Log.i("RhineKugou", "cloudTracks status=${resp.optInt("status", -1)} code=${resp.optInt("error_code", 0)} count=${resp.optJSONObject("data")?.optJSONArray("files")?.length() ?: 0}")
-            parseCloudTracks(resp)
+        }.getOrElse { return@withContext Result.failure(IllegalStateException("网络请求失败：${it.message}")) }
+        Log.i("RhineKugou", "subscribe status=${resp.optInt("status", -1)} code=${resp.optInt("error_code", 0)}")
+        if (resp.optInt("status", 1) != 1) {
+            return@withContext Result.failure(
+                IllegalStateException(
+                    resp.optString("message").ifBlank { "收藏失败（error_code=${resp.optInt("error_code", 0)}）" },
+                ),
+            )
         }
+        Result.success(Unit)
+    }
 
     /** 新建歌单（`/cloudlist.service/v5/add_list`，type=0）。 */
     suspend fun createCloudPlaylist(name: String): Result<Unit> = withContext(Dispatchers.IO) {
@@ -593,58 +700,190 @@ class KugouApiClient(
     }
 
     private fun parseCloudPlaylists(resp: JSONObject): List<CloudPlaylist> {
-        val arr = resp.optJSONObject("data")?.optJSONArray("list")
+        val data = resp.optJSONObject("data")
+        val arr = data?.optJSONArray("info")
+            ?: data?.optJSONArray("lists")
+            ?: data?.optJSONArray("list")
             ?: resp.optJSONArray("list")
             ?: return emptyList()
         val out = ArrayList<CloudPlaylist>(arr.length())
         for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue
-            val listId = item.optString("listid").ifBlank { item.optString("list_id") }
+            val listId = firstNonBlank(item.optString("listid"), item.optString("list_id"))
             if (listId.isBlank()) continue
+            val type = item.optInt("type", 0)
             out += CloudPlaylist(
                 listId = listId,
-                name = item.optString("name").ifBlank { item.optString("specialname") },
-                count = item.optInt("count", 0).takeIf { it > 0 } ?: item.optInt("songcount", 0),
-                coverUrl = item.optString("photo").ifBlank { item.optString("imgurl") },
-                collected = item.optInt("type", 0) == 2 || item.optBoolean("collected", false),
+                name = firstNonBlank(
+                    item.optString("specialname"),
+                    item.optString("listname"),
+                    item.optString("list_name"),
+                    item.optString("name"),
+                ),
+                count = firstPositive(
+                    item.optInt("count", 0),
+                    item.optInt("songcount", 0),
+                    item.optInt("song_count", 0),
+                ),
+                coverUrl = normalizeCover(
+                    firstNonBlank(
+                        item.optString("sizable_cover"),
+                        item.optString("cover"),
+                        item.optString("imgurl"),
+                        item.optString("img_cover"),
+                        item.optString("flexible_cover"),
+                        item.optString("pic"),
+                        item.optString("img"),
+                    ),
+                ),
+                collected = type == 1,
+                originId = if (type == 1) {
+                    firstNonBlank(
+                        item.optString("list_create_gid"),
+                        item.optString("parent_global_collection_id"),
+                        item.optString("global_collection_id"),
+                    )
+                } else {
+                    ""
+                },
+                favorite = item.optInt("is_def", 0) == 2,
             )
         }
         return out
     }
 
     private fun parseCloudTracks(resp: JSONObject): List<MusicTrack> {
-        val data = resp.optJSONObject("data") ?: resp
-        val arr = data.optJSONArray("files") ?: data.optJSONArray("list") ?: return emptyList()
+        val data = resp.optJSONObject("data")
+        val arr = resp.optJSONArray("data")
+            ?: data?.optJSONArray("songs")
+            ?: data?.optJSONArray("songlist")
+            ?: data?.optJSONArray("info")
+            ?: data?.optJSONArray("files")
+            ?: return emptyList()
         val out = ArrayList<MusicTrack>(arr.length())
         for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue
-            val hash = item.optString("hash").ifBlank { item.optString("audio_info_hash") }
-            if (hash.isBlank()) continue
-            val audio = item.optJSONObject("audio_info")
-            val duration = audio?.optInt("duration", 0) ?: item.optInt("duration", 0)
-            out += MusicTrack(
-                id = hash,
-                title = item.optString("song_name").ifBlank { item.optString("name") },
-                artist = item.optString("singer_name").ifBlank { item.optString("author_name") },
-                album = item.optString("album_name").ifBlank { item.optString("album_name_cn") },
-                coverUrl = item.optString("img").ifBlank { item.optString("cover") },
-                durationMs = if (duration > 0) duration.toLong() else 0L,
-                platform = MusicPlatform.KUGOU,
-            )
+            parseCloudTrackRow(item)?.let { out += it }
         }
         return out
     }
 
+    private fun parseCloudTrackRow(item: JSONObject): MusicTrack? {
+        val audio = item.optJSONObject("audio_info")
+        val base = item.optJSONObject("base")
+        val album = item.optJSONObject("album_info") ?: item.optJSONObject("albuminfo")
+        val hash = firstNonBlank(
+            item.optString("hash"),
+            item.optString("FileHash"),
+            audio?.optString("hash").orEmpty(),
+            audio?.optString("hash_128").orEmpty(),
+        )
+        if (hash.isBlank()) return null
+        val title = firstNonBlank(
+            item.optString("songname"),
+            item.optString("audio_name"),
+            base?.optString("audio_name").orEmpty(),
+            item.optString("remark"),
+            item.optString("SongName"),
+            item.optString("filename"),
+            item.optString("FileName"),
+            item.optString("name"),
+        )
+        val artist = firstNonBlank(
+            joinAuthors(item.optJSONArray("authors") ?: item.optJSONArray("singerinfo")),
+            item.optString("author_name"),
+            item.optString("singername"),
+            item.optString("SingerName"),
+            item.optString("singer"),
+            item.optString("nickname"),
+        )
+        val durationMs = firstPositiveLong(
+            item.optLong("timelen", 0L),
+            item.optLong("timelength", 0L),
+            audio?.optLong("duration", 0L) ?: 0L,
+            audio?.optLong("duration_128", 0L) ?: 0L,
+            audio?.optLong("timelength", 0L) ?: 0L,
+            audio?.optLong("timelength_128", 0L) ?: 0L,
+        ).takeIf { it > 0L }
+            ?: firstPositiveLong(item.optLong("Duration", 0L), item.optLong("time_length", 0L)) * 1000L
+        return MusicTrack(
+            id = hash,
+            title = title.ifBlank { "未命名曲目" },
+            artist = artist.ifBlank { "酷狗音乐" },
+            album = firstNonBlank(
+                album?.optString("album_name").orEmpty(),
+                album?.optString("name").orEmpty(),
+                item.optString("album_name"),
+                item.optString("albumname"),
+                item.optString("AlbumName"),
+            ),
+            albumId = firstNonBlank(
+                item.optString("album_id"),
+                item.optString("albumid"),
+                base?.optString("album_id").orEmpty(),
+                item.optString("AlbumID"),
+                album?.optString("id").orEmpty(),
+            ),
+            coverUrl = normalizeCover(
+                firstNonBlank(
+                    item.optString("sizable_cover"),
+                    item.optString("cover"),
+                    item.optString("imgurl"),
+                    item.optString("img_cover"),
+                    item.optString("flexible_cover"),
+                    item.optString("pic"),
+                    item.optString("img"),
+                    item.optString("Image"),
+                    item.optJSONObject("trans_param")?.optString("union_cover").orEmpty(),
+                    album?.optString("sizable_cover").orEmpty(),
+                    album?.optString("cover").orEmpty(),
+                ),
+            ),
+            durationMs = durationMs,
+            platform = MusicPlatform.KUGOU,
+            albumAudioId = firstNonBlank(
+                item.optString("album_audio_id"),
+                base?.optString("album_audio_id").orEmpty(),
+                item.optString("mixsongid"),
+                item.optString("MixSongID"),
+                item.optString("add_mixsongid"),
+            ),
+        )
+    }
+
+    private fun joinAuthors(arr: JSONArray?): String {
+        if (arr == null) return ""
+        val names = ArrayList<String>(arr.length())
+        for (i in 0 until arr.length()) {
+            val entry = arr.optJSONObject(i) ?: continue
+            val author = entry.optJSONObject("base") ?: entry
+            val name = firstNonBlank(author.optString("author_name"), author.optString("name"), author.optString("AuthorName"))
+            if (name.isNotBlank()) names += name
+        }
+        return names.joinToString(" / ")
+    }
+
+    private fun firstNonBlank(vararg values: String): String =
+        values.firstOrNull { it.isNotBlank() }.orEmpty()
+
+    private fun firstPositive(vararg values: Int): Int = values.firstOrNull { it > 0 } ?: 0
+
+    private fun firstPositiveLong(vararg values: Long): Long = values.firstOrNull { it > 0L } ?: 0L
 
     /**
      * 歌单（special）内的曲目。
      */
-    override suspend fun fetchPlaylistTracks(playlistId: String): List<MusicTrack> = withContext(Dispatchers.IO) {
-        val id = playlistId.trim()
-        if (id.isEmpty()) return@withContext emptyList()
-        val json = mobileCdnGet("/api/v3/special/song", mapOf("specialid" to id, "page" to "1", "pagesize" to "100"))
-        parseMobileCdnDetailSongs(json.optJSONObject("data")?.optJSONArray("info"))
-    }
+    override suspend fun fetchPlaylistTracks(playlistId: String): List<MusicTrack> =
+        fetchPublicPlaylistTracks(playlistId, "")
+
+    /** 公开歌单取轨：id 可能是 global_collection_id，取轨要回到 specialid。 */
+    suspend fun fetchPublicPlaylistTracks(globalId: String, specialId: String): List<MusicTrack> =
+        withContext(Dispatchers.IO) {
+            val id = specialId.trim().ifBlank { globalId.trim() }
+            if (id.isEmpty()) return@withContext emptyList()
+            val json = mobileCdnGet("/api/v3/special/song", mapOf("specialid" to id, "page" to "1", "pagesize" to "100"))
+            parseMobileCdnDetailSongs(json.optJSONObject("data")?.optJSONArray("info"))
+        }
 
     /**
      * 专辑内的曲目。
@@ -1353,21 +1592,26 @@ class KugouApiClient(
 
         /**
          * 解析 mobilecdn 歌单（special）检索结果。
+         *
+         * id 存 `gid`（global_collection_id）：收藏歌单时云歌单里的副本就是按它匹配的；
+         * 取轨仍要 specialid，单独放在 [MusicPlaylistSummary.specialId]。
          */
         fun parseMobileCdnPlaylists(arr: JSONArray?): List<MusicPlaylistSummary> {
             if (arr == null) return emptyList()
             val out = ArrayList<MusicPlaylistSummary>(arr.length())
             for (i in 0 until arr.length()) {
                 val r = arr.optJSONObject(i) ?: continue
-                val id = r.optString("specialid")
-                if (id.isBlank()) continue
+                val specialId = r.optString("specialid")
+                if (specialId.isBlank()) continue
+                val gid = r.optString("gid").ifBlank { r.optString("global_collection_id") }
                 out += MusicPlaylistSummary(
-                    id = id,
+                    id = gid.ifBlank { specialId },
                     title = r.optString("specialname").ifBlank { "未命名歌单" },
-                    creator = r.optString("singername").ifBlank { "酷狗音乐" },
+                    creator = r.optString("singername").ifBlank { r.optString("nickname") }.ifBlank { "酷狗音乐" },
                     coverUrl = normalizeCover(r.optString("imgurl")),
                     trackCount = r.optInt("songcount", 0),
                     platform = MusicPlatform.KUGOU,
+                    specialId = specialId,
                 )
             }
             return out
@@ -1412,6 +1656,12 @@ class KugouApiClient(
         private const val ANDROID_SALT = "OIlwieks28dk2k092lksi2UIkp"
         private const val WEB_SALT = "NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt"
         private const val SONG_KEY_SALT = "57ae12eb6890223e355ccfcb74edf70d"
+
+        /** 云歌单翻页：列表 30 条一页（与插件一致），曲目 100 条一页。 */
+        private const val CLOUD_PLAYLIST_PAGE_SIZE = 30
+        private const val CLOUD_PLAYLIST_MAX_PAGES = 20
+        private const val CLOUD_TRACK_PAGE_SIZE = 100
+        private const val CLOUD_TRACK_MAX_PAGES = 20
 
         fun signatureAndroidParams(params: Map<String, String>, data: String = ""): String {
             val joined = params.keys.sorted().joinToString("") { "$it=${params[it]}" }

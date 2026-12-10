@@ -1,10 +1,14 @@
 package rhine.music.database.kotlin.audio
 
+import android.app.Activity
+import android.app.Application
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
@@ -57,6 +61,18 @@ class RhineMediaService : MediaSessionService() {
         var lastPlayReadyAtMs: Long = 0L
 
         private val mainHandler = Handler(Looper.getMainLooper())
+
+        /** 外部音视频停下来后再等一拍确认音频总线空闲，避免切集、缓冲或拖进度条时抢回焦点闪烁。 */
+        private const val LOSS_RESUME_DEBOUNCE_MS = 1200L
+        private const val FOREGROUND_RESUME_DELAY_MS = 350L
+        private const val LOSS_WATCH_INTERVAL_MS = 600L
+        private const val CALL_MODE_RETRY_MS = 1500L
+        /** 自身暂停后 AudioFlinger 混音尾部有残留，满该窗口才把 isMusicActive() 当成外部播放器所开。 */
+        private const val AUDIO_TAIL_SETTLE_MS = 450L
+        private const val MAX_LOSS_WATCH_MS = 30L * 60L * 1000L
+        /** 外部已安静但焦点申请被拒时的重试上限与间隔：打断方停声后释放焦点可能晚一拍。 */
+        private const val MAX_RESUME_ATTEMPTS = 5
+        private const val RESUME_RETRY_MS = 1000L
 
         /**
          * 界面启动时调用：若服务里还留着「界面关闭之前就在播」的播放，直接暂停（带淡出）。
@@ -140,6 +156,18 @@ class RhineMediaService : MediaSessionService() {
             } catch (e: Throwable) {
                 // 忽略清理异常
             }
+        }
+
+        /**
+         * 丢弃某个流式缓存键的内容。
+         *
+         * 加载被网络中断时，SimpleCache 会留下一段半截 span，其内容长度元数据与真实文件不符；
+         * 之后向该 span 之外的进度续播（seek）会直接报 Source error，必须先丢掉这段坏数据。
+         */
+        fun dropStreamCacheEntry(url: String) {
+            if (url.isBlank()) return
+            val cache = audioCache ?: return
+            runCatching { cache.removeResource(url) }
         }
 
         /** 指定 URL（或稳定缓存键）是否已完整缓存。 */
@@ -263,6 +291,40 @@ class RhineMediaService : MediaSessionService() {
     private var upstreamDataSourceFactory: DataSource.Factory? = null
     private var mediaSourceFactory: DefaultMediaSourceFactory? = null
 
+    /**
+     * 被外部应用打断后的待恢复状态。
+     * ExoPlayer 收到 AUDIOFOCUS_LOSS 后已放弃焦点并暂停，而 B 站这类应用结束时不会再发 GAIN，
+     * 所以这里自己盯着外部播放，等它真正停下来再重新申请焦点续播。
+     * 状态机与 Qt 版 RhineMediaService.java 保持一致。
+     */
+    private var interrupted = false
+    private var sawExternalPlayback = false
+    private var pauseConfirmed = false
+    private var foregroundResumePending = false
+    private var interruptGeneration = 0L
+    private var musicActiveTrustAtMs = 0L
+    private var lossStartedAtMs = 0L
+    private var quietSinceMs = 0L
+    private var playbackCallbackRegistered = false
+    private var pendingLossCheck: Runnable? = null
+    private var resumeAttempts = 0
+    private var activityCallbacks: Application.ActivityLifecycleCallbacks? = null
+
+    /** 续播用的焦点请求（接受延迟授予：栈里还有别人时系统返回 DELAYED，不会把对方顶掉）。 */
+    private var resumeFocusRequest: android.media.AudioFocusRequest? = null
+    private val resumeFocusListener = android.media.AudioManager.OnAudioFocusChangeListener { change ->
+        // 任何「获得焦点」的通知都立刻评估一次；延迟授予取值 3，公开 API 没有对应常量。
+        if (change > 0 && interrupted) mainHandler.post { evaluateLossResume() }
+    }
+
+    private val playbackCallback = object : android.media.AudioManager.AudioPlaybackCallback() {
+        override fun onPlaybackConfigChanged(
+            configs: MutableList<android.media.AudioPlaybackConfiguration>,
+        ) {
+            if (updateLossWatch(configs)) resumeAfterInterruption()
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         activeService = this
@@ -308,11 +370,24 @@ class RhineMediaService : MediaSessionService() {
         exo.addListener(object : Player.Listener {
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (playWhenReady) lastPlayReadyAtMs = System.currentTimeMillis()
+                if (playWhenReady) return
+                if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) {
+                    // 被其它应用抢走焦点：ExoPlayer 已放弃焦点请求，而 B 站这类应用结束时不一定把焦点还回来，
+                    // 系统也不会再发 AUDIOFOCUS_GAIN，所以这里监听外部播放，等它停下来再重新申请焦点续播。
+                    if (!interrupted) {
+                        Log.i("RhineFocus", "audio focus lost while playing; watching external playback")
+                        armInterruption()
+                    }
+                } else {
+                    // 用户主动暂停 / 拔出耳机 / 播完：都不是「被打断」，不要自动续播。
+                    clearInterruption()
+                }
             }
         })
 
         val forwarding = RhineForwardingPlayer(exo)
         exoPlayer = exo
+        registerForegroundWatch()
 
         val launchIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -341,6 +416,8 @@ class RhineMediaService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        clearInterruption()
+        unregisterForegroundWatch()
         val session = mediaSession
         mediaSession = null
         if (session != null) {
@@ -352,6 +429,271 @@ class RhineMediaService : MediaSessionService() {
         exoPlayer = null
         activeService = null
         super.onDestroy()
+    }
+
+    private fun audioManager(): android.media.AudioManager? =
+        getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+
+    private fun isCallActive(): Boolean = audioManager()?.mode != android.media.AudioManager.MODE_NORMAL
+
+    /**
+     * 这些用途一旦出现在播放配置里就算「外部还在出声」：导航、语音助手、通话、闹钟都不是我们该顶掉的。
+     * USAGE_MEDIA / GAME / UNKNOWN 故意跳过 —— B 站视频内暂停后会把 state:paused 的配置留在列表里，
+     * 公开 API 区分不出「在播」和「暂停」，这类统一交给 isMusicActive() 判断。
+     */
+    private fun isNonMusicInterruptingUsage(usage: Int): Boolean = when (usage) {
+        android.media.AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE,
+        android.media.AudioAttributes.USAGE_ASSISTANT,
+        android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION,
+        android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING,
+        android.media.AudioAttributes.USAGE_ALARM -> true
+        else -> false
+    }
+
+    private fun hasNonMusicConfig(
+        configs: List<android.media.AudioPlaybackConfiguration>?,
+    ): Boolean {
+        if (configs == null) return false
+        return configs.any { cfg ->
+            val attrs = runCatching { cfg.audioAttributes }.getOrNull()
+            attrs != null && isNonMusicInterruptingUsage(attrs.usage)
+        }
+    }
+
+    /** 外部是否仍在出声。 */
+    private fun isExternalAudioBusy(
+        configs: List<android.media.AudioPlaybackConfiguration>?,
+        now: Long,
+    ): Boolean {
+        val am = audioManager() ?: return false
+        return isCallActive() ||
+            hasNonMusicConfig(configs) ||
+            (pauseConfirmed && now >= musicActiveTrustAtMs && runCatching { am.isMusicActive }.getOrDefault(false))
+    }
+
+    private fun cancelLossCheck() {
+        pendingLossCheck?.let { mainHandler.removeCallbacks(it) }
+        pendingLossCheck = null
+    }
+
+    private fun scheduleLossCheck(delayMs: Long) {
+        cancelLossCheck()
+        val expectedGen = interruptGeneration
+        val check = Runnable { evaluateLossResume(expectedGen) }
+        pendingLossCheck = check
+        mainHandler.postDelayed(check, delayMs)
+    }
+
+    private fun registerPlaybackCallback() {
+        if (playbackCallbackRegistered) return
+        val am = audioManager() ?: return
+        runCatching { am.registerAudioPlaybackCallback(playbackCallback, mainHandler) }
+            .onSuccess { playbackCallbackRegistered = true }
+    }
+
+    private fun unregisterPlaybackCallback() {
+        if (!playbackCallbackRegistered) return
+        playbackCallbackRegistered = false
+        audioManager()?.let { am -> runCatching { am.unregisterAudioPlaybackCallback(playbackCallback) } }
+    }
+
+    /** 用户主动操作 / 播完 / 拔出耳机：都不是「被打断」，清掉待恢复状态。 */
+    private fun clearInterruption() {
+        interrupted = false
+        sawExternalPlayback = false
+        pauseConfirmed = false
+        foregroundResumePending = false
+        musicActiveTrustAtMs = 0L
+        lossStartedAtMs = 0L
+        quietSinceMs = 0L
+        resumeAttempts = 0
+        interruptGeneration += 1
+        cancelLossCheck()
+        unregisterPlaybackCallback()
+        abandonResumeFocus()
+        refreshForegroundState()
+    }
+
+    /** 进入「被打断，等外部停下来再续播」状态，并开始监听外部播放变化。 */
+    private fun armInterruption() {
+        val now = SystemClock.elapsedRealtime()
+        interrupted = true
+        sawExternalPlayback = false
+        pauseConfirmed = true
+        foregroundResumePending = false
+        musicActiveTrustAtMs = now + AUDIO_TAIL_SETTLE_MS
+        lossStartedAtMs = now
+        quietSinceMs = 0L
+        resumeAttempts = 0
+        interruptGeneration += 1
+        cancelLossCheck()
+        registerPlaybackCallback()
+        scheduleLossCheck(LOSS_WATCH_INTERVAL_MS)
+        refreshForegroundState()
+    }
+
+    /**
+     * 评估外部音频是否已经安静下来。返回 true 表示可以重新申请焦点续播。
+     * 必须先见过外部出声、且安静满 LOSS_RESUME_DEBOUNCE_MS 才放行，避免打断方只是
+     * 「申请了一下焦点又立刻放弃」时把声音抢回来。
+     */
+    private fun updateLossWatch(configs: List<android.media.AudioPlaybackConfiguration>?): Boolean {
+        if (!interrupted) {
+            unregisterPlaybackCallback()
+            return false
+        }
+        val player = exoPlayer ?: return false
+        if (player.isPlaying || player.mediaItemCount == 0 || player.playbackState == Player.STATE_ENDED) {
+            Log.i("RhineFocus", "no longer interrupted; stop watching")
+            clearInterruption()
+            return false
+        }
+        val now = SystemClock.elapsedRealtime()
+        if (isExternalAudioBusy(configs, now)) {
+            if (!sawExternalPlayback) Log.i("RhineFocus", "external audio playback active after focus loss")
+            sawExternalPlayback = true
+            foregroundResumePending = false
+            quietSinceMs = 0L
+            if (now - lossStartedAtMs < MAX_LOSS_WATCH_MS) {
+                scheduleLossCheck(if (isCallActive()) CALL_MODE_RETRY_MS else LOSS_WATCH_INTERVAL_MS)
+            }
+            return false
+        }
+        if (!foregroundResumePending) {
+            if (!sawExternalPlayback) {
+                if (now - lossStartedAtMs < MAX_LOSS_WATCH_MS) scheduleLossCheck(LOSS_WATCH_INTERVAL_MS)
+                return false
+            }
+            if (quietSinceMs == 0L) {
+                quietSinceMs = now
+                Log.i("RhineFocus", "external audio playback ended; scheduling resume check")
+                scheduleLossCheck(LOSS_RESUME_DEBOUNCE_MS)
+                return false
+            }
+            val elapsedQuiet = now - quietSinceMs
+            if (elapsedQuiet < LOSS_RESUME_DEBOUNCE_MS) {
+                scheduleLossCheck(LOSS_RESUME_DEBOUNCE_MS - elapsedQuiet)
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun evaluateLossResume(expectedGen: Long = interruptGeneration) {
+        pendingLossCheck = null
+        if (!interrupted || expectedGen != interruptGeneration) return
+        val configs = audioManager()?.let { runCatching { it.activePlaybackConfigurations }.getOrNull() }
+        if (updateLossWatch(configs)) resumeAfterInterruption()
+    }
+
+    /** 外部已经安静：重新申请焦点，拿到才续播，拿不到绝不硬抢。 */
+    private fun resumeAfterInterruption() {
+        val player = exoPlayer ?: return
+        when (requestResumeFocus()) {
+            android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
+                clearInterruption()
+                Log.i("RhineFocus", "focus re-acquired after external playback ended; resuming")
+                runCatching { player.play() }
+            }
+            android.media.AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> {
+                // 转成「等系统补发 GAIN」：停止主动轮询，resumeFocusListener 收到后恢复。
+                interruptGeneration += 1
+                cancelLossCheck()
+                unregisterPlaybackCallback()
+                Log.i("RhineFocus", "delayed focus granted on resume attempt; waiting AUDIOFOCUS_GAIN")
+            }
+            else -> {
+                // 外部已停声但焦点还没让出来：有限次重试，超过上限才放弃，避免永久挂着待恢复状态。
+                if (resumeAttempts < MAX_RESUME_ATTEMPTS) {
+                    resumeAttempts += 1
+                    Log.i(
+                        "RhineFocus",
+                        "focus re-acquire failed; retry $resumeAttempts/$MAX_RESUME_ATTEMPTS in ${RESUME_RETRY_MS}ms",
+                    )
+                    scheduleLossCheck(RESUME_RETRY_MS)
+                } else {
+                    Log.i("RhineFocus", "focus re-acquire failed; cancelling auto-resume")
+                    clearInterruption()
+                }
+            }
+        }
+    }
+
+    private fun requestResumeFocus(): Int {
+        val am = audioManager() ?: return android.media.AudioManager.AUDIOFOCUS_REQUEST_FAILED
+        val request = resumeFocusRequest
+            ?: android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(
+                    android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
+                .setAcceptsDelayedFocusGain(true)
+                .setOnAudioFocusChangeListener(resumeFocusListener, mainHandler)
+                .build()
+                .also { resumeFocusRequest = it }
+        return try {
+            val result = am.requestAudioFocus(request)
+            val musicActive = runCatching { am.isMusicActive }.getOrDefault(false)
+            Log.i("RhineFocus", "resume focus request result=$result mode=${am.mode} musicActive=$musicActive")
+            result
+        } catch (t: Throwable) {
+            Log.w("RhineFocus", "resume focus request threw ${t.javaClass.simpleName}: ${t.message}")
+            android.media.AudioManager.AUDIOFOCUS_REQUEST_FAILED
+        }
+    }
+
+    /** 放弃续播用的焦点，避免在栈里留下多余条目。 */
+    private fun abandonResumeFocus() {
+        val am = audioManager() ?: return
+        resumeFocusRequest?.let { runCatching { am.abandonAudioFocusRequest(it) } }
+    }
+
+    /** 应用回到前台时立刻评估一次：用户切回来了，没理由再等 debounce。 */
+    private fun onAppForeground() {
+        if (!interrupted || !pauseConfirmed) return
+        Log.i("RhineFocus", "app foregrounded while interrupted; scheduling resume check")
+        foregroundResumePending = true
+        scheduleLossCheck(FOREGROUND_RESUME_DELAY_MS)
+    }
+
+    /**
+     * 被打断等待外部停声期间保持前台服务。
+     *
+     * Android 15 起，targetSdk >= 35 的应用只有在「顶层应用」或「正在运行前台服务」时才能请求音频焦点，
+     * 否则 requestAudioFocus() 直接返回 AUDIOFOCUS_REQUEST_FAILED。media3 在播放暂停后会 stopForeground，
+     * 于是后台自动续播永远拿不到焦点；这里在被打断期间把 startInForegroundRequired 钉成 true。
+     */
+    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
+        super.onUpdateNotification(session, startInForegroundRequired || interrupted)
+    }
+
+    /** 让 media3 按当前「是否被打断」重新决定前台服务状态（暂停期间保留前台通知，结束后交回默认判断）。 */
+    private fun refreshForegroundState() {
+        val session = mediaSession ?: return
+        mainHandler.post { runCatching { onUpdateNotification(session, interrupted) } }
+    }
+
+    private fun registerForegroundWatch() {
+        val app = applicationContext as? Application ?: return
+        val callbacks = object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityResumed(activity: Activity) = onAppForeground()
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+            override fun onActivityStarted(activity: Activity) {}
+            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivityStopped(activity: Activity) {}
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+            override fun onActivityDestroyed(activity: Activity) {}
+        }
+        app.registerActivityLifecycleCallbacks(callbacks)
+        activityCallbacks = callbacks
+    }
+
+    private fun unregisterForegroundWatch() {
+        val app = applicationContext as? Application ?: return
+        activityCallbacks?.let { app.unregisterActivityLifecycleCallbacks(it) }
+        activityCallbacks = null
     }
 
     /** 播放器是否空闲（无播放、无缓冲）；只有空闲时才允许重建缓存。 */

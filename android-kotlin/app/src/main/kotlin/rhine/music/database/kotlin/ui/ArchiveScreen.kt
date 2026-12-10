@@ -2,7 +2,9 @@ package rhine.music.database.kotlin.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.rememberScrollableState
+import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,14 +33,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import rhine.music.database.kotlin.protocol.MusicTrack
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
 /**
  * 莱茵生命竖屏资料库主界面 Overlay（支持全平台统一轨道模型与动态资料库配置槽）。
@@ -62,11 +63,26 @@ fun ArchiveScreen(
     archiveMaskPercent: Int = 50,
     modifier: Modifier = Modifier,
 ) {
+    val density = LocalDensity.current
+    // 一格 ≈ 列表里一行的高度：手指走多少列表就跟着走多少（1:1），松手后按惯性继续滑。
+    val stepPx = with(density) { 46.dp.toPx() }
     var dragAccum by remember { mutableFloatStateOf(0f) }
+    val trackScrollState = rememberScrollableState { delta ->
+        dragAccum += delta
+        val steps = (dragAccum / stepPx).toInt()
+        if (steps != 0) {
+            // scrollable 的 delta 与手指同向（手指上滑为负），取反后与旧手势一致：
+            // 手指上滑 → 选中项下移，列表内容跟着手指走。
+            onScrollStep(-steps)
+            // 余量留在累加器里：慢拖与惯性滑行都不会因为取整而丢步。
+            dragAccum -= steps * stepPx
+        }
+        delta
+    }
 
     LaunchedEffect(selectedIdx, tracks.firstOrNull()?.cacheKey, tracks.size) {
         if (selectedIdx in tracks.indices) {
-            listState.scrollToItem(selectedIdx)
+            listState.animateScrollToItem(selectedIdx)
         } else if (tracks.isNotEmpty()) {
             listState.scrollToItem(0)
         }
@@ -281,28 +297,19 @@ fun ArchiveScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(176.dp)
-                    .pointerInput(tracks.size) {
-                        detectVerticalDragGestures(
-                            onVerticalDrag = { _, dragAmount ->
-                                dragAccum += dragAmount
-                                val stepPx = 56f
-                                if (abs(dragAccum) >= stepPx) {
-                                    val delta = (-dragAccum / stepPx).roundToInt()
-                                    if (delta != 0) {
-                                        onScrollStep(delta)
-                                        dragAccum = 0f
-                                    }
-                                }
-                            },
-                            onDragEnd = { dragAccum = 0f },
-                            onDragCancel = { dragAccum = 0f },
-                        )
-                    },
+                    .scrollable(
+                        state = trackScrollState,
+                        orientation = Orientation.Vertical,
+                    ),
             ) {
                 if (tracks.isEmpty()) {
                     item {
                         Text(
-                            text = "暂无曲目 · 请检查网络连接或登录状态",
+                            text = if (activeTab.dataSource == "current_playlist") {
+                                "当前歌单为空 · 播放任意列表后在此显示"
+                            } else {
+                                "暂无曲目 · 请检查网络连接或登录状态"
+                            },
                             color = colors.muted,
                             fontFamily = fonts.regular,
                             fontSize = 12.sp,

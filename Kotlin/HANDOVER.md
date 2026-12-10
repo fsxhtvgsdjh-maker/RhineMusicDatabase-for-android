@@ -1,13 +1,13 @@
 # 交接文档 · RMDKOTLIN（android-kotlin）
 
-> 更新时间：2026-12-09 21:42
+> 更新时间：2026-12-09 22:25
 > 工作区：`E:/antigravity/upstream-v1.3.25/android-kotlin`（仓库根 `E:/antigravity/upstream-v1.3.25`）
 
 ---
 
 ## 1. 当前状态一句话
 
-RMDKOTLIN V1.9 正式版已签名出包并推送 GitHub（V1.0.0 曾在真机验证通过；V1.1.1 ~ V1.1.5 在 MuMu 模拟器验证；
+RMDKOTLIN V2.0 正式版已签名出包并推送 GitHub（V1.0.0 曾在真机验证通过；V1.1.1 ~ V1.1.5 在 MuMu 模拟器验证；
 V1.1.6 的 QQ / 波点扫码登录修复、V1.1.7 的红心跨平台修复、V1.1.8 的三个缺陷修复与喜欢按钮反馈均已在真机验证；
 V1.1.9 的透明主题、CD 盒透明度与歌曲目录滑动手感、V1.1.10 的发现页 Qt 窄屏改版、
 V1.2.0 的发现页布局优化与雷达歌单标签在 MuMu 模拟器验证；
@@ -23,11 +23,38 @@ V1.9 对照四个 Qt 插件逐项修正 QQ / 网易云 / 波点 / 酷狗 接口�
 并新增「导出已缓存音乐」，修复界面音效在系统流被静音的机型上无声的问题
 （黑块、当前歌单栏、单曲喜欢 / 取消喜欢弹窗、导出已在模拟器验证，界面音效已在真机 NX733J 验证；
 断网续播与歌单收藏成功弹窗未能在模拟器复现）。
+V2.0 修掉酷狗云歌单「拉不到歌单 / 无法收藏 / 新建后不刷新」的问题：根因是响应解析读错了 JSON 键
+（`/v7/get_all_list` 的行在 `data.info` 而不是 `data.list`，`/v4/get_list_all_file_v3` 的行在 `data.songs/songlist/info`），
+并补上酷狗歌单收藏 / 取消收藏的写接口（`/pubsongs/v2/get_other_list_file_nofilt` + `/cloudlist.service/v5/add_list` type=1，
+取消收藏删云歌单里的副本 listid）。已在 MuMu 模拟器验证：我的歌单 / 收藏歌单正常列出、新建歌单成功、
+取轨成功、公开歌单收藏成功。
 **下一步是 Vulkan 后端（尚未开始，有架构前提待决策）与背景架降级着色（见 4.3）**。
 
 ---
 
 ## 2. 本轮已完成
+
+### 2.0 V2.0（2026-12-09）酷狗云歌单解析修复 + 歌单收藏写接口（已发布）
+
+- 版本号提升到 versionCode **130** / versionName **`V2.0`**。
+  Debug：`output/RMDKOTLIN.V2.0-debug.apk`（73,770,260 字节，debug 签名，SHA-256 `05d75d70…5347`）；
+  Release：`output/RMDKOTLIN.V2.0-android-arm64-v8a-signed.apk`（43,739,401 字节，release 签名，
+  SHA-256 `2956dffc…e600`），随本次提交推送 GitHub。
+- **酷狗云歌单拉取**（`KugouApiClient.kt`）：
+  - `parseCloudPlaylists` 之前读 `data.list`，实际行在 `data.info`（兜底 `data.lists`），所以请求成功但永远 0 行 →
+    「我的歌单 / 收藏歌单」全空，新建成功后刷新也看不到。现在按 `info → lists → list` 读取，
+    并按插件对齐 `listid / specialname|listname|list_name|name / count|songcount` 与多个封面字段。
+  - `parseCloudTracks` 同理，之前只读 `data.files`；现在读 `data` / `data.songs` / `data.songlist` / `data.info` / `data.files`，
+    并补齐 hash / 标题 / 歌手 / 专辑 / 封面 / 时长 / `album_audio_id` 的多字段映射。
+  - 两个接口都补了分页（歌单 30/页，曲目 100/页，按 id 去重），并加上 `RhineKugou` 日志便于复测。
+- **酷狗歌单收藏 / 取消收藏**（新增 `subscribeCloudPlaylist` + `PlaylistFavorite` 酷狗分支）：
+  之前直接返回「当前平台暂不支持收藏歌单」。现在收藏 = 先取源歌单 `list_info` 再以 `type=1` 复制进云歌单；
+  取消收藏 = 删云歌单里那份副本的 `listid`。公开歌单的 `id` 改用 `gid`（`global_collection_id`），
+  `MusicPlaylistSummary` 新增 `specialId` 供取轨使用。
+- 验证（MuMu 模拟器 `127.0.0.1:16384`）：`cloudPlaylists rows=4` → 我的歌单 3 个 + 收藏歌单 1 个；
+  打开收藏歌单 `cloudTracks rows=40`；新建歌单 `createCloud status=1 code=0` 且列表刷新；
+  公开歌单收藏 `subscribe status=1 code=0`。
+- 全量单测通过。
 
 ### 2.0 V1.9（2026-12-09）四平台接口对照插件逐项修正 + 长歌单名压红心修复 + 导出已缓存音乐（已发布）
 
@@ -654,6 +681,14 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 
 ### 4.4 正式包状态
 
+**V2.0（versionCode 130）**：
+- Debug：`output/RMDKOTLIN.V2.0-debug.apk`（73,770,260 字节，debug 签名，
+  包 SHA-256 `05d75d7071cebe319f998b30053618193c0bd3de0dafef4a3b8a976a3d9a5347`）。
+- Release：`output/RMDKOTLIN.V2.0-android-arm64-v8a-signed.apk`（43,739,401 字节，release 签名
+  `CN=RMDKOTLIN, OU=Rhine Lab, O=Rhine Lab, C=CN`，证书 SHA-256 `2936b1d9…e3d70a`，可直接覆盖升级；
+  包 SHA-256 `2956dffc02aee56849df5e32db9d9642fe304785cdcff31dcfd1d8d9a197e600`），已推送 GitHub。
+- 全量单测通过。
+
 **V1.9（versionCode 129）**：
 - Debug：`output/RMDKOTLIN.V1.9-debug.apk`（74,797,714 字节，debug 签名，
   包 SHA-256 `685d561fca302c6c8e5dc22e8aed3f6e42d8afd7b3d66fb94a696d316c4bb445`）。
@@ -673,15 +708,15 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 上一版：`output/RMDKOTLIN.V1.7-android-arm64-v8a-signed.apk`（43,673,865 字节，versionCode 127 / V1.7，
 包 SHA-256 `8b21d549…90386a`）
 
-### 4.5 酷狗云歌单接口未闭环（V1.8 未决）
+### 4.5 酷狗云歌单接口未闭环（V1.8 未决，**V2.0 已闭环**）
 
 - 现象：登录酷狗后「我的歌单 / 收藏歌单」仍为空，新建歌单失败，服务端 `error_code=30227`。
+- **V2.0 结论**：30227 不是主因——请求一直是成功的（`status=1 code=0`），真正的缺陷是响应解析读错了 JSON 键
+  （`data.list` vs `data.info`、`data.files` vs `data.songs/songlist/info`）。修正解析并补上分页后，
+  我的歌单 / 收藏歌单 / 取轨 / 新建 / 收藏全部在 MuMu 模拟器验证通过。
 - 已完成：设备注册（成功拿到 dfid）、请求形态与 Qt 插件逐项对齐、设备指纹与登录 Cookie 持久化、退出后重新登录复测。
-- 待查方向（建议抓包对照酷狗 App）：`mid` 的真实算法（插件用 `KUGOU_API_MID` + WebGL 指纹，不是 md5(guid)）、
-  登录响应带回来的完整 Cookie 集合、`total_ver` 与 `type` 的真实取值。
-- 未决：本轮**是否回退**酷狗云歌单相关代码（`KugouApiClient` 的 `fetchCloudPlaylists` / `fetchCloudPlaylistTracks` /
-  `createCloudPlaylist` / `deleteCloudPlaylist` / `ensureDeviceId`，以及 `MusicPlaylistSummary.accountPlaylist` 与
-  `MainActivity` 里的酷狗接线），只发「波点歌单曲目」修复版 V1.8。
+- 仍可继续核对的点（不影响当前功能）：`mid` 的真实算法（插件用 `KUGOU_API_MID` + WebGL 指纹，不是 md5(guid)）、
+  登录响应带回来的完整 Cookie 集合。
 ---
 
 ## 5. 关键坑（踩过的，别再踩）

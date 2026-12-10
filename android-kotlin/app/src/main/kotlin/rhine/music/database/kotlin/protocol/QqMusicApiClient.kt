@@ -42,6 +42,9 @@ class QqMusicApiClient(
         val bitmap: Bitmap?,
     )
 
+    /** 加密后的 uin（登录响应的 `encryptUin`）：收藏歌单等接口要它，老凭据里没有就为空。 */
+    private var euin: String = ""
+
     @Synchronized
     fun setCredentialCookie(cookie: String) {
         rawCookie = cookie.trim()
@@ -50,6 +53,7 @@ class QqMusicApiClient(
         musicKey = parsed["qm_keyst"].orEmpty()
             .ifBlank { parsed["qqmusic_key"].orEmpty() }
             .ifBlank { parsed["musickey"].orEmpty() }
+        euin = parsed["euin"].orEmpty()
     }
 
     @Synchronized
@@ -148,7 +152,18 @@ class QqMusicApiClient(
         )
         if (req.optInt("code", -1) != 0) return null
         val data = req.optJSONObject("data") ?: return null
-        // 不同版本返回结构不一：优先取布尔字段，其次在数组里找同 mid 的条目。
+        // 官方返回结构：data.m_fan = { "<songmid>": true/false }（对标插件 decode）。
+        data.optJSONObject("m_fan")?.let { fan ->
+            if (fan.has(songMid)) {
+                return when (val v = fan.opt(songMid)) {
+                    is Boolean -> v
+                    is Number -> v.toInt() != 0
+                    is String -> v == "1" || v.equals("true", ignoreCase = true)
+                    else -> null
+                }
+            }
+        }
+        // 兼容其它版本：布尔字段或数组里找同 mid 的条目。
         data.optBoolean("isFan", false).let { if (data.has("isFan")) return it }
         val arr = data.optJSONArray("v_songMid") ?: data.optJSONArray("list") ?: return null
         for (i in 0 until arr.length()) {
@@ -190,6 +205,7 @@ class QqMusicApiClient(
                     coverUrl = cover,
                     trackCount = totalNum,
                     platform = MusicPlatform.QQ,
+                    isChart = true,
                 )
             }
         }
@@ -275,19 +291,191 @@ class QqMusicApiClient(
     }
 
     /**
-     * 歌单曲目（legacy fcg_v8_playlist_read 接口，失败时返回空列表）。
+     * 歌单曲目：走 `music.srfDissInfo.aiDissInfo / uniform_get_Dissinfo`（按 tid 分页读取）。
+     * 旧的 `fcg_v8_playlist_read.fcg` 已下线，表现为「歌单打开是 0 首」。
      */
     override suspend fun fetchPlaylistTracks(playlistId: String): List<MusicTrack> = withContext(Dispatchers.IO) {
-        val id = playlistId.trim()
-        if (id.isEmpty()) return@withContext emptyList()
-        val url = "https://c.y.qq.com/q/base/fcgi-bin/fcg_v8_playlist_read.fcg" +
-            "?disstid=$id&format=json&inCharset=utf8&outCharset=utf-8"
-        val body = runCatching { getJsonText(url) }.getOrDefault("")
-        if (body.isBlank()) return@withContext emptyList()
-        val data = runCatching { JSONObject(body).optJSONObject("data") }.getOrNull()
-            ?: return@withContext emptyList()
-        val arr = data.optJSONArray("songlist") ?: return@withContext emptyList()
-        parseMusicuSongs(arr)
+        val tid = playlistId.trim().toLongOrNull() ?: return@withContext emptyList()
+        val out = ArrayList<MusicTrack>()
+        var begin = 0
+        while (true) {
+            val data = runCatching {
+                callMusicuWeb(
+                    "music.srfDissInfo.aiDissInfo",
+                    "uniform_get_Dissinfo",
+                    JSONObject()
+                        .put("disstid", tid)
+                        .put("song_begin", begin)
+                        .put("song_num", 500)
+                        .put("ctx", 1)
+                        .put("tag", 1),
+                )
+            }.getOrNull() ?: break
+            val page = data.optJSONArray("songlist") ?: break
+            if (page.length() == 0) break
+            out += parseMusicuSongs(page)
+            begin += page.length()
+            val total = data.optInt("total_song_num", 0)
+            if (!data.optBoolean("hasmore", false) || (total > 0 && begin >= total)) break
+        }
+        out
+    }
+
+    /** 用户自己的歌单：自建 + 收藏（「我的歌单」页用）。 */
+    suspend fun fetchMyPlaylists(): List<MusicPlaylistSummary> =
+        (fetchCreatedPlaylists() + fetchFavedPlaylists()).distinctBy { it.id }
+
+    /** 自建歌单（`PlaylistBaseRead/GetPlaylistByUin`）。统一用 tid 作 id，详情接口要的是 `disstid`。 */
+    suspend fun fetchCreatedPlaylists(): List<MusicPlaylistSummary> = withContext(Dispatchers.IO) {
+        if (!hasCredential()) return@withContext emptyList()
+        val arr = runCatching {
+            callMusicuWeb(
+                "music.musicasset.PlaylistBaseRead",
+                "GetPlaylistByUin",
+                JSONObject().put("uin", uin).put("bWithoutStatus", false),
+            )
+        }.getOrNull()?.optJSONArray("v_playlist") ?: return@withContext emptyList()
+        val out = ArrayList<MusicPlaylistSummary>(arr.length())
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val tid = item.optLong("tid", 0L)
+            if (tid <= 0L) continue
+            out += MusicPlaylistSummary(
+                id = tid.toString(),
+                title = item.optString("dirName").ifBlank { "未命名歌单" },
+                creator = "QQ 音乐 · 自建歌单",
+                coverUrl = item.optString("picUrl").replace("http://", "https://"),
+                trackCount = item.optInt("songNum", 0),
+                platform = MusicPlatform.QQ,
+            )
+        }
+        out
+    }
+
+    /** 收藏的歌单（`PlaylistFavRead/CgiGetPlaylistFavInfo`，需要登录时的 `euin`）。 */
+    suspend fun fetchFavedPlaylists(): List<MusicPlaylistSummary> = withContext(Dispatchers.IO) {
+        if (!hasCredential() || euin.isBlank()) return@withContext emptyList()
+        val arr = runCatching {
+            callMusicuWeb(
+                "music.musicasset.PlaylistFavRead",
+                "CgiGetPlaylistFavInfo",
+                JSONObject().put("uin", euin).put("offset", 0).put("size", 100),
+            )
+        }.getOrNull()?.optJSONArray("v_list") ?: return@withContext emptyList()
+        val out = ArrayList<MusicPlaylistSummary>(arr.length())
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val tid = item.optLong("tid", 0L).takeIf { it > 0L } ?: item.optLong("id", 0L)
+            if (tid <= 0L) continue
+            out += MusicPlaylistSummary(
+                id = tid.toString(),
+                title = item.optString("name").ifBlank { item.optString("dirName") }.ifBlank { "未命名歌单" },
+                creator = item.optString("creator").ifBlank { "QQ 音乐 · 收藏歌单" },
+                coverUrl = item.optString("picUrl").ifBlank { item.optString("cover") }
+                    .replace("http://", "https://"),
+                trackCount = item.optInt("songNum", item.optInt("songnum", 0)),
+                platform = MusicPlatform.QQ,
+            )
+        }
+        out
+    }
+
+    /** 收藏 / 取消收藏歌单（`PlaylistFavWrite` 的 FavPlaylist / CancelFavPlaylist，写接口走官方 Android 身份）。 */
+    suspend fun setPlaylistFavorited(tid: String, favorited: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!hasCredential()) return@withContext Result.failure(IllegalStateException("请先登录 QQ 音乐"))
+        val id = tid.trim().toLongOrNull()
+            ?: return@withContext Result.failure(IllegalArgumentException("歌单 id 无效"))
+        val resp = runCatching {
+            callMusicuRaw(
+                "music.musicasset.PlaylistFavWrite",
+                if (favorited) "FavPlaylist" else "CancelFavPlaylist",
+                JSONObject().put("uin", uin).put("v_playlistId", JSONArray().put(id)),
+                androidAuth = true,
+            )
+        }.getOrNull() ?: return@withContext Result.failure(IllegalStateException("网络请求失败"))
+        if (resp.optInt("code", -1) != 0) {
+            return@withContext Result.failure(
+                IllegalStateException(resp.optString("msg").ifBlank { "操作失败（code=${resp.optInt("code", -1)}）" }),
+            )
+        }
+        Result.success(Unit)
+    }
+
+    /**
+     * 删除自建歌单（`PlaylistBaseWrite/DelPlaylist`，参数要 dirId）：先按 tid 反查 dirId，系统歌单（201–206）拒绝删除。
+     */
+    suspend fun deletePlaylist(tid: String): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!hasCredential()) return@withContext Result.failure(IllegalStateException("请先登录 QQ 音乐"))
+        val dirId = createdDirIdOf(tid.trim())
+            ?: return@withContext Result.failure(IllegalStateException("未找到这个自建歌单"))
+        if (dirId in 201..206) {
+            return@withContext Result.failure(IllegalStateException("系统歌单不能删除"))
+        }
+        val resp = runCatching {
+            callMusicuRaw(
+                "music.musicasset.PlaylistBaseWrite",
+                "DelPlaylist",
+                JSONObject().put("dirId", dirId),
+                androidAuth = true,
+            )
+        }.getOrNull() ?: return@withContext Result.failure(IllegalStateException("网络请求失败"))
+        if (resp.optInt("code", -1) != 0) {
+            return@withContext Result.failure(
+                IllegalStateException(resp.optString("msg").ifBlank { "删除失败（code=${resp.optInt("code", -1)}）" }),
+            )
+        }
+        Result.success(Unit)
+    }
+
+    /** 按 tid 查自建歌单的 dirId（删除接口只认 dirId）。 */
+    private suspend fun createdDirIdOf(tid: String): Int? {
+        val arr = runCatching {
+            callMusicuWeb(
+                "music.musicasset.PlaylistBaseRead",
+                "GetPlaylistByUin",
+                JSONObject().put("uin", uin).put("bWithoutStatus", false),
+            )
+        }.getOrNull()?.optJSONArray("v_playlist") ?: return null
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            if (item.optLong("tid", 0L).toString() == tid) return item.optInt("dirId", 0).takeIf { it > 0 }
+        }
+        return null
+    }
+
+    /**
+     * 歌单类读取走 y.qq.com 网页的 `comm`（`ct=24` / `cv=4747474` / `g_tk=hash33(musickey)`）；
+     * 写接口仍走 [callMusicuRaw] 的官方 Android 身份。
+     */
+    private fun callMusicuWeb(module: String, method: String, param: JSONObject): JSONObject {
+        val gTk = hash33(musicKey, 5381).toString()
+        val comm = JSONObject()
+            .put("needNewCode", 1)
+            .put("notice", 0)
+            .put("platform", "yqq.json")
+            .put("cv", 4747474)
+            .put("ct", 24)
+            .put("format", "json")
+            .put("inCharset", "utf-8")
+            .put("outCharset", "utf-8")
+            .put("uin", uin)
+            .put("g_tk", gTk)
+            .put("g_tk_new_20200303", gTk)
+        val payload = JSONObject()
+            .put("comm", comm)
+            .put("req_0", JSONObject().put("module", module).put("method", method).put("param", param))
+        val req = Request.Builder()
+            .url(musicuUrl)
+            .header("Cookie", "uin=$uin; qqmusic_uin=$uin; qm_keyst=$musicKey; qqmusic_key=$musicKey")
+            .header("Referer", "https://y.qq.com/")
+            .header("User-Agent", WEB_USER_AGENT)
+            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+        client.newCall(req).execute().use { res ->
+            val raw = res.body?.string().orEmpty()
+            if (!raw.trimStart().startsWith("{")) return JSONObject()
+            return JSONObject(raw).optJSONObject("req_0")?.optJSONObject("data") ?: JSONObject()
+        }
     }
 
     /**
@@ -635,7 +823,8 @@ class QqMusicApiClient(
         val mid = data.optLong("musicid", 0L)
         val mkey = data.optString("musickey")
         if (mid <= 0L || mkey.isBlank()) return ""
-        return "uin=$mid; qm_keyst=$mkey"
+        val encryptedUin = data.optString("encryptUin")
+        return if (encryptedUin.isBlank()) "uin=$mid; qm_keyst=$mkey" else "uin=$mid; qm_keyst=$mkey; euin=$encryptedUin"
     }
 
     private fun callMusicu(module: String, method: String, param: JSONObject): JSONObject =
@@ -693,7 +882,8 @@ class QqMusicApiClient(
             )
 
         val cookieHeader = if (hasCredential()) {
-            "uin=o$uin; qm_keyst=$musicKey; qqmusic_key=$musicKey"
+            // 对标插件 credentialCookieHeader：uin/qqmusic_uin 都是数字 musicid。
+            "uin=$uin; qqmusic_uin=$uin; qm_keyst=$musicKey; qqmusic_key=$musicKey"
         } else {
             "tmeLoginType=-1"
         }
@@ -716,6 +906,8 @@ class QqMusicApiClient(
 
     companion object {
         private const val FAV_WRITE_MODULE = "music.musicasset.PlaylistDetailWrite"
+        private const val WEB_USER_AGENT =
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
         /** "我喜欢"在 QQ 音乐里是系统歌单 201（202–206 是其它系统歌单）。 */
         private const val FAV_DIR_ID = 201
@@ -855,14 +1047,22 @@ class QqMusicApiClient(
                 if (id.isBlank()) continue
                 val cover = obj.optString("pic")
                     .ifBlank { obj.optString("picUrl") }
+                    .ifBlank { obj.optString("imgurl") }
                     .ifBlank { obj.optString("logo") }
                     .replace("http://", "https://")
+                val creatorObj = obj.optJSONObject("creator")
+                val creator = obj.optString("creator_name")
+                    .ifBlank { obj.optString("nickname") }
+                    .ifBlank { creatorObj?.optString("name").orEmpty() }
+                    .ifBlank { creatorObj?.optString("nick").orEmpty() }
+                    .ifBlank { "QQ 音乐" }
                 out += MusicPlaylistSummary(
                     id = id,
                     title = obj.optString("dissname").ifBlank { obj.optString("name") }.ifBlank { "未命名歌单" },
-                    creator = obj.optString("creator_name").ifBlank { obj.optString("nickname") }.ifBlank { "QQ 音乐" },
+                    creator = creator,
                     coverUrl = cover,
-                    trackCount = obj.optInt("song_num", obj.optInt("songnum", 0)),
+                    // 桌面端检索返回的是 song_count；旧字段保留兜底。
+                    trackCount = obj.optInt("song_count", obj.optInt("song_num", obj.optInt("songnum", 0))),
                     platform = MusicPlatform.QQ,
                 )
             }

@@ -2,6 +2,7 @@ package rhine.music.database.kotlin.scene3d
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -64,7 +65,7 @@ class OpticalArchiveRenderer(
     @Volatile
     var onInvalidate: (() -> Unit)? = null
 
-    /** 触发一次重绘：封面 / 标签是异步到达的，不触发就会出现「封面不刷新」。 */
+    /** 触发一次重绘：封面是异步到达的，不触发就会出现「封面不刷新」。 */
     private fun requestRedraw() {
         val callback = onInvalidate ?: return
         runCatching { callback() }
@@ -144,6 +145,34 @@ class OpticalArchiveRenderer(
     private var profileLastFrameAt = 0L
 
     @Volatile
+    private var glassThemeState: Boolean = false
+
+    /**
+     * 归档场景主题：false = 莱茵，true = 透明（玻璃）。
+     * 独立于「界面配色」；资产或着色器缺失时自动退回莱茵。
+     */
+    var glassTheme: Boolean
+        get() = glassThemeState
+        set(value) {
+            glassThemeState = value
+            requestRedraw()
+        }
+
+    @Volatile
+    private var glassBoxOpacityState: Float = 1f
+
+    /**
+     * 透明主题 CD 盒外盖的不透明度系数：1 = 默认观感，0 = 完全通透，越大盒体越实。
+     * 宿主按「CD 盒透明度」设置换算：60% → 1，0% → 2.5，100% → 0。
+     */
+    var glassBoxOpacity: Float
+        get() = glassBoxOpacityState
+        set(value) {
+            glassBoxOpacityState = value
+            requestRedraw()
+        }
+
+    @Volatile
     private var archiveMaskAlphaState: Float = 0.50f
 
     /** 归档遮罩透明度。 */
@@ -216,6 +245,26 @@ class OpticalArchiveRenderer(
     private var discHubVbo = 0
     private var discHubCount = 0
     private var quadVao = 0
+
+    // ---- 透明（玻璃）主题：与莱茵主题完全隔离的一套资产 / 着色器 / 缓冲 ----
+
+    private var glassAssets: GlassAssets? = null
+    private var glassProgram = 0
+    private var glassVao = 0
+    private var glassVbo = 0
+    private var glassEbo = 0
+    private var glassAtlasTex = 0
+
+    /** 封条默认底色（上游透明主题的 defaultSpineColor）。 */
+    private val defaultSealColor = floatArrayOf(239f / 255f, 236f / 255f, 231f / 255f)
+
+    /** 封面键 → 由封面平均色算出的封条底色；与 coverTexBySong 同步淘汰。 */
+    private val sealColorBySong = object : LinkedHashMap<Int, FloatArray>(72, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, FloatArray>): Boolean = size > 64
+    }
+
+    /** 「当前曲目」封面的封条底色。 */
+    private var activeSealColor: FloatArray? = null
 
     private var surfaceAtlasTex = 0
     private var lightAtlasTex = 0
@@ -439,6 +488,8 @@ class OpticalArchiveRenderer(
         activeCoverTex = 0
         coverTexBySong.clear()
         uploadedCoverRefs.clear()
+        sealColorBySong.clear()
+        activeSealColor = null
         activeCoverRef = null
         clearCoversRequested = false
         coverTexturesLost = true
@@ -491,6 +542,16 @@ class OpticalArchiveRenderer(
             controller.trackCount = 30
         }
 
+        // 透明主题资产：任何一项缺失都只让透明主题不可用，绝不让启动路径硬失败。
+        glassAssets = GlassAssets.load(context.assets)
+        glassProgram = 0
+        glassVao = 0
+        glassVbo = 0
+        glassEbo = 0
+        glassAtlasTex = 0
+        sealColorBySong.clear()
+        activeSealColor = null
+
         // 标签位图要用随包字体（RhineMiSans）：先装字体。
         LabelGlyphs.attach(context)
         // 上下文重建后所有纹理句柄都失效，按已登记的内容重新生成一遍。
@@ -507,7 +568,22 @@ class OpticalArchiveRenderer(
             Log.e(TAG, "机架精简着色器创建失败，机架退回完整表面着色器", error)
             rackProgram = 0
         }
+        glassAssets?.let { glass ->
+            runCatching {
+                glassProgram = createProgram(OpticalShaders.GLASS_VERT, OpticalShaders.GLASS_FRAG)
+            }.onFailure { error ->
+                Log.e(TAG, "透明主题着色器创建失败，退回莱茵主题", error)
+                glassProgram = 0
+            }
+            if (glassProgram != 0) {
+                runCatching { createGlassResources(glass) }.onFailure { error ->
+                    Log.e(TAG, "透明主题资源创建失败，退回莱茵主题", error)
+                    glassProgram = 0
+                }
+            }
+        }
         // TAA / FSR 的着色器按需创建（见 ensurePostPrograms），不在启动时无条件编译：
+
         // 某个后处理着色器在个别驱动上编译失败时，不能连带让整个应用起不来。
         taaProgram = 0
         easuProgram = 0
@@ -640,7 +716,9 @@ class OpticalArchiveRenderer(
             jitterPhase = 0
             snap.projection
         }
-        uploadGlobals(snap, projection)
+        val glass = glassAssets
+        val useGlass = glassTheme && glass != null && glassProgram != 0
+        uploadGlobals(snap, projection, useGlass)
         val unjitteredViewProj = snap.projection * snap.view
         val prof = profilingEnabled
         var tp = if (prof) System.nanoTime() else 0L
@@ -649,38 +727,42 @@ class OpticalArchiveRenderer(
         // 1. 离屏 HDR 场景绘制
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboId)
         GLES30.glViewport(0, 0, fboWidth, fboHeight)
-        GLES30.glClearColor(
-            snap.backgroundColor.x,
-            snap.backgroundColor.y,
-            snap.backgroundColor.z,
-            1f,
-        )
+        // 清屏色必须与雾色一致：远处背景架会淡入雾色，若清屏用更暗的 background，
+        // 深色主题下架体轮廓会在天空上露出一圈锯齿状黑块（上游 Qt 的黑块同源）。
+        // 透明主题的玻璃场景沿用原来的 background 清屏。
+        val clear = if (useGlass) snap.backgroundColor else snap.fogColor
+        GLES30.glClearColor(clear.x, clear.y, clear.z, 1f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
 
-        GLES30.glUseProgram(surfaceProgram)
-        GLES30.glBindBufferBase(GLES30.GL_UNIFORM_BUFFER, 0, globalUbo)
-        GLES30.glBindBufferBase(GLES30.GL_UNIFORM_BUFFER, 1, surfaceUbo)
+        if (useGlass) {
+            // 透明主题：独立的一套模型 / 着色器 / 图集，与莱茵主题互不干扰。
+            drawGlassScene(glass!!, snap)
+        } else {
+            GLES30.glUseProgram(surfaceProgram)
+            GLES30.glBindBufferBase(GLES30.GL_UNIFORM_BUFFER, 0, globalUbo)
+            GLES30.glBindBufferBase(GLES30.GL_UNIFORM_BUFFER, 1, surfaceUbo)
 
-        bindTexture(GLES30.GL_TEXTURE2, GLES30.GL_TEXTURE_2D, surfaceAtlasTex)
-        bindTexture(GLES30.GL_TEXTURE3, GLES30.GL_TEXTURE_3D, lightAtlasTex)
-        bindTexture(GLES30.GL_TEXTURE4, GLES30.GL_TEXTURE_2D, whiteTex)
-        bindTexture(GLES30.GL_TEXTURE5, GLES30.GL_TEXTURE_2D, placeholderCoverTex)
-        bindTexture(GLES30.GL_TEXTURE6, GLES30.GL_TEXTURE_2D, normalAtlasTex)
+            bindTexture(GLES30.GL_TEXTURE2, GLES30.GL_TEXTURE_2D, surfaceAtlasTex)
+            bindTexture(GLES30.GL_TEXTURE3, GLES30.GL_TEXTURE_3D, lightAtlasTex)
+            bindTexture(GLES30.GL_TEXTURE4, GLES30.GL_TEXTURE_2D, whiteTex)
+            bindTexture(GLES30.GL_TEXTURE5, GLES30.GL_TEXTURE_2D, placeholderCoverTex)
+            bindTexture(GLES30.GL_TEXTURE6, GLES30.GL_TEXTURE_2D, normalAtlasTex)
 
-        GLES30.glEnable(GLES30.GL_DEPTH_TEST)
-        GLES30.glDepthFunc(GLES30.GL_LEQUAL)
-        GLES30.glFrontFace(GLES30.GL_CW)
+            GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+            GLES30.glDepthFunc(GLES30.GL_LEQUAL)
+            GLES30.glFrontFace(GLES30.GL_CW)
 
-        // 1a. 地板
-        drawFloor(snap)
-        if (prof) tp = profileMark(1, tp)
+            // 1a. 地板
+            drawFloor(snap)
+            if (prof) tp = profileMark(1, tp)
 
-        // 1b. 背景密集 CD 架实例化不透明绘制（Frosted / Ivory / Diffuser）
-        drawRackInstances(loaded, snap)
-        if (prof) tp = profileMark(2, tp)
+            // 1b. 背景密集 CD 架实例化不透明绘制（Frosted / Ivory / Diffuser）
+            drawRackInstances(loaded, snap)
+            if (prof) tp = profileMark(2, tp)
 
-        // 1c. 前景焦点列 CD 盒（保留完整细节 + 半透明磨砂玻璃 + 旋转封面圆盘）
-        drawHeroActors(loaded, snap)
+            // 1c. 前景焦点列 CD 盒（保留完整细节 + 半透明磨砂玻璃 + 旋转封面圆盘）
+            drawHeroActors(loaded, snap)
+        }
         if (prof) tp = profileMark(3, tp)
 
         // 2. 后处理与呈现
@@ -785,14 +867,19 @@ class OpticalArchiveRenderer(
                 coverTexBySong.clear()
             }
             uploadedCoverRefs.clear()
+            sealColorBySong.clear()
+            activeSealColor = null
             activeCoverRef = null
         }
         pendingCoverBitmap?.let { bmp ->
             pendingCoverBitmap = null
-            // 同一张位图（宿主封面缓存命中）重复投递时不重传。
-            if (!bmp.isRecycled && !(activeCoverTex != 0 && activeCoverRef?.get() === bmp)) {
-                activeCoverTex = uploadBitmapToGlTexture(activeCoverTex, bmp)
-                activeCoverRef = java.lang.ref.WeakReference(bmp)
+            if (!bmp.isRecycled) {
+                activeSealColor = averageColor(bmp)
+                // 同一张位图（宿主封面缓存命中）重复投递时不重传。
+                if (!(activeCoverTex != 0 && activeCoverRef?.get() === bmp)) {
+                    activeCoverTex = uploadBitmapToGlTexture(activeCoverTex, bmp)
+                    activeCoverRef = java.lang.ref.WeakReference(bmp)
+                }
             }
         }
         // 每帧只上传有限张：切换栏位时的封面洪峰摊到后面几帧，不让单帧卡住。
@@ -805,6 +892,7 @@ class OpticalArchiveRenderer(
             val existing = coverTexBySong[coverId] ?: 0
             coverTexBySong[coverId] = uploadBitmapToGlTexture(existing, bmp)
             uploadedCoverRefs[coverId] = java.lang.ref.WeakReference(bmp)
+            sealColorBySong[coverId] = averageColor(bmp)
             uploads++
         }
         if (pendingSongCovers.isNotEmpty()) requestRedraw()
@@ -941,9 +1029,17 @@ class OpticalArchiveRenderer(
         GLES30.glDrawArraysInstanced(GLES30.GL_TRIANGLES, 0, 6, 1)
     }
 
-    private fun drawRackInstances(loaded: BakedAssets, snap: SceneFrameSnapshot) {
+    /**
+     * 把背景架实例按「到相机由近到远」排序后写进实例缓冲并上传，返回实例数。
+     * 莱茵主题与透明主题共用这一份排序结果。
+     */
+    /**
+     * 上传背景架实例。[modeOverride] 非空时把实例 mode 通道整批改写——透明主题的封条
+     * 需要上游那套「mode 传递封条明灭」的取值，而同一批实例还要喂给不读 mode 的盘片与外盖。
+     */
+    private fun uploadRackInstances(snap: SceneFrameSnapshot, modeOverride: Float? = null): Int {
         val count = snap.rackInstances.instanceCount
-        if (count <= 0) return
+        if (count <= 0) return 0
 
         val requiredFloats = count * FLOATS_PER_INSTANCE
         if (rackInstanceBuffer.capacity() < requiredFloats) {
@@ -972,12 +1068,22 @@ class OpticalArchiveRenderer(
             for (k in 0 until count) {
                 val i = (rackSortKeys[k] and 0xFFFFFFFFL).toInt()
                 rackInstanceBuffer.put(matrices, i * 16, 16)
-                rackInstanceBuffer.put(states, i * 4, 4)
+                if (modeOverride == null) {
+                    rackInstanceBuffer.put(states, i * 4, 4)
+                } else {
+                    rackInstanceBuffer.put(states, i * 4, 3)
+                    rackInstanceBuffer.put(modeOverride)
+                }
             }
         } else {
             for (i in 0 until count) {
                 rackInstanceBuffer.put(matrices, i * 16, 16)
-                rackInstanceBuffer.put(states, i * 4, 4)
+                if (modeOverride == null) {
+                    rackInstanceBuffer.put(states, i * 4, 4)
+                } else {
+                    rackInstanceBuffer.put(states, i * 4, 3)
+                    rackInstanceBuffer.put(modeOverride)
+                }
             }
         }
         rackInstanceBuffer.flip()
@@ -989,6 +1095,12 @@ class OpticalArchiveRenderer(
             rackInstanceBuffer,
             GLES30.GL_DYNAMIC_DRAW,
         )
+        return count
+    }
+
+    private fun drawRackInstances(loaded: BakedAssets, snap: SceneFrameSnapshot) {
+        val count = uploadRackInstances(snap)
+        if (count <= 0) return
 
         GLES30.glDepthMask(true)
         GLES30.glDisable(GLES30.GL_BLEND)
@@ -1216,6 +1328,271 @@ class OpticalArchiveRenderer(
         GLES30.glDepthMask(true)
     }
 
+    // ------------------------------------------------------------------
+    // 透明（玻璃）主题
+    // ------------------------------------------------------------------
+
+    /** 封条底色：封面 8×8 网格的平均色（sRGB 0..1）。 */
+    private fun averageColor(bitmap: Bitmap): FloatArray {
+        val steps = 8
+        var r = 0f
+        var g = 0f
+        var b = 0f
+        var count = 0
+        for (iy in 0 until steps) {
+            val y = (((iy + 0.5f) / steps) * bitmap.height).toInt().coerceIn(0, bitmap.height - 1)
+            for (ix in 0 until steps) {
+                val x = (((ix + 0.5f) / steps) * bitmap.width).toInt().coerceIn(0, bitmap.width - 1)
+                val px = bitmap.getPixel(x, y)
+                r += Color.red(px)
+                g += Color.green(px)
+                b += Color.blue(px)
+                count++
+            }
+        }
+        if (count == 0) return defaultSealColor
+        return floatArrayOf(r / count / 255f, g / count / 255f, b / count / 255f)
+    }
+
+    /** 该卡片的封条底色：自己的封面优先，选中卡片回落到「当前曲目」。 */
+    private fun sealColorFor(actor: CardActorState): FloatArray {
+        if (actor.coverId >= 0) sealColorBySong[actor.coverId]?.let { return it }
+        if (actor.isSelected) activeSealColor?.let { return it }
+        return defaultSealColor
+    }
+
+    private fun createGlassResources(glass: GlassAssets) {
+        val ids = IntArray(3)
+        GLES30.glGenVertexArrays(1, ids, 0)
+        glassVao = ids[0]
+        GLES30.glGenBuffers(2, ids, 1)
+        glassVbo = ids[1]
+        glassEbo = ids[2]
+        GLES30.glBindVertexArray(glassVao)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, glassVbo)
+        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, glass.vertices.remaining(), glass.vertices, GLES30.GL_STATIC_DRAW)
+        setupVertexAttribs()
+        GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, glassEbo)
+        GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, glass.indices.remaining(), glass.indices, GLES30.GL_STATIC_DRAW)
+        GLES30.glBindVertexArray(0)
+
+        val atlas = BitmapFactory.decodeByteArray(glass.atlasPng, 0, glass.atlasPng.size)
+            ?: throw IllegalStateException("glass-surface.png 解码失败")
+        // GLUtils.texImage2D 不翻转：位图顶行落在 v = 0，与玻璃着色器的图集布局一致。
+        glassAtlasTex = uploadBitmapToGlTexture(0, atlas)
+        atlas.recycle()
+    }
+
+    /**
+     * 透明主题的材质块。玻璃材质（type 15）按上游约定复用空闲参数：
+     * physical.x 存盘面外半径平方，attenuation 存盘面圆心 xy 与后 / 前 z，optics.w 存封面权重；
+     * emission.y 存 CD 盒外盖的不透明度系数（1 = 默认观感）。
+     */
+    private fun uploadGlassSurface(
+        part: PartMeta,
+        type: Float,
+        coverWeight: Float = 0f,
+        discPlane: FloatArray? = null,
+        discRadiusSquared: Float = 0f,
+        cosDisc: Float = 1f,
+        sinDisc: Float = 0f,
+        instanced: Float = 0f,
+        heroFlag: Float = 0f,
+        sealColor: FloatArray? = null,
+        boxOpacity: Float = 1f,
+    ) {
+        surfaceFloats[0] = sealColor?.get(0) ?: part.colorR
+        surfaceFloats[1] = sealColor?.get(1) ?: part.colorG
+        surfaceFloats[2] = sealColor?.get(2) ?: part.colorB
+        surfaceFloats[3] = part.alpha
+        surfaceFloats[4] = if (type == 15f) discRadiusSquared else part.roughness
+        surfaceFloats[5] = part.metalness
+        surfaceFloats[6] = part.transmission
+        surfaceFloats[7] = part.thickness
+        surfaceFloats[8] = part.ior
+        surfaceFloats[9] = 2f
+        surfaceFloats[10] = 0f
+        surfaceFloats[11] = coverWeight
+        if (discPlane != null) {
+            surfaceFloats[12] = discPlane[0]
+            surfaceFloats[13] = discPlane[1]
+            surfaceFloats[14] = discPlane[2]
+            surfaceFloats[15] = discPlane[3]
+        } else {
+            surfaceFloats[12] = 1f
+            surfaceFloats[13] = 1f
+            surfaceFloats[14] = 1f
+            surfaceFloats[15] = 0f
+        }
+        surfaceFloats[16] = 0f
+        surfaceFloats[17] = 0f
+        surfaceFloats[18] = cosDisc
+        surfaceFloats[19] = sinDisc
+        surfaceFloats[20] = type
+        surfaceFloats[21] = 0f
+        surfaceFloats[22] = 0f
+        surfaceFloats[23] = 0f
+        surfaceFloats[24] = part.colorR
+        surfaceFloats[25] = part.colorG
+        surfaceFloats[26] = part.colorB
+        surfaceFloats[27] = instanced
+        surfaceFloats[28] = heroFlag
+        surfaceFloats[29] = boxOpacity
+        surfaceFloats[30] = 0f
+        surfaceFloats[31] = 0f
+
+        surfaceBuffer.clear()
+        surfaceBuffer.put(surfaceFloats)
+        surfaceBuffer.flip()
+        GLES30.glBindBuffer(GLES30.GL_UNIFORM_BUFFER, surfaceUbo)
+        GLES30.glBufferSubData(GLES30.GL_UNIFORM_BUFFER, 0, 32 * 4, surfaceBuffer)
+    }
+
+    private fun drawGlassPart(part: PartMeta, instances: Int) {
+        GLES30.glDrawElementsInstanced(
+            GLES30.GL_TRIANGLES,
+            part.count,
+            GLES30.GL_UNSIGNED_INT,
+            part.start * 4,
+            instances,
+        )
+    }
+
+    /**
+     * 透明主题的整段场景绘制：地板 → 背景架不透明部件 → 焦点列不透明部件 → 玻璃外盖。
+     * 封条只画底色与底端刻度标，不画曲名；盘片同样只画封条底色，不画封面。
+     */
+    private fun drawGlassScene(glass: GlassAssets, snap: SceneFrameSnapshot) {
+        GLES30.glUseProgram(glassProgram)
+        GLES30.glBindBufferBase(GLES30.GL_UNIFORM_BUFFER, 0, globalUbo)
+        GLES30.glBindBufferBase(GLES30.GL_UNIFORM_BUFFER, 1, surfaceUbo)
+        bindTexture(GLES30.GL_TEXTURE4, GLES30.GL_TEXTURE_2D, glassAtlasTex)
+        bindTexture(GLES30.GL_TEXTURE5, GLES30.GL_TEXTURE_2D, placeholderCoverTex)
+
+        GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+        GLES30.glDepthFunc(GLES30.GL_LEQUAL)
+        GLES30.glFrontFace(GLES30.GL_CW)
+
+        // 1a. 地板：玻璃着色器里 flags.x < 13 的分支。
+        drawFloor(snap)
+
+        // 上游把封条的明灭放在实例 mode 通道：详情页恒为 1，资料库取主题混合值（透明主题固定暗色，≈1）。
+        // 只有封条（flags.x == 10）读 mode，盘片 / 外盖都不读，所以整批实例共用这一个值即可。
+        val spineMode = if (snap.detail > 0.25f) 1f else snap.theme.coerceIn(0f, 1f)
+        val rackCount = uploadRackInstances(snap, spineMode)
+
+        // 1b. 背景架不透明部件：低多边形盘片 + 封条。
+        GLES30.glDepthMask(true)
+        GLES30.glDisable(GLES30.GL_BLEND)
+        GLES30.glEnable(GLES30.GL_CULL_FACE)
+        GLES30.glCullFace(GLES30.GL_BACK)
+        if (rackCount > 0) {
+            GLES30.glBindVertexArray(glassVao)
+            setupInstanceAttribs(cassetteInstanceVbo)
+            for (part in glass.parts) {
+                when (part.name) {
+                    "Glass_Rack" -> {
+                        uploadGlassSurface(part, type = 13f, instanced = 1f)
+                        drawGlassPart(part, rackCount)
+                    }
+                    "Glass_Spine" -> {
+                        // 封条是开放薄片：关掉背面剔除，正反两面都要看得见。
+                        GLES30.glDisable(GLES30.GL_CULL_FACE)
+                        uploadGlassSurface(part, type = 10f, instanced = 1f, sealColor = defaultSealColor)
+                        drawGlassPart(part, rackCount)
+                        GLES30.glEnable(GLES30.GL_CULL_FACE)
+                    }
+                }
+            }
+        }
+
+        // 1c. 焦点列不透明部件：盘面 / 轴心 / 螺钉 / 封条。
+        for (actor in snap.heroActors) {
+            uploadSingleInstance(actor.model, actor.quality, actor.clarity, actor.theme, spineMode)
+            val heroFlag = if (actor.isSelected) 1f else 0f
+            GLES30.glBindVertexArray(glassVao)
+            setupInstanceAttribs(heroSingleInstanceVbo)
+            for (part in glass.parts) {
+                when (part.name) {
+                    "Glass_Disc" -> {
+                        // 透明主题不画封面：盘片与封条同一套颜料，只显示颜色。
+                        uploadGlassSurface(
+                            part,
+                            type = 17f,
+                            sealColor = sealColorFor(actor),
+                            cosDisc = cos(actor.discAngle),
+                            sinDisc = sin(actor.discAngle),
+                            heroFlag = heroFlag,
+                        )
+                        drawGlassPart(part, 1)
+                    }
+                    "Glass_Hub", "Glass_Fasteners" -> {
+                        uploadGlassSurface(part, type = 13f, heroFlag = heroFlag)
+                        drawGlassPart(part, 1)
+                    }
+                    "Glass_Spine" -> {
+                        GLES30.glDisable(GLES30.GL_CULL_FACE)
+                        uploadGlassSurface(
+                            part,
+                            type = 10f,
+                            heroFlag = heroFlag,
+                            sealColor = sealColorFor(actor),
+                        )
+                        drawGlassPart(part, 1)
+                        GLES30.glEnable(GLES30.GL_CULL_FACE)
+                    }
+                }
+            }
+        }
+
+        // 1d. 半透明玻璃外盖：先背景架，再焦点列。
+        GLES30.glDepthMask(false)
+        GLES30.glEnable(GLES30.GL_BLEND)
+        GLES30.glBlendFuncSeparate(
+            GLES30.GL_SRC_ALPHA,
+            GLES30.GL_ONE_MINUS_SRC_ALPHA,
+            GLES30.GL_ONE,
+            GLES30.GL_ONE_MINUS_SRC_ALPHA,
+        )
+        GLES30.glEnable(GLES30.GL_CULL_FACE)
+        GLES30.glCullFace(GLES30.GL_BACK)
+        if (rackCount > 0) {
+            GLES30.glBindVertexArray(glassVao)
+            setupInstanceAttribs(cassetteInstanceVbo)
+            glass.parts.firstOrNull { it.name == "Glass_RackGlass" }?.let { part ->
+                uploadGlassSurface(
+                    part,
+                    type = 15f,
+                    coverWeight = 0f,
+                    discPlane = glass.discPlane,
+                    discRadiusSquared = glass.discRadiusSquared,
+                    instanced = 1f,
+                    boxOpacity = glassBoxOpacity,
+                )
+                drawGlassPart(part, rackCount)
+            }
+        }
+        for (actor in snap.heroActors) {
+            uploadSingleInstance(actor.model, actor.quality, actor.clarity, actor.theme, spineMode)
+            val heroFlag = if (actor.isSelected) 1f else 0f
+            GLES30.glBindVertexArray(glassVao)
+            setupInstanceAttribs(heroSingleInstanceVbo)
+            glass.parts.firstOrNull { it.name == "Glass_Glass" }?.let { part ->
+                uploadGlassSurface(
+                    part,
+                    type = 15f,
+                    coverWeight = 0f,
+                    discPlane = glass.discPlane,
+                    discRadiusSquared = glass.discRadiusSquared,
+                    heroFlag = heroFlag,
+                    boxOpacity = glassBoxOpacity,
+                )
+                drawGlassPart(part, 1)
+            }
+        }
+        GLES30.glDepthMask(true)
+        GLES30.glDisable(GLES30.GL_BLEND)
+    }
     private fun setCullForDoubleSided(doubleSided: Boolean) {
         if (doubleSided) {
             GLES30.glDisable(GLES30.GL_CULL_FACE)
@@ -1225,7 +1602,7 @@ class OpticalArchiveRenderer(
         }
     }
 
-    private fun uploadGlobals(snap: SceneFrameSnapshot, projection: Mat4) {
+    private fun uploadGlobals(snap: SceneFrameSnapshot, projection: Mat4, glassActive: Boolean) {
         val projInv = projection.inverse()
         val aoInv = snap.aoProjection.inverse()
         val id = Mat4.identity()
@@ -1258,8 +1635,16 @@ class OpticalArchiveRenderer(
         putVec(1f, snap.songPanelTop, 0.14f, 1f)
         putMat(snap.emitterWorld)
         putMat(snap.emitterInverse)
-        putVec(snap.lightPower, 1f, 0.62f, 0f)
-        putVec(1f, 0.72f, 0.38f, 1f)
+        if (glassActive) {
+            // 透明主题：opticalLight.w 是封条聚光强度，emissionColor 是选中封条的底色。
+            val seal = snap.heroActors.firstOrNull { it.isSelected }?.let { sealColorFor(it) } ?: defaultSealColor
+            val glow = if (snap.heroActors.any { it.isSelected }) snap.lightPower else 0f
+            putVec(snap.lightPower, 1f, 0.62f, glow)
+            putVec(seal[0], seal[1], seal[2], 1f)
+        } else {
+            putVec(snap.lightPower, 1f, 0.62f, 0f)
+            putVec(1f, 0.72f, 0.38f, 1f)
+        }
         val fxaaFlag = if (aaMode == AaMode.FXAA) 1f else 0f
         putVec(if (assets?.normalRgba8 == true) 1f else 0f, fxaaFlag, archiveMaskAlpha, 0f)
 
@@ -1343,9 +1728,21 @@ class OpticalArchiveRenderer(
         GLES30.glUniform1i(GLES30.glGetUniformLocation(finalProgram, "sceneColor"), 2)
         GLES30.glUniform1i(GLES30.glGetUniformLocation(finalProgram, "aaColor"), 7)
 
+        if (glassProgram != 0) {
+            GLES30.glUseProgram(glassProgram)
+            val ggIdx = GLES30.glGetUniformBlockIndex(glassProgram, "GlobalBlock")
+            if (ggIdx >= 0) GLES30.glUniformBlockBinding(glassProgram, ggIdx, 0)
+            val gsIdx = GLES30.glGetUniformBlockIndex(glassProgram, "SurfaceBlock")
+            if (gsIdx >= 0) GLES30.glUniformBlockBinding(glassProgram, gsIdx, 1)
+            // 透明主题不读原版表面图集 / 光场 / 法线响应图集；label 采样器绑玻璃图集。
+            GLES30.glUniform1i(GLES30.glGetUniformLocation(glassProgram, "label"), 4)
+            GLES30.glUniform1i(GLES30.glGetUniformLocation(glassProgram, "cover"), 5)
+        }
+
         if (rackProgram != 0) {
             GLES30.glUseProgram(rackProgram)
             val rgIdx = GLES30.glGetUniformBlockIndex(rackProgram, "GlobalBlock")
+
             if (rgIdx >= 0) GLES30.glUniformBlockBinding(rackProgram, rgIdx, 0)
             GLES30.glUniform1i(GLES30.glGetUniformLocation(rackProgram, "surfaceAtlas"), 2)
             GLES30.glUniform1i(GLES30.glGetUniformLocation(rackProgram, "lightAtlas"), 3)

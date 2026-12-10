@@ -112,11 +112,49 @@ class BodianApiClient(
     }
 
     suspend fun fetchCharts(): List<MusicPlaylistSummary> = listOf(
-        MusicPlaylistSummary("16", "波点热歌榜", "官方榜单 · 热门金曲", "", 30, MusicPlatform.BODIAN),
-        MusicPlaylistSummary("17", "波点新歌榜", "官方榜单 · 每日速递", "", 30, MusicPlatform.BODIAN),
-        MusicPlaylistSummary("93", "飙升榜", "官方榜单 · 热度飙升", "", 30, MusicPlatform.BODIAN),
-        MusicPlaylistSummary("145", "抖音热歌榜", "官方榜单 · 短视频热曲", "", 30, MusicPlatform.BODIAN),
+        MusicPlaylistSummary("16", "波点热歌榜", "官方榜单 · 热门金曲", "", 30, MusicPlatform.BODIAN, isChart = true),
+        MusicPlaylistSummary("17", "波点新歌榜", "官方榜单 · 每日速递", "", 30, MusicPlatform.BODIAN, isChart = true),
+        MusicPlaylistSummary("93", "飙升榜", "官方榜单 · 热度飙升", "", 30, MusicPlatform.BODIAN, isChart = true),
+        MusicPlaylistSummary("145", "抖音热歌榜", "官方榜单 · 短视频热曲", "", 30, MusicPlatform.BODIAN, isChart = true),
     )
+
+    /** 自建歌单（`service/playlist/userCreate`）。 */
+    suspend fun fetchCreatedPlaylists(): List<MusicPlaylistSummary> = withContext(Dispatchers.IO) {
+        if (!hasCredential()) return@withContext emptyList()
+        val data = request(path = "service/playlist/userCreate", query = mapOf("userId" to uid))
+        parseBodianPlaylists(data, "波点 · 自建歌单")
+    }
+
+    /** 收藏的歌单（`service/collect/4/list`，与专辑混合返回，`sourceType=6` 为专辑）。 */
+    suspend fun fetchFavedPlaylists(): List<MusicPlaylistSummary> = withContext(Dispatchers.IO) {
+        if (!hasCredential()) return@withContext emptyList()
+        val data = request(path = "service/collect/4/list", query = mapOf("pn" to "1", "rn" to "50"))
+        parseBodianPlaylists(data, "波点 · 收藏歌单")
+    }
+
+    /** 波点歌单列表解析：字段名按协议文档与常见返回做多候选兜底。 */
+    private fun parseBodianPlaylists(data: JSONObject, creator: String): List<MusicPlaylistSummary> {
+        val arr = data.optJSONArray("playLists") ?: data.optJSONArray("list") ?: return emptyList()
+        val out = ArrayList<MusicPlaylistSummary>(arr.length())
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            if (item.optInt("sourceType", 0) == 6) continue
+            val id = item.optString("id")
+                .ifBlank { item.optString("playlistId") }
+                .ifBlank { item.optString("playListId") }
+            if (id.isBlank()) continue
+            out += MusicPlaylistSummary(
+                id = id,
+                title = item.optString("name").ifBlank { item.optString("title") }.ifBlank { "未命名歌单" },
+                creator = item.optString("creator").ifBlank { creator },
+                coverUrl = item.optString("picUrl").ifBlank { item.optString("cover") }.ifBlank { item.optString("img") }
+                    .replace("http://", "https://"),
+                trackCount = item.optInt("songNum", item.optInt("musicNum", item.optInt("songnum", 0))),
+                platform = MusicPlatform.BODIAN,
+            )
+        }
+        return out
+    }
 
     suspend fun fetchChartTracks(bangId: String = "16", limit: Int = 30): List<MusicTrack> = withContext(Dispatchers.IO) {
         val data = request(
@@ -186,10 +224,46 @@ class BodianApiClient(
     }
 
     /**
-     * 波点暂未开放歌单曲目接口，返回空列表。
+     * 波点歌单曲目：`service/playlist/{id}/musicList`（与 Qt 版插件同款接口）。
+     *
+     * 插件把歌单 id 编成 `pl-{source}-{raw}`（source：5 自建 / 4 收藏 / 13 平台），
+     * musicList 必须带正确的 source 才能取到曲目；本方法兼容两种 id 形态，
+     * 纯数字 id 时用 `service/playlist/info/{id}` 依次探测来源，再按 rn=100 分页（上限 1000 首）。
      */
     override suspend fun fetchPlaylistTracks(playlistId: String): List<MusicTrack> = withContext(Dispatchers.IO) {
-        emptyList()
+        val id = playlistId.trim()
+        if (id.isEmpty()) return@withContext emptyList()
+        val match = Regex("""^pl-(\d+)-(\d+)$""").find(id)
+        val raw = match?.groupValues?.get(2) ?: id
+        if (raw.isEmpty() || !raw.all { it.isDigit() }) return@withContext emptyList()
+        val source = match?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
+            ?: resolvePlaylistSource(raw)
+        val out = ArrayList<MusicTrack>()
+        for (pn in 1..20) {
+            val query = linkedMapOf("pn" to pn.toString(), "rn" to "100")
+            if (source != null) query["source"] = source.toString()
+            val data = runCatching {
+                request(path = "service/playlist/$raw/musicList", query = query)
+            }.getOrNull() ?: break
+            val arr = data.optJSONArray("list") ?: break
+            if (arr.length() == 0) break
+            out += parseTracks(arr)
+            if (out.size >= 1000) break
+            val total = data.optInt("total", 0)
+            if (total > 0 && out.size >= total) break
+        }
+        out.take(1000)
+    }
+
+    /** 歌单来源探测，顺序对标插件 resolvePlaylist：[5, 4, 13]。 */
+    private suspend fun resolvePlaylistSource(raw: String): Int? {
+        for (candidate in intArrayOf(5, 4, 13)) {
+            val info = runCatching {
+                request(path = "service/playlist/info/$raw", query = mapOf("source" to candidate.toString()))
+            }.getOrNull() ?: continue
+            if (info.optString("id").isNotBlank() && info.optString("name").isNotBlank()) return candidate
+        }
+        return null
     }
 
     /**

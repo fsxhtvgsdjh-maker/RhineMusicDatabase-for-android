@@ -513,51 +513,38 @@ private fun PlaylistManageRow(
                     )
                 }
                 Spacer(Modifier.width(8.dp))
-                if (isDeleting) {
-                    Text(
-                        text = "确认删除？",
-                        color = colors.amber,
-                        fontFamily = fonts.bold,
-                        fontSize = 11.sp,
-                        modifier = Modifier
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = onConfirmDelete,
-                            )
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Text(
-                        text = "取消",
-                        color = colors.muted,
-                        fontFamily = fonts.regular,
-                        fontSize = 11.sp,
-                        modifier = Modifier
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = onCancelDelete,
-                            )
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
-                    )
-                } else {
-                    Text(
-                        text = "重命名",
-                        color = colors.amber,
-                        fontFamily = fonts.regular,
-                        fontSize = 11.sp,
-                        modifier = Modifier
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = onStartRename,
-                            )
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Text(
-                        text = "删除",
+                when {
+                    isDeleting -> {
+                        Text(
+                            text = if (playlist.subscribed) "确认取消收藏？" else "确认删除？",
+                            color = colors.amber,
+                            fontFamily = fonts.bold,
+                            fontSize = 11.sp,
+                            modifier = Modifier
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = onConfirmDelete,
+                                )
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = "取消",
+                            color = colors.muted,
+                            fontFamily = fonts.regular,
+                            fontSize = 11.sp,
+                            modifier = Modifier
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = onCancelDelete,
+                                )
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                        )
+                    }
+                    playlist.subscribed -> Text(
+                        text = "取消收藏",
                         color = colors.muted,
                         fontFamily = fonts.regular,
                         fontSize = 11.sp,
@@ -569,6 +556,42 @@ private fun PlaylistManageRow(
                             )
                             .padding(horizontal = 4.dp, vertical = 4.dp),
                     )
+                    playlist.special -> Text(
+                        text = "系统歌单",
+                        color = colors.muted,
+                        fontFamily = fonts.regular,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                    )
+                    else -> {
+                        Text(
+                            text = "重命名",
+                            color = colors.amber,
+                            fontFamily = fonts.regular,
+                            fontSize = 11.sp,
+                            modifier = Modifier
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = onStartRename,
+                                )
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = "删除",
+                            color = colors.muted,
+                            fontFamily = fonts.regular,
+                            fontSize = 11.sp,
+                            modifier = Modifier
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = onStartDelete,
+                                )
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                        )
+                    }
                 }
             }
         }

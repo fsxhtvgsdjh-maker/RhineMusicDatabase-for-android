@@ -2827,7 +2827,7 @@ private fun DiscoverTabHost(
     val favoritedIds by PlaylistFavorite.favoritedIds.collectAsState()
 
     LaunchedEffect(platform) {
-        PlaylistFavorite.bind(neteaseClient, qqClient)
+        PlaylistFavorite.bind(neteaseClient, qqClient, kugouClient)
         PlaylistFavorite.refresh(platform, settings.neteaseAccount?.uid ?: 0L)
     }
 
@@ -4076,7 +4076,7 @@ private suspend fun fetchPlaylistTracksOf(
     PlaylistTrackRoute.QQ_CHART -> qq.fetchToplistTracks(playlist.id.toIntOrNull() ?: 26, 30)
     PlaylistTrackRoute.QQ_PLAYLIST -> qq.fetchPlaylistTracks(playlist.id)
     PlaylistTrackRoute.KUGOU_CHART -> kugou.fetchRankTracks(playlist.id, 30)
-    PlaylistTrackRoute.KUGOU_PLAYLIST -> kugou.fetchPlaylistTracks(playlist.id)
+    PlaylistTrackRoute.KUGOU_PLAYLIST -> kugou.fetchPublicPlaylistTracks(playlist.id, playlist.specialId)
     PlaylistTrackRoute.KUGOU_ACCOUNT_PLAYLIST -> kugou.fetchCloudPlaylistTracks(playlist.id)
     PlaylistTrackRoute.BODIAN_CHART -> bodian.fetchChartTracks(playlist.id, 30)
     PlaylistTrackRoute.BODIAN_PLAYLIST -> bodian.fetchPlaylistTracks(playlist.id)
@@ -4087,11 +4087,16 @@ private suspend fun fetchPlaylistTracksOf(
 private fun KugouApiClient.CloudPlaylist.toSummary(): MusicPlaylistSummary = MusicPlaylistSummary(
     id = listId,
     title = name.ifBlank { "未命名歌单" },
-    creator = if (collected) "酷狗 · 收藏歌单" else "酷狗 · 我的歌单",
+    creator = when {
+        favorite -> "酷狗 · 我喜欢"
+        collected -> "酷狗 · 收藏歌单"
+        else -> "酷狗 · 我的歌单"
+    },
     coverUrl = coverUrl.replace("http://", "https://"),
     trackCount = count,
     platform = MusicPlatform.KUGOU,
     subscribed = collected,
+    special = favorite,
     accountPlaylist = true,
 )
 

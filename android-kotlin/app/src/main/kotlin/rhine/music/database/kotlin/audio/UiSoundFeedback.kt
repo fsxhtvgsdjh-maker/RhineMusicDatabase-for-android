@@ -1,6 +1,7 @@
 package rhine.music.database.kotlin.audio
 
 import android.content.Context
+import android.content.res.AssetFileDescriptor
 import android.media.AudioAttributes
 import android.media.SoundPool
 import android.os.SystemClock
@@ -21,11 +22,13 @@ class UiSoundFeedback(context: Context) {
 
     private val appContext: Context = context.applicationContext
 
+    // 走媒体流：部分机型（如 NX733J）默认把系统流（STREAM_SYSTEM）静音，
+    // USAGE_ASSISTANCE_SONIFICATION 会路由到系统流导致界面音效无声。
     private val soundPool: SoundPool = SoundPool.Builder()
         .setMaxStreams(4)
         .setAudioAttributes(
             AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build(),
         )
@@ -36,11 +39,29 @@ class UiSoundFeedback(context: Context) {
     private var lastCueMs = 0L
     private var released = false
 
+    // SoundPool.load(AssetFileDescriptor) 是异步解码，描述符必须保持打开到
+    // onLoadComplete；提前 close 在部分机型上会让加载失败、播放无声。
+    private val loadLock = Any()
+    private val pendingLoads = HashMap<Int, AssetFileDescriptor>()
+    private val failedLoads = HashSet<Int>()
+
+    init {
+        soundPool.setOnLoadCompleteListener { _, sampleId, status ->
+            val afd = synchronized(loadLock) {
+                if (status != 0) failedLoads.add(sampleId)
+                pendingLoads.remove(sampleId)
+            }
+            runCatching { afd?.close() }
+        }
+    }
+
     /** 预加载全部音效（幂等）。 */
     fun preload() {
         if (released) return
         for (name in ASSET_NAMES) {
-            if (soundIds.containsKey(name)) continue
+            val existing = soundIds[name]
+            val failed = existing != null && synchronized(loadLock) { failedLoads.contains(existing) }
+            if (existing != null && existing != 0 && !failed) continue
             val id = loadSample(name)
             if (id != 0) soundIds[name] = id
         }
@@ -74,6 +95,11 @@ class UiSoundFeedback(context: Context) {
         if (released) return
         released = true
         soundIds.clear()
+        synchronized(loadLock) {
+            for (afd in pendingLoads.values) runCatching { afd.close() }
+            pendingLoads.clear()
+            failedLoads.clear()
+        }
         try {
             soundPool.release()
         } catch (e: Throwable) {
@@ -84,11 +110,18 @@ class UiSoundFeedback(context: Context) {
     private fun loadSample(name: String): Int {
         return try {
             val afd = appContext.assets.openFd("$ASSET_DIR/$name")
-            try {
+            val id = try {
                 soundPool.load(afd, 1)
-            } finally {
+            } catch (e: Throwable) {
                 runCatching { afd.close() }
+                return 0
             }
+            if (id == 0) {
+                runCatching { afd.close() }
+                return 0
+            }
+            synchronized(loadLock) { pendingLoads[id] = afd }
+            id
         } catch (e: Throwable) {
             0
         }
@@ -99,11 +132,13 @@ class UiSoundFeedback(context: Context) {
         val now = SystemClock.elapsedRealtime()
         if (now - lastCueMs < MIN_CUE_GAP_MS) return
         var id = soundIds[name]
-        if (id == null || id == 0) {
+        val failed = id != null && synchronized(loadLock) { failedLoads.contains(id) }
+        if (id == null || id == 0 || failed) {
             preload()
             id = soundIds[name]
         }
         if (id == null || id == 0) return
+        if (synchronized(loadLock) { failedLoads.contains(id) }) return
         lastCueMs = now
         try {
             soundPool.play(id, volume, volume, 1, 0, 1f)

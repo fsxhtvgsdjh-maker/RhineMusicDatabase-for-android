@@ -49,15 +49,21 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import rhine.music.database.kotlin.audio.PlaybackFailurePolicy
+import rhine.music.database.kotlin.data.PlaylistSource
 import rhine.music.database.kotlin.data.RhineAppSettings
 import rhine.music.database.kotlin.protocol.AaMode
 import rhine.music.database.kotlin.protocol.AnimationSpeed
+import rhine.music.database.kotlin.protocol.ArchiveTheme
 import rhine.music.database.kotlin.protocol.ArchiveLane2Mode
 import rhine.music.database.kotlin.protocol.ArchiveLane3Mode
+import rhine.music.database.kotlin.protocol.ArchiveSearchSlotMode
 import rhine.music.database.kotlin.protocol.AudioOutputPolicy
 import rhine.music.database.kotlin.protocol.CdDetailScope
 import rhine.music.database.kotlin.protocol.MotionMode
@@ -772,6 +778,7 @@ data class SettingsCallbacks(
     val onSelectQuality: (SoundQuality) -> Unit,
     val onSelectAudioOutputPolicy: (AudioOutputPolicy) -> Unit,
     val onSelectAlternateSource: (Boolean) -> Unit,
+    val onSelectPlaybackFailurePolicy: (PlaybackFailurePolicy) -> Unit,
     val onSelectSinglePlayMode: (SinglePlayMode) -> Unit,
     val onSelectDetailAutoplay: (Boolean) -> Unit,
     val onSelectKeepListOnSwitch: (Boolean) -> Unit,
@@ -782,8 +789,10 @@ data class SettingsCallbacks(
     val onSelectLane2: (ArchiveLane2Mode) -> Unit,
     val onSelectLane3: (ArchiveLane3Mode) -> Unit,
     val onSelectShowAlbums: (Boolean) -> Unit,
-    val onSelectShowSearch: (Boolean) -> Unit,
+    val onSelectSearchSlot: (ArchiveSearchSlotMode) -> Unit,
     val onSelectThemeMode: (ThemeMode) -> Unit,
+    val onSelectArchiveTheme: (ArchiveTheme) -> Unit,
+    val onStepGlassBoxTransparency: (Int) -> Unit,
     val onStepArchiveMask: (Int) -> Unit,
     val onSelectStartupAnimation: (Boolean) -> Unit,
     val onReplayInit: () -> Unit,
@@ -814,209 +823,6 @@ data class SettingsCallbacks(
 )
 
 @Composable
-fun DiscoverScreen(
-    colors: RhineColors,
-    fonts: RhineFonts,
-    platform: MusicPlatform,
-    playlists: List<MusicPlaylistSummary>,
-    catalogTracks: List<MusicTrack>,
-    onSelectPlaylist: (MusicPlaylistSummary) -> Unit,
-    onPlayTrack: (Int) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(colors.paper),
-    ) {
-        TerminalPageHeader(
-            colors = colors,
-            fonts = fonts,
-            pageTitle = "发现",
-            badgeIndex = "01",
-            badgeSubtitle = "DISCOVER / ${platform.displayName}",
-        )
-
-        LazyColumn(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp),
-        ) {
-            if (platform.supportsLogin && playlists.isNotEmpty()) {
-                item {
-                    Spacer(Modifier.height(14.dp))
-                    val hero = playlists.first()
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(colors.surface)
-                            .clickable { onSelectPlaylist(hero) },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .width(2.5.dp)
-                                .height(100.dp)
-                                .background(colors.amber),
-                        )
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(horizontal = 14.dp, vertical = 14.dp),
-                        ) {
-                            Text(
-                                text = "FEATURED / 推荐档案",
-                                color = colors.muted,
-                                fontFamily = fonts.regular,
-                                fontSize = 8.5.sp,
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            Text(
-                                text = hero.title,
-                                color = colors.ink,
-                                fontFamily = fonts.bold,
-                                fontSize = 17.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = hero.creator.ifBlank { platform.displayName },
-                                color = colors.muted,
-                                fontFamily = fonts.regular,
-                                fontSize = 10.5.sp,
-                            )
-                        }
-                        Text(
-                            text = "▶ 载入",
-                            color = colors.amber,
-                            fontFamily = fonts.bold,
-                            fontSize = 11.sp,
-                            modifier = Modifier.padding(end = 16.dp),
-                        )
-                    }
-
-                    TerminalSectionHeader(
-                        colors = colors,
-                        fonts = fonts,
-                        num = "01",
-                        zhTitle = "榜单与歌单档案",
-                        enTitle = "CHARTS / ${playlists.size}",
-                    )
-                }
-
-                itemsIndexed(playlists) { index, pl ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onSelectPlaylist(pl) },
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "%02d".format(index + 1),
-                                color = colors.muted,
-                                fontFamily = fonts.regular,
-                                fontSize = 11.sp,
-                                modifier = Modifier.width(34.dp),
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = pl.title,
-                                    color = colors.ink,
-                                    fontFamily = fonts.bold,
-                                    fontSize = 14.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = pl.creator,
-                                    color = colors.muted,
-                                    fontFamily = fonts.regular,
-                                    fontSize = 10.5.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            RhineArrowRightIcon(color = colors.muted, size = 14.dp)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(0.6.dp)
-                                .background(colors.line),
-                        )
-                    }
-                }
-            } else {
-                item {
-                    TerminalSectionHeader(
-                        colors = colors,
-                        fonts = fonts,
-                        num = "01",
-                        zhTitle = "${platform.displayName} 全部档案",
-                        enTitle = "CATALOG / ${catalogTracks.size}",
-                    )
-                }
-                itemsIndexed(catalogTracks.take(120)) { index, track ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onPlayTrack(index) },
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "%02d".format(index + 1),
-                                color = colors.muted,
-                                fontFamily = fonts.regular,
-                                fontSize = 11.sp,
-                                modifier = Modifier.width(34.dp),
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = track.title,
-                                    color = colors.ink,
-                                    fontFamily = fonts.bold,
-                                    fontSize = 14.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = track.artist,
-                                    color = colors.muted,
-                                    fontFamily = fonts.regular,
-                                    fontSize = 10.5.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            RhineArrowRightIcon(color = colors.muted, size = 14.dp)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(0.6.dp)
-                                .background(colors.line),
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 fun SearchScreen(
     colors: RhineColors,
     fonts: RhineFonts,
@@ -1039,6 +845,8 @@ fun SearchScreen(
     onPlayTrack: (MusicTrack) -> Unit,
     onOpenAlbum: (MusicAlbum) -> Unit,
     onOpenPlaylist: (MusicPlaylistSummary) -> Unit,
+    /** 歌单收藏：搜索结果里的歌单行右侧也带收藏按钮。 */
+    favorite: DiscoverFavoriteState,
     onOpenArtist: (MusicArtist) -> Unit,
     onToggleLike: (MusicTrack) -> Unit,
     onAddToPlaylist: (MusicTrack) -> Unit,
@@ -1315,14 +1123,40 @@ fun SearchScreen(
                     }
 
                     SearchType.PLAYLIST -> itemsIndexed(current.playlists) { index, playlist ->
-                        SearchResultRow(
-                            colors = colors,
-                            fonts = fonts,
-                            index = index + 1,
-                            title = playlist.title,
-                            subtitle = "${playlist.creator.ifBlank { platform.displayName }} · ${playlist.trackCount} 首",
-                            onClick = { onOpenPlaylist(playlist) },
-                        )
+                        val entryKey = "search:${platform.id}:${playlist.id}"
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                SearchResultRow(
+                                    colors = colors,
+                                    fonts = fonts,
+                                    index = index + 1,
+                                    title = playlist.title,
+                                    subtitle = "${playlist.creator.ifBlank { platform.displayName }} · ${playlist.trackCount} 首",
+                                    onClick = { onOpenPlaylist(playlist) },
+                                )
+                            }
+                            DiscoverFavoriteButton(
+                                favorited = playlist.id in favorite.favoritedIds,
+                                failEvents = favorite.failEvents,
+                                entryKey = entryKey,
+                                colors = colors,
+                                m = DiscoverMetrics(1f),
+                                onToggle = {
+                                    favorite.onToggle(
+                                        DiscoverEntry(
+                                            index = index,
+                                            key = entryKey,
+                                            title = playlist.title,
+                                            artist = playlist.creator,
+                                            kind = DiscoverEntryKind.PLAYLIST,
+                                            coverUrl = playlist.coverUrl,
+                                            playlist = playlist,
+                                        ),
+                                    )
+                                },
+                                modifier = Modifier.size(44.dp),
+                            )
+                        }
                     }
 
                     SearchType.ARTIST -> itemsIndexed(current.artists) { index, artist ->
@@ -1612,14 +1446,15 @@ fun SettingsScreen(
                 }
             }
 
-            if (settings.platform == MusicPlatform.NETEASE && isPlatformLoggedIn) {
+            if (settings.platform.supportsLogin && isPlatformLoggedIn) {
                 Spacer(Modifier.height(8.dp))
+                val writable = settings.platform == MusicPlatform.NETEASE
                 SettingActionRow(
                     colors = colors,
                     fonts = fonts,
                     title = "我的歌单",
-                    subtitle = "共 $playlistCount 个歌单 · 新建、重命名、删除",
-                    actionLabel = "管理歌单",
+                    subtitle = if (writable) "共 $playlistCount 个歌单 · 新建、重命名、删除" else "共 $playlistCount 个歌单 · 仅查看",
+                    actionLabel = if (writable) "管理歌单" else "查看歌单",
                     onClick = callbacks.onOpenPlaylistManager,
                 )
             }
@@ -1668,6 +1503,16 @@ fun SettingsScreen(
 
             // 03 播放 / PLAYBACK
             TerminalSectionHeader(colors, fonts, "03", "播放", "PLAYBACK")
+            SettingDropdownRow(
+                colors = colors,
+                fonts = fonts,
+                title = "加载失败处理",
+                subtitle = "加载失败先自动重试约 20 秒，仍失败时按此处理",
+                valueLabel = settings.playbackFailurePolicy.label,
+                options = PlaybackFailurePolicy.entries.map { it.label },
+                selectedIndex = PlaybackFailurePolicy.entries.indexOf(settings.playbackFailurePolicy),
+                onSelect = { callbacks.onSelectPlaybackFailurePolicy(PlaybackFailurePolicy.entries[it]) },
+            )
             SettingDropdownRow(
                 colors = colors,
                 fonts = fonts,
@@ -1767,11 +1612,12 @@ fun SettingsScreen(
             SettingDropdownRow(
                 colors = colors,
                 fonts = fonts,
-                title = "搜索结果（搜索栏）",
-                valueLabel = if (settings.showSearchTab) "显示" else "隐藏此栏",
-                options = listOf("显示", "隐藏此栏"),
-                selectedIndex = if (settings.showSearchTab) 0 else 1,
-                onSelect = { callbacks.onSelectShowSearch(it == 0) },
+                title = "搜索结果 / 当前歌单（搜索栏）",
+                subtitle = "「当前歌单」把这一栏换成正在播放的歌单",
+                valueLabel = settings.searchSlotMode.label,
+                options = ArchiveSearchSlotMode.entries.map { it.label },
+                selectedIndex = settings.searchSlotMode.ordinal,
+                onSelect = { callbacks.onSelectSearchSlot(ArchiveSearchSlotMode.entries[it]) },
             )
 
             // 05 终端偏好 / TERMINAL PREFERENCES
@@ -1784,6 +1630,25 @@ fun SettingsScreen(
                 options = ThemeMode.entries.map { it.label },
                 selectedIndex = settings.themeMode.ordinal,
                 onSelect = { callbacks.onSelectThemeMode(ThemeMode.entries[it]) },
+            )
+            SettingDropdownRow(
+                colors = colors,
+                fonts = fonts,
+                title = "主题",
+                subtitle = "CD 架的模型与着色；透明主题固定使用暗色画面",
+                valueLabel = settings.archiveTheme.label,
+                options = ArchiveTheme.entries.map { it.label },
+                selectedIndex = settings.archiveTheme.ordinal,
+                onSelect = { callbacks.onSelectArchiveTheme(ArchiveTheme.entries[it]) },
+            )
+            SettingStepperRow(
+                colors = colors,
+                fonts = fonts,
+                title = "CD 盒透明度",
+                subtitle = "仅透明主题生效；数值越高盒体越通透，60% 为默认观感",
+                valueLabel = "${settings.glassBoxTransparencyPercent}%",
+                onDecrement = { callbacks.onStepGlassBoxTransparency(-10) },
+                onIncrement = { callbacks.onStepGlassBoxTransparency(10) },
             )
             SettingDropdownRow(
                 colors = colors,
@@ -2265,6 +2130,81 @@ fun PlatformPickerOverlay(
     }
 }
 
+/** 登录浮层内的结果反馈：成功 / 失败 + 文案。 */
+data class LoginFeedback(val message: String, val isError: Boolean)
+
+/** 登录浮层支持的登录方式。 */
+private enum class LoginMode(val label: String) {
+    QR("扫码"),
+    PASSWORD("账号密码"),
+    SMS("验证码"),
+}
+
+/** 登录浮层的单行输入框：空值时显示占位文案，密码用掩码显示。 */
+@Composable
+private fun LoginField(
+    value: String,
+    placeholder: String,
+    colors: RhineColors,
+    fonts: RhineFonts,
+    onValueChange: (String) -> Unit,
+    mask: Boolean = false,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.paper)
+            .border(0.7.dp, colors.line)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+    ) {
+        if (value.isEmpty()) {
+            Text(
+                text = placeholder,
+                color = colors.muted,
+                fontFamily = fonts.regular,
+                fontSize = 11.sp,
+            )
+        }
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            visualTransformation = if (mask) PasswordVisualTransformation() else VisualTransformation.None,
+            textStyle = TextStyle(
+                color = colors.ink,
+                fontFamily = fonts.regular,
+                fontSize = 11.sp,
+            ),
+            cursorBrush = SolidColor(colors.amber),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+/** 登录浮层的操作按钮：不可用时置灰且不响应点击。 */
+@Composable
+private fun LoginActionButton(
+    label: String,
+    enabled: Boolean,
+    colors: RhineColors,
+    fonts: RhineFonts,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .background(if (enabled) colors.amber else colors.line)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+    ) {
+        Text(
+            text = label,
+            color = if (enabled) colors.paper else colors.muted,
+            fontFamily = fonts.bold,
+            fontSize = 11.sp,
+        )
+    }
+}
+
 @Composable
 fun PlatformLoginOverlay(
     colors: RhineColors,
@@ -2272,16 +2212,35 @@ fun PlatformLoginOverlay(
     platform: MusicPlatform,
     qrBitmap: Bitmap?,
     statusText: String,
+    feedback: LoginFeedback?,
+    busy: Boolean,
+    supportsPassword: Boolean,
+    supportsSms: Boolean,
+    smsCooldownSeconds: Int,
     onRefreshQr: () -> Unit,
     onImportCookie: (String) -> Unit,
+    onPasswordLogin: (String, String) -> Unit,
+    onSendSms: (String) -> Unit,
+    onSmsLogin: (String, String) -> Unit,
     onClose: () -> Unit,
 ) {
     var cookieInput by remember { mutableStateOf("") }
+    var accountInput by remember { mutableStateOf("") }
+    var secretInput by remember { mutableStateOf("") }
+    var smsCodeInput by remember { mutableStateOf("") }
+    var mode by remember(platform, supportsPassword, supportsSms) { mutableStateOf(LoginMode.QR) }
     val placeholderHint = when (platform) {
         MusicPlatform.QQ -> "uin=123456; qm_keyst=..."
         MusicPlatform.KUGOU -> "userid=123456; token=..."
         MusicPlatform.BODIAN -> "bodian_uid=...; bodian_token=..."
         else -> "MUSIC_U=...;"
+    }
+    val modes = remember(supportsPassword, supportsSms) {
+        buildList {
+            add(LoginMode.QR)
+            if (supportsPassword) add(LoginMode.PASSWORD)
+            if (supportsSms) add(LoginMode.SMS)
+        }
     }
 
     Box(
@@ -2322,7 +2281,7 @@ fun PlatformLoginOverlay(
                         fontSize = 9.sp,
                     )
                     Text(
-                        text = "${platform.displayName}扫码登录",
+                        text = "${platform.displayName}${mode.label}登录",
                         color = colors.ink,
                         fontFamily = fonts.bold,
                         fontSize = 18.sp,
@@ -2338,109 +2297,198 @@ fun PlatformLoginOverlay(
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
 
-            Box(
-                modifier = Modifier
-                    .size(188.dp)
-                    .background(colors.raised)
-                    .border(1.dp, colors.line)
-                    .clickable(onClick = onRefreshQr),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (qrBitmap != null && !qrBitmap.isRecycled) {
-                    Image(
-                        bitmap = qrBitmap.asImageBitmap(),
-                        contentDescription = "${platform.displayName}登录二维码",
+            if (modes.size > 1) {
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    modes.forEach { item ->
+                        val selected = item == mode
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .background(if (selected) colors.raised else colors.surface)
+                                .border(0.7.dp, if (selected) colors.amber else colors.line)
+                                .clickable { mode = item }
+                                .padding(vertical = 9.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = item.label,
+                                color = if (selected) colors.ink else colors.muted,
+                                fontFamily = if (selected) fonts.bold else fonts.regular,
+                                fontSize = 11.sp,
+                            )
+                        }
+                        if (item != modes.last()) Spacer(Modifier.width(6.dp))
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+            }
+
+            when (mode) {
+                LoginMode.QR -> {
+                    Box(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .padding(8.dp),
-                    )
-                } else {
+                            .size(188.dp)
+                            .background(colors.raised)
+                            .border(1.dp, colors.line)
+                            .clickable(onClick = onRefreshQr),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (qrBitmap != null && !qrBitmap.isRecycled) {
+                            Image(
+                                bitmap = qrBitmap.asImageBitmap(),
+                                contentDescription = "${platform.displayName}登录二维码",
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(8.dp),
+                            )
+                        } else {
+                            Text(
+                                text = "点击生成二维码",
+                                color = colors.muted,
+                                fontFamily = fonts.regular,
+                                fontSize = 11.sp,
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
                     Text(
-                        text = "点击生成二维码",
+                        text = statusText,
+                        color = colors.amber,
+                        fontFamily = fonts.regular,
+                        fontSize = 11.5.sp,
+                    )
+
+                    Spacer(Modifier.height(16.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(0.7.dp)
+                            .background(colors.line),
+                    )
+                    Spacer(Modifier.height(12.dp))
+
+                    Text(
+                        text = "或直接粘贴 ${platform.displayName} 凭据导入会话：",
                         color = colors.muted,
                         fontFamily = fonts.regular,
-                        fontSize = 11.sp,
+                        fontSize = 10.sp,
+                        modifier = Modifier.fillMaxWidth(),
                     )
+                    Spacer(Modifier.height(6.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .background(colors.paper)
+                                .border(0.7.dp, colors.line)
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                        ) {
+                            if (cookieInput.isEmpty()) {
+                                Text(
+                                    text = placeholderHint,
+                                    color = colors.muted,
+                                    fontFamily = fonts.regular,
+                                    fontSize = 11.sp,
+                                )
+                            }
+                            BasicTextField(
+                                value = cookieInput,
+                                onValueChange = { cookieInput = it },
+                                singleLine = true,
+                                textStyle = TextStyle(
+                                    color = colors.ink,
+                                    fontFamily = fonts.regular,
+                                    fontSize = 11.sp,
+                                ),
+                                cursorBrush = SolidColor(colors.amber),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        LoginActionButton("导入", cookieInput.isNotBlank(), colors, fonts) {
+                            onImportCookie(cookieInput)
+                        }
+                    }
+                }
+
+                LoginMode.PASSWORD -> {
+                    LoginField(accountInput, "手机号 / 账号", colors, fonts, { accountInput = it })
+                    Spacer(Modifier.height(8.dp))
+                    LoginField(secretInput, "密码", colors, fonts, { secretInput = it }, mask = true)
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        LoginActionButton(
+                            if (busy) "登录中…" else "登录",
+                            !busy && accountInput.isNotBlank() && secretInput.isNotBlank(),
+                            colors,
+                            fonts,
+                        ) {
+                            onPasswordLogin(accountInput.trim(), secretInput)
+                        }
+                    }
+                }
+
+                LoginMode.SMS -> {
+                    LoginField(accountInput, "手机号", colors, fonts, { accountInput = it })
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            LoginField(smsCodeInput, "短信验证码", colors, fonts, { smsCodeInput = it })
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        LoginActionButton(
+                            when {
+                                busy -> "发送中…"
+                                smsCooldownSeconds > 0 -> "${smsCooldownSeconds}s 后重发"
+                                else -> "获取验证码"
+                            },
+                            !busy && smsCooldownSeconds <= 0 && accountInput.isNotBlank(),
+                            colors,
+                            fonts,
+                        ) {
+                            onSendSms(accountInput.trim())
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        LoginActionButton(
+                            if (busy) "登录中…" else "登录",
+                            !busy && accountInput.isNotBlank() && smsCodeInput.isNotBlank(),
+                            colors,
+                            fonts,
+                        ) {
+                            onSmsLogin(accountInput.trim(), smsCodeInput.trim())
+                        }
+                    }
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
-
-            Text(
-                text = statusText,
-                color = colors.amber,
-                fontFamily = fonts.regular,
-                fontSize = 11.5.sp,
-            )
-
-            Spacer(Modifier.height(16.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(0.7.dp)
-                    .background(colors.line),
-            )
-            Spacer(Modifier.height(12.dp))
-
-            Text(
-                text = "或直接粘贴 ${platform.displayName} 凭据导入会话：",
-                color = colors.muted,
-                fontFamily = fonts.regular,
-                fontSize = 10.sp,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(6.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .background(colors.paper)
-                        .border(0.7.dp, colors.line)
-                        .padding(horizontal = 10.dp, vertical = 10.dp),
-                ) {
-                    if (cookieInput.isEmpty()) {
-                        Text(
-                            text = placeholderHint,
-                            color = colors.muted,
-                            fontFamily = fonts.regular,
-                            fontSize = 11.sp,
-                        )
-                    }
-                    BasicTextField(
-                        value = cookieInput,
-                        onValueChange = { cookieInput = it },
-                        singleLine = true,
-                        textStyle = TextStyle(
-                            color = colors.ink,
-                            fontFamily = fonts.regular,
-                            fontSize = 11.sp,
-                        ),
-                        cursorBrush = SolidColor(colors.amber),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                Box(
-                    modifier = Modifier
-                        .background(colors.amber)
-                        .clickable {
-                            if (cookieInput.isNotBlank()) onImportCookie(cookieInput)
-                        }
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                ) {
-                    Text(
-                        text = "导入",
-                        color = colors.paper,
-                        fontFamily = fonts.bold,
-                        fontSize = 11.sp,
-                    )
-                }
+            if (feedback != null) {
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = feedback.message,
+                    color = if (feedback.isError) RhineLikeFailRed else colors.amber,
+                    fontFamily = fonts.regular,
+                    fontSize = 11.5.sp,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
     }
@@ -2451,6 +2499,9 @@ fun QueueOverlay(
     colors: RhineColors,
     fonts: RhineFonts,
     tracks: List<MusicTrack>,
+    /** 队列来源歌单（从歌单打开时非空）：顶部显示歌单名与收藏按钮。 */
+    queueSource: PlaylistSource?,
+    favorite: DiscoverFavoriteState,
     selectedIdx: Int,
     playbackMode: PlaybackMode,
     onCycleMode: () -> Unit,
@@ -2481,12 +2532,45 @@ fun QueueOverlay(
                     fontSize = 9.sp,
                 )
                 Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "共 ${tracks.size} 首音轨",
-                    color = colors.ink,
-                    fontFamily = fonts.bold,
-                    fontSize = 20.sp,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "共 ${tracks.size} 首音轨",
+                        color = colors.ink,
+                        fontFamily = fonts.bold,
+                        fontSize = 20.sp,
+                    )
+                    if (queueSource != null) {
+                        val entryKey = "queue:${queueSource.platform.id}:${queueSource.playlistId}"
+                        Spacer(Modifier.width(8.dp))
+                        DiscoverFavoriteButton(
+                            favorited = queueSource.playlistId in favorite.favoritedIds,
+                            failEvents = favorite.failEvents,
+                            entryKey = entryKey,
+                            colors = colors,
+                            m = DiscoverMetrics(1f),
+                            onToggle = {
+                                favorite.onToggle(
+                                    DiscoverEntry(
+                                        index = 0,
+                                        key = entryKey,
+                                        title = queueSource.title,
+                                        artist = "",
+                                        kind = DiscoverEntryKind.PLAYLIST,
+                                        playlist = MusicPlaylistSummary(
+                                            id = queueSource.playlistId,
+                                            title = queueSource.title,
+                                            creator = "",
+                                            coverUrl = "",
+                                            trackCount = 0,
+                                            platform = queueSource.platform,
+                                        ),
+                                    ),
+                                )
+                            },
+                            modifier = Modifier.size(36.dp),
+                        )
+                    }
+                }
             }
             Box(
                 modifier = Modifier
