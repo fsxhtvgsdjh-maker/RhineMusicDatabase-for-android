@@ -39,7 +39,8 @@ V2.0 修掉酷狗云歌单「拉不到歌单 / 无法收藏 / 新建后不刷新
 - 版本号提升到 versionCode **130** / versionName **`V2.0`**。
   Debug：`output/RMDKOTLIN.V2.0-debug.apk`（73,770,260 字节，debug 签名，SHA-256 `05d75d70…5347`）；
   Release：`output/RMDKOTLIN.V2.0-android-arm64-v8a-signed.apk`（43,739,401 字节，release 签名，
-  SHA-256 `2956dffc…e600`）。`output/` 已被 gitignore，两个包只在本机，源码随本次提交推送 GitHub。
+  SHA-256 `2956dffc…e600`）。`output/` 已被 gitignore，两个包只在本机；正式版已上传到
+  GitHub Release `V2.0`（<https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases/tag/V2.0>）。
 - **酷狗云歌单拉取**（`KugouApiClient.kt`）：
   - `parseCloudPlaylists` 之前读 `data.list`，实际行在 `data.info`（兜底 `data.lists`），所以请求成功但永远 0 行 →
     「我的歌单 / 收藏歌单」全空，新建成功后刷新也看不到。现在按 `info → lists → list` 读取，
@@ -687,7 +688,7 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 - Release：`output/RMDKOTLIN.V2.0-android-arm64-v8a-signed.apk`（43,739,401 字节，release 签名
   `CN=RMDKOTLIN, OU=Rhine Lab, O=Rhine Lab, C=CN`，证书 SHA-256 `2936b1d9…e3d70a`，可直接覆盖升级；
   包 SHA-256 `2956dffc02aee56849df5e32db9d9642fe304785cdcff31dcfd1d8d9a197e600`）。
-  `output/` 已被 gitignore，两个包只在本机，不入库。
+  正式版已上传到 GitHub Release `V2.0`，资产摘要与本地包 SHA-256 一致；Debug 包只在本机 `output/`。
 - 全量单测通过。
 
 **V1.9（versionCode 129）**：
