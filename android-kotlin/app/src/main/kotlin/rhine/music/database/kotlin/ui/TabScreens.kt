@@ -1,5 +1,6 @@
 package rhine.music.database.kotlin.ui
 
+import androidx.activity.compose.BackHandler
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
@@ -1501,6 +1502,8 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     var settingsSection by remember { mutableStateOf<String?>(null) }
+    // 二级菜单里按系统返回先回分类列表；本页 BackHandler 比宿主的后注册，会先拿到事件。
+    BackHandler(enabled = settingsSection != null) { settingsSection = null }
     fun openExternalUrl(url: String) {
         runCatching {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
@@ -1544,11 +1547,15 @@ fun SettingsScreen(
             )
         }
 
+        // 切换分类时把滚动位置归零：内容高度突变会让旧偏移被夹回，看着就是闪一下。
+        val settingsScroll = rememberScrollState()
+        LaunchedEffect(settingsSection) { settingsScroll.scrollTo(0) }
+
         Column(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(settingsScroll)
                 .padding(horizontal = 20.dp),
         ) {
             Spacer(Modifier.height(14.dp))
@@ -1556,10 +1563,11 @@ fun SettingsScreen(
             AnimatedContent(
                 targetState = settingsSection,
                 transitionSpec = {
-                    val ms = if (settings.motionMode == MotionMode.REDUCED) 0 else 200
-                    (fadeIn(tween(ms)) + slideInHorizontally(tween(ms)) { it / 12 }) togetherWith
-                        (fadeOut(tween(ms)) + slideOutHorizontally(tween(ms)) { -it / 12 })
+                    val ms = if (settings.motionMode == MotionMode.REDUCED) 0 else 160
+                    // 不做尺寸动画：分类列表与单个分类高度差很大，插值过程会整块跳动。
+                    (fadeIn(tween(ms)) togetherWith fadeOut(tween(ms))).using(null)
                 },
+                contentAlignment = Alignment.TopStart,
                 label = "settingsSection",
             ) { section ->
                 Column(modifier = Modifier.fillMaxWidth()) {

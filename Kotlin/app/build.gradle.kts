@@ -77,8 +77,8 @@ android {
         applicationId = "com.rmdkotlin.app"
         minSdk = 28
         targetSdk = 36
-        versionCode = 131
-        versionName = "V2.1"
+        versionCode = 132
+        versionName = "V2.2"
         ndk {
             abiFilters += "arm64-v8a"
         }

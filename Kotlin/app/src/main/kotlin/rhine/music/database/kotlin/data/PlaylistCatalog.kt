@@ -16,4 +16,12 @@ object PlaylistCatalog {
     fun bump() {
         _revision.value = _revision.value + 1
     }
+
+    /** 当前打开的歌单里有哪些曲目（cacheKey）：详情页据此决定「收藏 / 移除」。 */
+    private val _currentKeys = MutableStateFlow<Set<String>>(emptySet())
+    val currentKeys: StateFlow<Set<String>> = _currentKeys
+
+    fun setCurrentKeys(keys: Set<String>) {
+        _currentKeys.value = keys
+    }
 }

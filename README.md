@@ -3,7 +3,7 @@
 **基于莱茵生命终端的音乐面板（Android 竖屏 · 纯 Kotlin + Jetpack Compose 重写版）**
 
 > [!NOTE]
-> **移植与上游来源声明**：本项目基于上游 **[MikeQu223/Rhine-Music-Database](https://github.com/MikeQu223/Rhine-Music-Database)**（`v1.3.25`）针对 **Android 手机竖屏场景**重写与增强。当前发布线为 **`RMDKOTLIN V2.1`（versionCode 131）**，源码在 [`android-kotlin/`](android-kotlin/)，包名 `com.rmdkotlin.app`。仓库完整保留原项目 [MIT License](LICENSE) 及相关参考项目版权声明；Windows / macOS / Linux / iOS 原版发布请前往上游仓库获取。
+> **移植与上游来源声明**：本项目基于上游 **[MikeQu223/Rhine-Music-Database](https://github.com/MikeQu223/Rhine-Music-Database)**（`v1.3.25`）针对 **Android 手机竖屏场景**重写与增强。当前发布线为 **`RMDKOTLIN V2.2`（versionCode 132）**，源码在 [`android-kotlin/`](android-kotlin/)，包名 `com.rmdkotlin.app`。仓库完整保留原项目 [MIT License](LICENSE) 及相关参考项目版权声明；Windows / macOS / Linux / iOS 原版发布请前往上游仓库获取。
 >
 > 仓库同时保留上游 Qt 6 / QML / C++ 实现（`Qt/`、`CMakeLists.txt`、`scripts/build-android.cjs`，历史发布线 `RMD4A.V1.3.33`）作为对照与资源来源；**当前 Android 正式包由 Kotlin 工程产出**。
 >
@@ -19,7 +19,13 @@
 
 ## Android 分支改动说明
 
-### `V2.1`（当前）
+### `V2.2`（当前）
+
+- **歌曲详情页新增歌单键**：与喜欢键同尺寸并排。当前歌曲不在当前歌单时显示「收藏到歌单」，点击选择目标歌单；已在歌单里时显示「移除该歌曲」，点击直接移出。删曲支持网易云与酷狗。
+- **设置二级菜单不再闪**：去掉尺寸动画、切换时滚动归零。
+- **二级菜单里按系统返回回到设置分类列表**，而不是退回资料库。
+
+### `V2.1`
 
 - **上游插件对齐（酷狗）**：补齐评论（热门 / 最新两条接口）、楼层回复、搜索联想、歌手专辑、每日推荐 / 新专辑 / 分类歌单三个发现页页签；歌单支持新建、重命名、删除、加歌、删曲、收藏 / 取消收藏。
   - 新建后按 `0/300/900/1800ms` 重试读回列表——云歌单列表会晚于写入回执更新，此前表现为「创建看着失败」。
@@ -77,7 +83,7 @@
 
 ## 下载与安装
 
-请前往本仓库 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载 `RMDKOTLIN.V2.1-android-arm64-v8a-signed.apk` 侧载安装。
+请前往本仓库 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载 `RMDKOTLIN.V2.2-android-arm64-v8a-signed.apk` 侧载安装。
 
 - **系统要求**：Android 9.0（API 28）及以上、`arm64-v8a` 架构、支持 OpenGL ES 3.0+。
 - **音频后端**：Media3 / ExoPlayer 输出，`RhineMediaService` 前台媒体服务维护通知栏卡片、锁屏元数据与音频焦点调度。

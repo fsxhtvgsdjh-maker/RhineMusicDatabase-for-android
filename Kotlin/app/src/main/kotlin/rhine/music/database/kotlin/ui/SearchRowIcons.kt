@@ -94,6 +94,34 @@ fun SearchPlaylistAddIcon(
     }
 }
 
+/** 从歌单移除：列表三横 + 右下减号（与加入歌单图标同一套画法）。 */
+@Composable
+fun SearchPlaylistRemoveIcon(
+    color: Color,
+    size: Dp,
+    strokeWidth: Dp = 1.4.dp,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val k = this.size.width / ICON_GRID
+        val stroke = Stroke(width = strokeWidth.toPx(), cap = StrokeCap.Butt, join = StrokeJoin.Miter)
+        val lines = Path().apply {
+            moveTo(3f * k, 6f * k)
+            lineTo(20f * k, 6f * k)
+            moveTo(3f * k, 12f * k)
+            lineTo(14f * k, 12f * k)
+            moveTo(3f * k, 18f * k)
+            lineTo(11f * k, 18f * k)
+        }
+        drawPath(lines, color = color, style = stroke)
+        val minus = Path().apply {
+            moveTo(14f * k, 18f * k)
+            lineTo(22f * k, 18f * k)
+        }
+        drawPath(minus, color = color, style = stroke)
+    }
+}
+
 /** 评论：带尖角的气泡。 */
 @Composable
 fun SearchCommentIcon(

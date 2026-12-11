@@ -1,13 +1,13 @@
 # 交接文档 · RMDKOTLIN（android-kotlin）
 
-> 更新时间：2026-12-11 10:45
+> 更新时间：2026-12-11 12:25
 > 工作区：`E:/antigravity/upstream-v1.3.25/android-kotlin`（仓库根 `E:/antigravity/upstream-v1.3.25`）
 
 ---
 
 ## 1. 当前状态一句话
 
-RMDKOTLIN V2.1 正式版已签名出包并推送 GitHub（V1.0.0 曾在真机验证通过；V1.1.1 ~ V1.1.5 在 MuMu 模拟器验证；
+RMDKOTLIN V2.2 正式版已签名出包并推送 GitHub（V1.0.0 曾在真机验证通过；V1.1.1 ~ V1.1.5 在 MuMu 模拟器验证；
 V1.1.6 的 QQ / 波点扫码登录修复、V1.1.7 的红心跨平台修复、V1.1.8 的三个缺陷修复与喜欢按钮反馈均已在真机验证；
 V1.1.9 的透明主题、CD 盒透明度与歌曲目录滑动手感、V1.1.10 的发现页 Qt 窄屏改版、
 V1.2.0 的发现页布局优化与雷达歌单标签在 MuMu 模拟器验证；
@@ -33,6 +33,34 @@ V2.0 修掉酷狗云歌单「拉不到歌单 / 无法收藏 / 新建后不刷新
 ---
 
 ## 2. 本轮已完成
+
+### 2.0 V2.2（2026-12-11）详情页歌单键 + 设置二级菜单交互修复（已发布）
+
+- 版本号提升到 versionCode **132** / versionName **`V2.2`**。
+  Debug：`output/RMDKOTLIN.V2.2-debug.apk`（96,418,557 字节，SHA-256 `4bf32744…6b11`）；
+  Release：`output/RMDKOTLIN.V2.2-android-arm64-v8a-signed.apk`（66,256,626 字节，release 签名，
+  SHA-256 `d559f4f3…2259`），已上传到 GitHub Release `V2.2`。
+- **详情页新增歌单收藏 / 移除键**：喜欢键左侧 8 单位，同尺寸 33×35、同描边、同 44dp 点击区。
+  - 当前歌曲不在当前歌单 → 列表+加号，点击弹「添加到歌单」；
+  - 已在当前歌单 → 列表+减号（琥珀），点击从歌单移除。
+  - 新增 `SearchPlaylistRemoveIcon`，与加入图标同一套 24 格画法。
+  - `PlaylistCatalog.currentKeys` 记录当前歌单的曲目 cacheKey 集合，打开 / 关闭歌单时同步；
+    详情页据此判 membership，**不用给已顶到 JVM 方法上限的 `RhineDatabaseApp` 再加参数**。
+  - **删曲扩展到网易云**（原来只支持酷狗），走 `removeTracksFromPlaylist`，删后重取列表并刷新集合。
+  - 标题宽度在有该键时 310 → 269，**测量与渲染共用同一个值**，否则换行判断会错。
+  - 平台按真实能力开放：网易云 / 酷狗显示，QQ / 波点无歌单写接口不显示。
+- **设置二级菜单闪一下修复**：三处叠加——
+  `AnimatedContent` 默认尺寸动画在分类列表与单分类之间插值导致整块跳动；
+  内容高度突变时旧滚动偏移被夹回；过渡期对齐方式变化。
+  改为 `(fadeIn togetherWith fadeOut).using(null)` + `contentAlignment = TopStart` +
+  切分类时 `scrollTo(0)`。注意 `sizeTransform` 不是 `AnimatedContent` 的参数，
+  要用 `ContentTransform.using(null)`。
+- **设置二级菜单的系统返回键**：页内 `BackHandler(enabled = settingsSection != null)`，
+  比宿主的后注册所以先拿到事件；按返回回分类列表而不是资料库。
+- 验证（MuMu 模拟器，网易云账号）：
+  新建歌单 → 详情页加号加歌（列表 1 首）→ 打开歌单按键自动变减号 → 点减号 → 列表 01/0、
+  按键翻回加号、服务端确认 0 首；4 个分类逐一进返均回分类列表，再返回回资料库；
+  页签切换 / 搜索四图标 / 评论 / 歌词回归通过；全程 0 崩溃，单测全绿。
 
 ### 2.0 V2.1（2026-12-11）上游插件对齐 + 听歌上报 + 设置改版（已发布）
 
@@ -719,6 +747,14 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 4. **削减每帧实例数**（背景 Rack 约 238~244 个）。
 
 ### 4.4 正式包状态
+
+**V2.2（versionCode 132）**：
+- Debug：`output/RMDKOTLIN.V2.2-debug.apk`（96,418,557 字节，
+  包 SHA-256 `4bf327448bad6a053301c538f16d938cbccfa404ee4eb924e13f05f72ff16b11`）。
+- Release：`output/RMDKOTLIN.V2.2-android-arm64-v8a-signed.apk`（66,256,626 字节，release 签名
+  `CN=RMDKOTLIN, OU=Rhine Lab, O=Rhine Lab, C=CN`，证书 SHA-256 `2936b1d9…e3d70a`，可直接覆盖升级；
+  包 SHA-256 `d559f4f373bfc3229f1335176003222742817c0bb06f275ac3534332c8912259`）。
+- 全量单测通过。
 
 **V2.1（versionCode 131）**：
 - Debug：`output/RMDKOTLIN.V2.1-debug.apk`（96,402,173 字节，

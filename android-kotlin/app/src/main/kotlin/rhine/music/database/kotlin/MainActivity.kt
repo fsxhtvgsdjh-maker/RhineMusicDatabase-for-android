@@ -396,8 +396,10 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         val parts = key.split(":")
         if (parts.size >= 4 && parts[0] == "custom" && parts[2] == "pl") {
             PlaylistFavorite.setQueueSource(MusicPlatform.fromId(parts[1]), parts[3], title, accountPlaylist)
+            PlaylistCatalog.setCurrentKeys(tracks.map { it.cacheKey }.toSet())
         } else {
             PlaylistFavorite.clearQueueSource()
+            PlaylistCatalog.setCurrentKeys(emptySet())
         }
     }
 
@@ -420,6 +422,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         customColumnTitle = ""
         customColumnActive = false
         PlaylistFavorite.clearQueueSource()
+        PlaylistCatalog.setCurrentKeys(emptySet())
     }
 
     /** 停用自定义栏但保留内容：浏览其它资料库选项时「当前歌单」栏仍能看到正在播放的歌单。 */
@@ -1631,21 +1634,38 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             settingsBanner = "当前队列不是歌单，无法删除曲目"
             return
         }
-        if (source.platform != MusicPlatform.KUGOU || !source.accountPlaylist) {
-            settingsBanner = "当前歌单暂不支持删除曲目"
+        val kugou = source.platform == MusicPlatform.KUGOU
+        if (!kugou && source.platform != MusicPlatform.NETEASE) {
+            settingsBanner = "当前平台暂不支持删除歌单曲目"
             return
         }
-        if (track.fileId.isBlank()) {
+        if (kugou && !source.accountPlaylist) {
+            settingsBanner = "收藏的公开歌单不可写"
+            return
+        }
+        if (kugou && track.fileId.isBlank()) {
             settingsBanner = "该曲目缺少歌单文件 id，无法删除"
             return
         }
         scope.launch {
             playlistBusy = true
-            kugouClient.deleteCloudPlaylistTracks(source.playlistId, listOf(track.fileId))
+            val result = if (kugou) {
+                kugouClient.deleteCloudPlaylistTracks(source.playlistId, listOf(track.fileId))
+            } else {
+                neteaseClient.removeTracksFromPlaylist(source.playlistId, listOf(track.id))
+            }
+            result
                 .onSuccess {
-                    val tracks = runCatching { kugouClient.fetchCloudPlaylistTracks(source.playlistId) }
-                        .getOrDefault(emptyList())
+                    val tracks = runCatching {
+                        if (kugou) {
+                            kugouClient.fetchCloudPlaylistTracks(source.playlistId)
+                        } else {
+                            neteaseClient.fetchPlaylistTracks(source.playlistId)
+                        }
+                    }.getOrDefault(emptyList())
                     customPlaylistTracks = tracks
+                    PlaylistCatalog.setCurrentKeys(tracks.map { it.cacheKey }.toSet())
+                    PlaylistCatalog.bump()
                     settingsBanner = "已从「${source.title}」删除「${track.title}」"
                     // 删掉的正是正在播的那首时，顺着列表往下播一首。
                     if (currentPlayingTrack?.cacheKey == track.cacheKey && tracks.isNotEmpty()) {
@@ -2791,6 +2811,13 @@ private fun DetailHudHost(
         queueSource.platform == MusicPlatform.KUGOU &&
         queueSource.accountPlaylist &&
         detailTrack?.fileId?.isNotBlank() == true
+    // 歌单收藏键：只对真正能写歌单的平台开放（QQ / 波点没有写接口）。
+    val canPlaylistAction = settings.platform == MusicPlatform.NETEASE ||
+        settings.platform == MusicPlatform.KUGOU
+    val playlistKeys by PlaylistCatalog.currentKeys.collectAsState()
+    val inCurrentPlaylist = queueSource != null &&
+        detailTrack != null &&
+        detailTrack.cacheKey in playlistKeys
     DetailSheet(
         colors = colors,
         fonts = fonts,
@@ -2861,6 +2888,8 @@ private fun DetailHudHost(
         onToggleCache = onToggleCache,
         canRemoveFromPlaylist = canRemoveFromPlaylist,
         onRemoveFromPlaylist = { detailTrack?.let { track -> onRemoveFromPlaylist(track) } },
+        canPlaylistAction = canPlaylistAction,
+        inCurrentPlaylist = inCurrentPlaylist,
         onSongPanelTop = { ratio -> controller.panelTopRatio = ratio },
     )
 }

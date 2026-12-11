@@ -120,6 +120,10 @@ fun DetailSheet(
     /** 当前队列来自可编辑的账号歌单时，给出「从歌单删除」。 */
     canRemoveFromPlaylist: Boolean = false,
     onRemoveFromPlaylist: () -> Unit = {},
+    /** 歌单收藏键：平台支持歌单写操作时显示，与喜欢键同尺寸。 */
+    canPlaylistAction: Boolean = false,
+    /** true = 当前歌曲已在当前歌单里，键显示为「移除」；否则为「收藏到歌单」。 */
+    inCurrentPlaylist: Boolean = false,
     onSongPanelTop: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -142,7 +146,9 @@ fun DetailSheet(
             fontSize = (30f * unit).sp,
             lineHeight = (36f * unit).sp,
         )
-        val titleWidthPx = with(density) { (310f * unit).dp.toPx() }
+        // 收藏键占掉标题右侧 41 个单位，测量与渲染必须用同一个宽度，否则换行判断会错。
+        val titleWidth = if (canPlaylistAction) 269f else 310f
+        val titleWidthPx = with(density) { (titleWidth * unit).dp.toPx() }
         val titleLineCount = measurer.measure(
             text = titleText,
             style = titleStyle,
@@ -263,7 +269,7 @@ fun DetailSheet(
             unit = unit,
             left = 15f,
             top = top + 27f,
-            width = 310f,
+            width = titleWidth,
             size = 30f,
             lineHeight = 36f,
             color = colors.ink,
@@ -351,6 +357,44 @@ fun DetailSheet(
                     onClick = { if (canLikeTrack) onToggleLike() },
                 ),
         )
+
+        // 5b. 歌单收藏 / 移除键：与喜欢键同尺寸，放在它左侧 8 单位处。
+        if (canPlaylistAction) {
+            Box(
+                modifier = Modifier
+                    .offset((302f * unit).dp, ((top + 35f) * unit).dp)
+                    .size((33f * unit).dp, (35f * unit).dp)
+                    .border((1f * unit).dp, colors.line),
+            )
+            val playlistIconTint = if (inCurrentPlaylist) colors.amber else colors.ink
+            if (inCurrentPlaylist) {
+                SearchPlaylistRemoveIcon(
+                    color = playlistIconTint,
+                    size = (15f * unit).dp,
+                    strokeWidth = (1.4f * unit).dp,
+                    modifier = Modifier.offset((311f * unit).dp, ((top + 45f) * unit).dp),
+                )
+            } else {
+                SearchPlaylistAddIcon(
+                    color = playlistIconTint,
+                    size = (15f * unit).dp,
+                    strokeWidth = (1.4f * unit).dp,
+                    modifier = Modifier.offset((311f * unit).dp, ((top + 45f) * unit).dp),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .offset((296f * unit).dp, ((top + 30f) * unit).dp)
+                    .size((44f * unit).dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {
+                            if (inCurrentPlaylist) onRemoveFromPlaylist() else onAddToPlaylist()
+                        },
+                    ),
+            )
+        }
 
         // 6. 播放状态行
         Box(
