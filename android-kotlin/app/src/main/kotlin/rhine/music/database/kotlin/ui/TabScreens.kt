@@ -1523,54 +1523,29 @@ fun SettingsScreen(
             badgeSubtitle = "SETTINGS / 终端配置",
         )
 
-        if (settingsSection != null) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = { settingsSection = null },
-                    )
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(text = "‹", color = colors.amber, fontFamily = fonts.bold, fontSize = 18.sp)
-                Spacer(Modifier.width(8.dp))
-                Text(text = "返回设置", color = colors.ink, fontFamily = fonts.demibold, fontSize = 13.sp)
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(0.6.dp)
-                    .background(colors.line),
-            )
-        }
-
-        // 切换分类时把滚动位置归零：内容高度突变会让旧偏移被夹回，看着就是闪一下。
-        val settingsScroll = rememberScrollState()
-        LaunchedEffect(settingsSection) { settingsScroll.scrollTo(0) }
-
-        Column(
+        // 容器占满视口、滚动放进每一页：高度恒定，过渡期才不会整块跳动；
+        // 每页各自持有滚动状态，切换时自然从头开始，不用再手动归零。
+        AnimatedContent(
+            targetState = settingsSection,
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(settingsScroll)
-                .padding(horizontal = 20.dp),
-        ) {
-            Spacer(Modifier.height(14.dp))
-
-            AnimatedContent(
-                targetState = settingsSection,
-                transitionSpec = {
-                    val ms = if (settings.motionMode == MotionMode.REDUCED) 0 else 160
-                    // 不做尺寸动画：分类列表与单个分类高度差很大，插值过程会整块跳动。
-                    (fadeIn(tween(ms)) togetherWith fadeOut(tween(ms))).using(null)
-                },
-                contentAlignment = Alignment.TopStart,
-                label = "settingsSection",
-            ) { section ->
-                Column(modifier = Modifier.fillMaxWidth()) {
+                .fillMaxWidth(),
+            transitionSpec = {
+                val dir = if (targetState != null) 1 else -1
+                val ms = if (settings.motionMode == MotionMode.REDUCED) 0 else 400
+                (slideInHorizontally(tween(ms)) { it / 3 * dir } + fadeIn(tween(ms))) togetherWith
+                    (slideOutHorizontally(tween(ms)) { -it / 3 * dir } + fadeOut(tween(ms)))
+            },
+            contentAlignment = Alignment.TopStart,
+            label = "settingsSection",
+        ) { section ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp),
+            ) {
+                Spacer(Modifier.height(14.dp))
                 if (section == null) {
                     SettingsCategoryRow(colors, fonts, "01", "音乐平台", "ACCESS",
                         settings.platform.displayName + if (isPlatformLoggedIn) " · 已登录" else " · 未登录") { settingsSection = "access" }
@@ -2293,9 +2268,8 @@ fun SettingsScreen(
                         openExternalUrl("https://github.com/lyrimuse")
                     }
                 }
-                }
+                Spacer(Modifier.height(28.dp))
             }
-            Spacer(Modifier.height(28.dp))
         }
     }
 }

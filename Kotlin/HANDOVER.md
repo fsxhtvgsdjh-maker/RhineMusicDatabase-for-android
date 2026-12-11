@@ -37,9 +37,9 @@ V2.0 修掉酷狗云歌单「拉不到歌单 / 无法收藏 / 新建后不刷新
 ### 2.0 V2.2（2026-12-11）详情页歌单键 + 设置二级菜单交互修复（已发布）
 
 - 版本号提升到 versionCode **132** / versionName **`V2.2`**。
-  Debug：`output/RMDKOTLIN.V2.2-debug.apk`（96,418,557 字节，SHA-256 `4bf32744…6b11`）；
+  Debug：`output/RMDKOTLIN.V2.2-debug.apk`（96,418,557 字节，SHA-256 `a5cd9df4…f31f`）；
   Release：`output/RMDKOTLIN.V2.2-android-arm64-v8a-signed.apk`（66,256,626 字节，release 签名，
-  SHA-256 `d559f4f3…2259`），已上传到 GitHub Release `V2.2`。
+  SHA-256 `28ba4edb…bef7`），已上传到 GitHub Release `V2.2`。
 - **详情页新增歌单收藏 / 移除键**：喜欢键左侧 8 单位，同尺寸 33×35、同描边、同 44dp 点击区。
   - 当前歌曲不在当前歌单 → 列表+加号，点击弹「添加到歌单」；
   - 已在当前歌单 → 列表+减号（琥珀），点击从歌单移除。
@@ -57,6 +57,16 @@ V2.0 修掉酷狗云歌单「拉不到歌单 / 无法收藏 / 新建后不刷新
   要用 `ContentTransform.using(null)`。
 - **设置二级菜单的系统返回键**：页内 `BackHandler(enabled = settingsSection != null)`，
   比宿主的后注册所以先拿到事件；按返回回分类列表而不是资料库。
+- **设置二级菜单过渡重做**（同版内追加）：
+  - 上一版只把淡入淡出调到 160ms 并关掉尺寸动画，仍然会闪。根因是结构——
+    `AnimatedContent` 被套在 `verticalScroll` 的 Column 里，高度随内容走，
+    过渡期两页半透明叠加导致整块发暗，分类列表与单分类高度差又大，还会跳。
+  - 改为 **容器 `weight(1f)` 占满视口**（高度恒定）、**滚动挪进每一页**
+    （每页各自 `rememberScrollState()`，切换天然从头开始，删掉手动 `scrollTo(0)` 的 LaunchedEffect）。
+  - 动画放慢到 **400ms**，并加方向：进分类从右滑入、返回向左滑出（位移 1/3 屏）。
+    「减少动效」仍为 0ms。
+  - **去掉「返回设置」那一行**（连同分隔线），二级页直接从分类标题开始；
+    返回统一走系统返回键 / 手势，页内 `BackHandler` 已处理。
 - 验证（MuMu 模拟器，网易云账号）：
   新建歌单 → 详情页加号加歌（列表 1 首）→ 打开歌单按键自动变减号 → 点减号 → 列表 01/0、
   按键翻回加号、服务端确认 0 首；4 个分类逐一进返均回分类列表，再返回回资料库；
@@ -750,10 +760,10 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 
 **V2.2（versionCode 132）**：
 - Debug：`output/RMDKOTLIN.V2.2-debug.apk`（96,418,557 字节，
-  包 SHA-256 `4bf327448bad6a053301c538f16d938cbccfa404ee4eb924e13f05f72ff16b11`）。
+  包 SHA-256 `a5cd9df4fec7c83e8b224d4374e5df43f634f42b75b7be9b225da7b843e0f31f`）。
 - Release：`output/RMDKOTLIN.V2.2-android-arm64-v8a-signed.apk`（66,256,626 字节，release 签名
   `CN=RMDKOTLIN, OU=Rhine Lab, O=Rhine Lab, C=CN`，证书 SHA-256 `2936b1d9…e3d70a`，可直接覆盖升级；
-  包 SHA-256 `d559f4f373bfc3229f1335176003222742817c0bb06f275ac3534332c8912259`）。
+  包 SHA-256 `28ba4edbf84dc4d87d63af56e63138d3b7c598ee79b901e32fdf9e195baebef7`）。
 - 全量单测通过。
 
 **V2.1（versionCode 131）**：
