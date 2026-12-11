@@ -725,7 +725,7 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
   包 SHA-256 `28f12feb4eac9a867255caf4f2bb77cd73d0734a19cb8a11ec0c8a706723c017`）。
 - Release：`output/RMDKOTLIN.V2.1-android-arm64-v8a-signed.apk`（66,256,626 字节，release 签名
   `CN=RMDKOTLIN, OU=Rhine Lab, O=Rhine Lab, C=CN`，证书 SHA-256 `2936b1d9…e3d70a`，可直接覆盖升级；
-  包 SHA-256 `8c33a6e7e23761bee599a2ff31854062348cf8df6ffaefff147aae205ae58b9e`）。
+  包 SHA-256 `8c33a6e7e23761bee599a2ff31854062348cf8df6ffaefff147aae205ae58b9e`），已上传到 GitHub Release `V2.1`，资产摘要与本地包一致。
 - 全量单测通过（含新增 9 条 NCBL 加密校验）。
 
 **V2.0（versionCode 130）**：
