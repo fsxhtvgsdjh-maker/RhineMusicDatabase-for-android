@@ -36,6 +36,17 @@ FACE_RECTS = {
     4: (452, 452, FACE_SIZE, TOP_SIZE),
     5: (452, 0, FACE_SIZE, FACE_SIZE),
 }
+# RHINE_BAKE_ATLAS_HI=1：另出一份 2048² 的高分辨率表面图集（正面 896²），
+# 供 App 内「CD 盒正面图集 · 高」选项使用；不设这个变量时产物逐字节不变。
+ATLAS_HI = os.environ.get("RHINE_BAKE_ATLAS_HI", "").strip() == "1"
+if ATLAS_HI:
+    FACE_SIZE *= 2
+    ATLAS_SIZE *= 2
+    NIGHT_OFFSET = ATLAS_SIZE // 2
+    SIDE_SIZE *= 2
+    TOP_SIZE *= 2
+    FACE_RECTS = {face: (left * 2, top * 2, width * 2, height * 2)
+                  for face, (left, top, width, height) in FACE_RECTS.items()}
 # 高度切片是光场误差的主导项：24 层在 96² 空间分辨率下把误差压到接近
 # 128x16 的水平，同时 3D 纹理仍只有 5.06 MiB。
 #
@@ -515,7 +526,11 @@ def bake_surface():
     for block in (0, NIGHT_OFFSET):
         fill_gutters(pixels, block)
     levels = build_mips(pixels)
-    (OUTPUT / "archive-baked-surface.bin").write_bytes(b"".join(levels))
+    surface_name = "archive-baked-surface-hi.bin" if ATLAS_HI else "archive-baked-surface.bin"
+    (OUTPUT / surface_name).write_bytes(b"".join(levels))
+    if ATLAS_HI:
+        # 高分辨率变体只出未压缩版：GLES 没有 BC7，再编一遍只是白花几分钟。
+        return levels
     (OUTPUT / "archive-baked-surface-bc7.bin").write_bytes(
         b"".join(
             bc7_encode_level(
@@ -637,6 +652,8 @@ def main():
     """构建期生成二进制贴图；表面/光场为 sRGB8，法线响应仍为 RGBA16F。"""
     OUTPUT.mkdir(parents=True, exist_ok=True)
     bake_surface()
+    if ATLAS_HI:
+        return
     bake_light_field()
     bake_normal_response()
 

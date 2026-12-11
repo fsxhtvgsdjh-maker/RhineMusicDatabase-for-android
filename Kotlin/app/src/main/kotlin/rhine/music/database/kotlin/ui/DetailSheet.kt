@@ -117,6 +117,9 @@ fun DetailSheet(
     onOpenArtist: () -> Unit,
     onOpenComments: () -> Unit,
     onToggleCache: () -> Unit = {},
+    /** 当前队列来自可编辑的账号歌单时，给出「从歌单删除」。 */
+    canRemoveFromPlaylist: Boolean = false,
+    onRemoveFromPlaylist: () -> Unit = {},
     onSongPanelTop: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -128,7 +131,7 @@ fun DetailSheet(
     BoxWithConstraints(
         modifier = modifier.fillMaxSize(),
     ) {
-        val unit = maxWidth.value / 393f
+        val unit = maxWidth.value / 393f * LocalUiScale.current
         val screenH = if (unit > 0f) maxHeight.value / unit else 0f
         // DrawScope 内部是像素坐标，unit 是 dp：Canvas 里必须用 unitPx，否则图形会被缩成 1/密度。
         val unitPx = unit * density.density
@@ -795,6 +798,7 @@ fun DetailSheet(
                 }
                 add("＋ 加入队列" to { showActions = false; onEnqueue() })
                 add("▷ 下一首播放" to { showActions = false; onPlayNext() })
+                if (canRemoveFromPlaylist) add("✕ 从歌单删除" to { showActions = false; onRemoveFromPlaylist() })
                 if (hasArtist) add("↗ 歌手作品" to { showActions = false; onOpenArtist() })
                 if (supportsComments) add("查看评论" to { showActions = false; onOpenComments() })
                 add(("模式：" + playbackMode.label) to onCycleMode)

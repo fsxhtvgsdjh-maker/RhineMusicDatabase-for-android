@@ -140,8 +140,12 @@ void main() {
         rectOrigin = vec2(452.0, 0.0);
         rectSize = vec2(448.0, 448.0);
     }
+    // Atlas edge follows the CD-face atlas option: normalParams.w = 1 (1024) or 2 (2048).
+    float atlasScale = max(normalParams.w, 1.0);
+    rectOrigin *= atlasScale;
+    rectSize *= atlasScale;
     vec2 texelUv = (surfaceUv * (rectSize - 1.0) + 0.5) / rectSize;
-    v_surfaceUv = (rectOrigin + texelUv * rectSize) / 1024.0;
+    v_surfaceUv = (rectOrigin + texelUv * rectSize) / (1024.0 * atlasScale);
 
     vec3 localPos = (emitterInverse * world).xyz;
     vec3 localNormal = normalize((emitterInverse * model * vec4(normal, 0.0)).xyz);
@@ -751,8 +755,12 @@ void main() {
         rectOrigin = vec2(452.0, 0.0);
         rectSize = vec2(448.0, 448.0);
     }
+    // Atlas edge follows the CD-face atlas option: normalParams.w = 1 (1024) or 2 (2048).
+    float atlasScale = max(normalParams.w, 1.0);
+    rectOrigin *= atlasScale;
+    rectSize *= atlasScale;
     vec2 texelUv = (surfaceUv * (rectSize - 1.0) + 0.5) / rectSize;
-    v_surfaceUv = (rectOrigin + texelUv * rectSize) / 1024.0;
+    v_surfaceUv = (rectOrigin + texelUv * rectSize) / (1024.0 * atlasScale);
 
     vec3 localPos = (emitterInverse * world).xyz;
     // Vector first, then matrix: saves one 4x4 matrix product. The result only picks a

@@ -185,7 +185,7 @@ fun DiscoverScreen(
             .fillMaxSize()
             .background(colors.paper),
     ) {
-        val m = DiscoverMetrics(maxWidth.value / 393f)
+        val m = DiscoverMetrics(maxWidth.value / 393f * LocalUiScale.current)
         val grid = selectedTab == "playlists" && entries.isNotEmpty() && !categoryPicker
 
         LazyColumn(

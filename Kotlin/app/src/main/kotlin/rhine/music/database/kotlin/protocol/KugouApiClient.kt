@@ -79,6 +79,14 @@ class KugouApiClient(
     private var userId: Long = 0L
     private var token: String = ""
     private var rawCookie: String = ""
+    /** 评论接口要歌曲版本 id；解析过的曲目直接复用，避免每次多打一次 privilege。 */
+    private val mixsongIdByHash = HashMap<String, String>()
+    /** `/v7/get_all_list` 返回的列表版本号：改名必须原样回传，传 0 会被判 20010。 */
+    private var cloudTotalVer: Int = 0
+    private val cloudRowsById = LinkedHashMap<String, CloudPlaylist>()
+    /** 楼层回复要 special_child_id：按评论 id 记住，缺失时回落到列表响应的 childrenid。 */
+    private val commentChildIdByComment = HashMap<String, String>()
+    private var lastCommentChildrenId: String = ""
 
     @Synchronized
     fun setCredentialCookie(cookie: String) {
@@ -220,6 +228,11 @@ class KugouApiClient(
         val originId: String = "",
         /** 官方「我喜欢」歌单（is_def=2），服务端不允许删除。 */
         val favorite: Boolean = false,
+        /** 改名要原样回传的字段（上游 playlist/update 要求）。 */
+        val sort: Int = 0,
+        val tags: String = "",
+        val intro: String = "",
+        val pic: String = "",
     )
 
     /**
@@ -269,8 +282,192 @@ class KugouApiClient(
             if (rows.size < CLOUD_PLAYLIST_PAGE_SIZE || out.size == before) break
             page++
         }
+        cloudRowsById.clear()
+        cloudRowsById.putAll(out)
         out.values.toList()
     }
+
+    /** 搜索联想（`/v2/getSearchTip`，对标插件 search_suggest）。 */
+    suspend fun fetchSearchSuggestions(keyword: String): List<String> = withContext(Dispatchers.IO) {
+        val text = keyword.trim()
+        if (text.isEmpty()) return@withContext emptyList()
+        val resp = runCatching {
+            androidGet(
+                "/v2/getSearchTip",
+                mapOf(
+                    "keyword" to text,
+                    "AlbumTipCount" to "10",
+                    "CorrectTipCount" to "10",
+                    "MVTipCount" to "10",
+                    "MusicTipCount" to "10",
+                    "radiotip" to "1",
+                ),
+                mapOf("x-router" to "searchtip.kugou.com"),
+            )
+        }.getOrNull() ?: return@withContext emptyList()
+        val groups = resp.optJSONArray("data") ?: return@withContext emptyList()
+        val out = LinkedHashSet<String>()
+        for (i in 0 until groups.length()) {
+            val records = groups.optJSONObject(i)?.optJSONArray("RecordDatas") ?: continue
+            for (j in 0 until records.length()) {
+                val hint = records.optJSONObject(j)?.optString("HintInfo").orEmpty().trim()
+                if (hint.isNotEmpty()) out += hint
+                if (out.size >= 10) break
+            }
+            if (out.size >= 10) break
+        }
+        out.toList()
+    }
+
+    /** 每日推荐（`/everyday_song_recommend`，POST 空体 + 签名 query）。 */
+    suspend fun fetchDailyRecommend(): List<MusicTrack> = withContext(Dispatchers.IO) {
+        if (!hasCredential()) return@withContext emptyList()
+        val resp = runCatching {
+            androidPostQuery(
+                "/everyday_song_recommend",
+                mapOf("platform" to "ios"),
+                mapOf("x-router" to "everydayrec.service.kugou.com"),
+            )
+        }.getOrNull() ?: return@withContext emptyList()
+        parseDailySongs(resp.optJSONObject("data")?.optJSONArray("song_list") ?: JSONArray())
+    }
+
+    /**
+     * 每日推荐的行把 hash 拆成 `hash_128 / hash_320 / hash_flac`，没有统一的 `hash` 字段；
+     * 归一化后交给云歌单那套行解析（字段覆盖最全）。
+     */
+    private fun parseDailySongs(arr: JSONArray): List<MusicTrack> {
+        val out = ArrayList<MusicTrack>(arr.length())
+        for (i in 0 until arr.length()) {
+            val row = arr.optJSONObject(i) ?: continue
+            val hash = firstNonBlank(
+                row.optString("hash"),
+                row.optString("hash_128"),
+                row.optString("hash_320"),
+                row.optString("hash_flac"),
+            )
+            if (hash.isBlank()) continue
+            val normalized = JSONObject(row.toString()).put("hash", hash)
+            parseCloudTrackRow(normalized)?.let { out += it }
+        }
+        return out
+    }
+
+    /** 新专辑上架（`/musicadservice/v1/mobile_newalbum_sp`）。上游后续页会重复，只取第一页。 */
+    suspend fun fetchNewAlbums(): List<MusicAlbum> = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("apiver", 20)
+            .put("token", token)
+            .put("page", 1)
+            .put("pagesize", 30)
+            .put("withpriv", 1)
+            .toString()
+        val resp = runCatching {
+            loginPost(gatewayOrigin, "/musicadservice/v1/mobile_newalbum_sp", body, emptyMap())
+        }.getOrNull() ?: return@withContext emptyList()
+        val data = resp.optJSONObject("data") ?: return@withContext emptyList()
+        val out = ArrayList<MusicAlbum>()
+        // 上游按 chn / eur / jpn / kor 四个地区各给一组。
+        for (region in listOf("chn", "eur", "jpn", "kor")) {
+            val arr = data.optJSONArray(region) ?: continue
+            for (i in 0 until arr.length()) {
+                val row = arr.optJSONObject(i) ?: continue
+                val id = firstNonBlank(row.optString("album_id"), row.optString("albumid"))
+                if (id.isBlank()) continue
+                out += MusicAlbum(
+                    id = id,
+                    title = firstNonBlank(row.optString("album_name"), row.optString("albumname")),
+                    artist = firstNonBlank(row.optString("author_name"), row.optString("singername")),
+                    coverUrl = normalizeCover(firstNonBlank(row.optString("sizable_cover"), row.optString("imgurl"), row.optString("cover"))),
+                    platform = MusicPlatform.KUGOU,
+                    publishTimeMs = normalizePublishTime(row.optLong("publish_time", 0L)),
+                )
+            }
+        }
+        return@withContext out
+    }
+
+    /** 歌单分类（`/pubsongs/v1/get_tags_by_type`）。 */
+    suspend fun fetchPlaylistCategories(): List<Pair<String, String>> = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("tag_type", "collection").put("tag_id", 0).put("source", 3).toString()
+        val resp = runCatching {
+            loginPost(gatewayOrigin, "/pubsongs/v1/get_tags_by_type", body, emptyMap())
+        }.getOrNull() ?: return@withContext emptyList()
+        val groups = resp.optJSONArray("data") ?: return@withContext emptyList()
+        val out = LinkedHashMap<String, String>()
+        for (i in 0 until groups.length()) {
+            val group = groups.optJSONObject(i) ?: continue
+            val id = group.optString("tag_id")
+            val name = group.optString("tag_name")
+            if (id.isNotBlank() && name.isNotBlank()) out[id] = name
+            val sons = group.optJSONArray("son") ?: continue
+            for (j in 0 until sons.length()) {
+                val son = sons.optJSONObject(j) ?: continue
+                val sonId = son.optString("tag_id")
+                val sonName = son.optString("tag_name")
+                if (sonId.isNotBlank() && sonName.isNotBlank()) out[sonId] = sonName
+            }
+        }
+        out.entries.map { it.key to it.value }
+    }
+
+    /** 分类推荐歌单（`/v2/special_recommend`，category_id=0 表示全部）。 */
+    suspend fun fetchCategoryPlaylists(categoryId: String, page: Int = 1): List<MusicPlaylistSummary> =
+        withContext(Dispatchers.IO) {
+            val clienttime = (System.currentTimeMillis() / 1000L).toString()
+            val specialRecommend = JSONObject()
+                .put("withtag", 1)
+                .put("withsong", 1)
+                .put("sort", 1)
+                .put("ugc", 1)
+                .put("is_selected", 0)
+                .put("withrecommend", 1)
+                .put("area_code", 1)
+                .put("categoryid", categoryId.toIntOrNull() ?: 0)
+            val body = JSONObject()
+                .put("appid", appid)
+                .put("mid", mid)
+                .put("clientver", clientVer)
+                .put("platform", "android")
+                .put("clienttime", clienttime)
+                .put("userid", userId)
+                .put("module_id", 1)
+                .put("page", page.coerceAtLeast(1))
+                .put("pagesize", 30)
+                .put("key", md5Hex("$clienttime$appid$CLOUD_APPKEY$clientVer").lowercase())
+                .put("special_recommend", specialRecommend)
+                .put("req_multi", 1)
+                .put("retrun_min", 5)
+                .put("return_special_falg", 1)
+                .toString()
+            val resp = runCatching {
+                loginPost(
+                    gatewayOrigin,
+                    "/v2/special_recommend",
+                    body,
+                    mapOf("x-router" to "specialrec.service.kugou.com"),
+                )
+            }.getOrNull() ?: return@withContext emptyList()
+            val arr = resp.optJSONObject("data")?.optJSONArray("special_list") ?: return@withContext emptyList()
+            val out = ArrayList<MusicPlaylistSummary>()
+            for (i in 0 until arr.length()) {
+                val row = arr.optJSONObject(i) ?: continue
+                val specialId = firstNonBlank(row.optString("specialid"), row.optString("special_id"))
+                val gid = row.optString("gid")
+                val id = gid.ifBlank { specialId }
+                if (id.isBlank()) continue
+                out += MusicPlaylistSummary(
+                    id = id,
+                    title = firstNonBlank(row.optString("specialname"), row.optString("name")),
+                    creator = firstNonBlank(row.optString("nickname"), row.optString("singername")).ifBlank { "酷狗音乐" },
+                    coverUrl = normalizeCover(firstNonBlank(row.optString("imgurl"), row.optString("pic"), row.optString("cover"))),
+                    trackCount = firstPositive(row.optInt("songcount", 0), row.optInt("count", 0)),
+                    platform = MusicPlatform.KUGOU,
+                    specialId = specialId,
+                )
+            }
+            out
+        }
 
     /** 云歌单内的曲目：`/v4/get_list_all_file_v3`（按 listid，翻页取全）。 */
     suspend fun fetchCloudPlaylistTracks(listId: String): List<MusicTrack> = withContext(Dispatchers.IO) {
@@ -382,18 +579,25 @@ class KugouApiClient(
         if (resp.optInt("status", 1) != 1) {
             return@withContext Result.failure(
                 IllegalStateException(
-                    resp.optString("message").ifBlank { "收藏失败（error_code=${resp.optInt("error_code", 0)}）" },
+                    kugouWriteError(resp, "收藏失败"),
                 ),
             )
         }
         Result.success(Unit)
     }
 
-    /** 新建歌单（`/cloudlist.service/v5/add_list`，type=0）。 */
-    suspend fun createCloudPlaylist(name: String): Result<Unit> = withContext(Dispatchers.IO) {
+    /**
+     * 新建歌单（`/cloudlist.service/v5/add_list`，type=0），成功时返回新歌单 listid。
+     *
+     * 名称长度上限 100 个字符（对标插件 createPlaylist）。
+     */
+    suspend fun createCloudPlaylist(name: String): Result<String> = withContext(Dispatchers.IO) {
         if (!hasCredential()) return@withContext Result.failure(IllegalStateException("请先登录酷狗音乐"))
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return@withContext Result.failure(IllegalArgumentException("歌单名为空"))
+        if (trimmed.codePointCount(0, trimmed.length) > 100) {
+            return@withContext Result.failure(IllegalArgumentException("歌单名称不能超过 100 个字符"))
+        }
         val body = JSONObject()
             .put("userid", userId)
             .put("token", token)
@@ -422,10 +626,12 @@ class KugouApiClient(
         Log.i("RhineKugou", "createCloud status=${resp.optInt("status", -1)} code=${resp.optInt("error_code", 0)}")
         if (resp.optInt("status", 1) != 1) {
             return@withContext Result.failure(
-                IllegalStateException(resp.optString("message").ifBlank { "新建歌单失败（error_code=${resp.optInt("error_code", 0)}）" }),
+                IllegalStateException(kugouWriteError(resp, "新建歌单失败")),
             )
         }
-        Result.success(Unit)
+        val listId = resp.optJSONObject("data")?.optString("listid").orEmpty()
+            .ifBlank { resp.optString("listid") }
+        Result.success(listId)
     }
 
     /**
@@ -440,16 +646,155 @@ class KugouApiClient(
             ?: return@withContext Result.failure(IllegalArgumentException("歌单 id 无效"))
         ensureDeviceId()
         val resp = runCatching {
-            deleteListRequest(JSONObject().put("listid", id).put("total_ver", 0).put("type", type))
+            cloudSignedRequest("/v2/delete_list", JSONObject().put("listid", id).put("total_ver", 0).put("type", type))
         }.getOrElse { return@withContext Result.failure(IllegalStateException("网络请求失败：${it.message}")) }
         Log.i("RhineKugou", "deleteCloud status=${resp.optInt("status", -1)} code=${resp.optInt("error_code", 0)}")
         if (resp.optInt("status", 1) != 1) {
             return@withContext Result.failure(
-                IllegalStateException(resp.optString("message").ifBlank { "删除歌单失败（error_code=${resp.optInt("error_code", 0)}）" }),
+                IllegalStateException(kugouWriteError(resp, "删除歌单失败")),
             )
         }
         Result.success(Unit)
     }
+
+    /**
+     * 删除云歌单里的曲目：`/v4/delete_songs`（对标插件 playlist_tracks_del）。
+     *
+     * body 的 `data` 是 `[{fileid: <歌单内文件 id>}]`，不是歌曲 hash；
+     * query 只有默认参数 + userid/token，header 要带 cloudlist 的 x-router。
+     */
+    suspend fun deleteCloudPlaylistTracks(listId: String, fileIds: List<String>): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            if (!hasCredential()) return@withContext Result.failure(IllegalStateException("请先登录酷狗音乐"))
+            val id = listId.trim()
+            if (id.isEmpty()) return@withContext Result.failure(IllegalArgumentException("歌单 id 无效"))
+            val ids = fileIds.mapNotNull { it.trim().toLongOrNull() }
+            if (ids.isEmpty()) return@withContext Result.failure(IllegalArgumentException("缺少歌单文件 id"))
+            ensureDeviceId()
+            val body = JSONObject()
+                .put("listid", id)
+                .put("userid", userId)
+                .put("data", JSONArray(ids.map { JSONObject().put("fileid", it) }))
+                .put("type", 0)
+                .put("token", token)
+                .put("list_ver", 0)
+                .toString()
+            val resp = runCatching {
+                loginPost(
+                    CLOUD_LIST_ORIGIN,
+                    "/v4/delete_songs",
+                    body,
+                    mapOf("x-router" to "cloudlist.service.kugou.com"),
+                    extraQuery = mapOf("userid" to userId.toString(), "token" to token),
+                )
+            }.getOrElse { return@withContext Result.failure(IllegalStateException("网络请求失败：${it.message}")) }
+            Log.i("RhineKugou", "deleteSongs status=${resp.optInt("status", -1)} code=${resp.optInt("error_code", 0)}")
+            if (resp.optInt("status", 1) != 1) {
+                return@withContext Result.failure(
+                    IllegalStateException(kugouWriteError(resp, "删除曲目失败")),
+                )
+            }
+            Result.success(Unit)
+        }
+
+    /**
+     * 重命名云歌单：`/v1/modify_list`（对标插件 playlist_update，同样走云歌单 AES 签名）。
+     */
+    suspend fun renameCloudPlaylist(listId: String, name: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            if (!hasCredential()) return@withContext Result.failure(IllegalStateException("请先登录酷狗音乐"))
+            val id = listId.trim().toLongOrNull()
+                ?: return@withContext Result.failure(IllegalArgumentException("歌单 id 无效"))
+            val trimmed = name.trim()
+            if (trimmed.isEmpty()) return@withContext Result.failure(IllegalArgumentException("歌单名为空"))
+            if (trimmed.codePointCount(0, trimmed.length) > 100) {
+                return@withContext Result.failure(IllegalArgumentException("歌单名称不能超过 100 个字符"))
+            }
+            ensureDeviceId()
+            // 版本号与 sort/tags/intro/pic 必须取自列表原行（对标上游 playlist/name/update）。
+            if (cloudTotalVer == 0 || cloudRowsById[listId.trim()] == null) fetchCloudPlaylists()
+            val row = cloudRowsById[listId.trim()]
+                ?: return@withContext Result.failure(IllegalStateException("未找到该歌单，无法安全改名"))
+            if (row.collected || row.favorite) {
+                return@withContext Result.failure(IllegalStateException("只能重命名自己创建的歌单"))
+            }
+            val body = JSONObject()
+                .put("total_ver", cloudTotalVer)
+                .put("listid", id)
+                .put("type", 0)
+                .put("sort", row.sort)
+                .put("tags", row.tags)
+                .put("intro", row.intro)
+                .put("name", trimmed)
+            if (row.pic.startsWith("custom/")) body.put("pic", row.pic)
+            val resp = runCatching { cloudSignedRequest("/v1/modify_list", body, generic = true) }
+                .getOrElse { return@withContext Result.failure(IllegalStateException("网络请求失败：${it.message}")) }
+            Log.i("RhineKugou", "renameCloud status=${resp.optInt("status", -1)} code=${resp.optInt("error_code", 0)}")
+            if (resp.optInt("status", 1) != 1) {
+                return@withContext Result.failure(IllegalStateException(kugouWriteError(resp, "重命名歌单失败")))
+            }
+            Result.success(Unit)
+        }
+
+    /**
+     * 往云歌单加歌：`/cloudlist.service/v6/add_song`（对标插件 playlist_tracks_add）。
+     *
+     * `data` 每条是 `{number,name,hash,size,sort,timelen,bitrate,album_id,mixsongid}`；
+     * 名称里的 `|` 与 `,` 要换成全角，否则会撑破上游的分隔格式。
+     */
+    suspend fun addCloudPlaylistTracks(listId: String, tracks: List<MusicTrack>): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            if (!hasCredential()) return@withContext Result.failure(IllegalStateException("请先登录酷狗音乐"))
+            val id = listId.trim()
+            if (id.isEmpty()) return@withContext Result.failure(IllegalArgumentException("歌单 id 无效"))
+            val usable = tracks.filter { it.id.isNotBlank() }
+            if (usable.isEmpty()) return@withContext Result.failure(IllegalArgumentException("没有可添加的曲目"))
+            ensureDeviceId()
+            val resource = JSONArray(
+                usable.map { track ->
+                    JSONObject()
+                        .put("number", 1)
+                        .put("name", track.title.replace("|", "｜").replace(",", "，"))
+                        .put("hash", track.id.lowercase())
+                        .put("size", 0)
+                        .put("sort", 0)
+                        .put("timelen", 0)
+                        .put("bitrate", 0)
+                        .put("album_id", track.albumId.toLongOrNull() ?: 0L)
+                        .put("mixsongid", track.albumAudioId.toLongOrNull() ?: 0L)
+                },
+            )
+            val body = JSONObject()
+                .put("userid", userId)
+                .put("token", token)
+                .put("listid", id)
+                .put("list_ver", 0)
+                .put("type", 0)
+                .put("slow_upload", 1)
+                .put("scene", "false;null")
+                .put("data", resource)
+                .toString()
+            val clienttime = System.currentTimeMillis() / 1000L
+            val resp = runCatching {
+                loginPost(
+                    CLOUD_LIST_ORIGIN,
+                    "/cloudlist.service/v6/add_song",
+                    body,
+                    emptyMap(),
+                    extraQuery = mapOf(
+                        "last_time" to clienttime.toString(),
+                        "last_area" to "gztx",
+                        "userid" to userId.toString(),
+                        "token" to token,
+                    ),
+                )
+            }.getOrElse { return@withContext Result.failure(IllegalStateException("网络请求失败：${it.message}")) }
+            Log.i("RhineKugou", "addSongs status=${resp.optInt("status", -1)} code=${resp.optInt("error_code", 0)}")
+            if (resp.optInt("status", 1) != 1) {
+                return@withContext Result.failure(IllegalStateException(kugouWriteError(resp, "加入歌单失败")))
+            }
+            Result.success(Unit)
+        }
 
     /**
      * 注册设备拿真实 dfid：`userservice.kugou.com/risk/v3/r_register_dev`。
@@ -600,7 +945,17 @@ class KugouApiClient(
      * 与 [cloudRequest] 的差异（对标插件 playlist_del）：body 为 AES 的 **Base64 字符串**、
      * query 额外带 `last_area:"gztx"` / `last_time` / `key`（signParamsKey），并按合并后的参数签名。
      */
-    private fun deleteListRequest(dataMap: JSONObject): JSONObject {
+    /**
+     * 云歌单 AES 请求。两种参数形态：
+     *  - [generic]=false：`/v2/delete_list` 那套，带 uuid / last_area / last_time / token / userid + signature；
+     *  - [generic]=true：上游 `createCloudRequest`（`/v1/modify_list` 用），只有
+     *    appid / clientver / mid / clienttime / key / dfid / p，**不带 signature**。
+     */
+    private fun cloudSignedRequest(
+        path: String,
+        dataMap: JSONObject,
+        generic: Boolean = false,
+    ): JSONObject {
         val alphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
         val aes = (1..6).map { alphabet[Random.nextInt(alphabet.length)] }.joinToString("").lowercase()
         val digest = md5Hex(aes)
@@ -612,27 +967,40 @@ class KugouApiClient(
         val portrait = rsaPkcs1EncryptHex(
             JSONObject().put("aes", aes).put("uid", userId).put("token", token).toString(),
         ).uppercase()
-        val bodyText = Base64.getEncoder().encodeToString(
-            aesCbcEncryptBytes(aesKey, aesIv, dataMap.toString()),
-        )
-        val params = linkedMapOf(
-            "dfid" to dfid,
-            "mid" to mid,
-            "uuid" to "-",
-            "appid" to appid.toString(),
-            "clientver" to clientVer.toString(),
-            "clienttime" to clienttime.toString(),
-            "key" to key,
-            "last_area" to "gztx",
-            "last_time" to clienttime.toString(),
-            "p" to portrait,
-        )
-        if (token.isNotBlank()) params["token"] = token
-        if (userId > 0L) params["userid"] = userId.toString()
-        params["signature"] = signatureAndroidParams(params, bodyText)
+        val cipherBytes = aesCbcEncryptBytes(aesKey, aesIv, dataMap.toString())
+        // delete_list 送 Base64 字符串；通用云请求（modify_list）送原始密文字节。
+        val bodyText = Base64.getEncoder().encodeToString(cipherBytes)
+        val params = if (generic) {
+            linkedMapOf(
+                "appid" to appid.toString(),
+                "clientver" to clientVer.toString(),
+                "mid" to mid,
+                "clienttime" to clienttime.toString(),
+                "key" to key,
+                "dfid" to dfid,
+                "p" to portrait,
+            )
+        } else {
+            linkedMapOf(
+                "dfid" to dfid,
+                "mid" to mid,
+                "uuid" to "-",
+                "appid" to appid.toString(),
+                "clientver" to clientVer.toString(),
+                "clienttime" to clienttime.toString(),
+                "key" to key,
+                "last_area" to "gztx",
+                "last_time" to clienttime.toString(),
+                "p" to portrait,
+            ).also {
+                if (token.isNotBlank()) it["token"] = token
+                if (userId > 0L) it["userid"] = userId.toString()
+                it["signature"] = signatureAndroidParams(it, bodyText)
+            }
+        }
         val qs = params.entries.joinToString("&") { "${it.key}=${urlEnc(it.value)}" }
         val request = Request.Builder()
-            .url("$CLOUD_LIST_ORIGIN/v2/delete_list?$qs")
+            .url("$CLOUD_LIST_ORIGIN$path?$qs")
             .header("x-router", "cloudlist.service.kugou.com")
             .header("dfid", dfid)
             .header("clienttime", clienttime.toString())
@@ -643,7 +1011,10 @@ class KugouApiClient(
             .header("kg-rf", "B9EDA08A64250DEFFBCADDEE00F8F25F")
             .header("User-Agent", LOGIN_UA)
             .apply { if (sessionCookie.isNotBlank()) header("Cookie", sessionCookie) }
-            .post(bodyText.toRequestBody("application/json;charset=utf-8".toMediaType()))
+            .post(
+                if (generic) cipherBytes.toRequestBody("application/json;charset=utf-8".toMediaType())
+                else bodyText.toRequestBody("application/json;charset=utf-8".toMediaType()),
+            )
             .build()
         client.newCall(request).execute().use { res ->
             val bytes = res.body?.bytes() ?: ByteArray(0)
@@ -701,6 +1072,7 @@ class KugouApiClient(
 
     private fun parseCloudPlaylists(resp: JSONObject): List<CloudPlaylist> {
         val data = resp.optJSONObject("data")
+        data?.optInt("total_ver", 0)?.takeIf { it > 0 }?.let { cloudTotalVer = it }
         val arr = data?.optJSONArray("info")
             ?: data?.optJSONArray("lists")
             ?: data?.optJSONArray("list")
@@ -747,6 +1119,10 @@ class KugouApiClient(
                     ""
                 },
                 favorite = item.optInt("is_def", 0) == 2,
+                sort = item.optInt("sort", 0),
+                tags = item.optString("tags"),
+                intro = item.optString("intro"),
+                pic = item.optString("pic"),
             )
         }
         return out
@@ -848,6 +1224,7 @@ class KugouApiClient(
                 item.optString("MixSongID"),
                 item.optString("add_mixsongid"),
             ),
+            fileId = firstNonBlank(item.optString("fileid"), item.optString("file_id")),
         )
     }
 
@@ -922,18 +1299,51 @@ class KugouApiClient(
     }
 
     /**
-     * 酷狗暂未提供稳定的歌手专辑列表接口，返回空结果。
+     * 歌手专辑列表（`/kmr/v1/author/albums`，对标插件 artist_albums）。
+     * 需要 `x-router: openapi.kugou.com` 与 `kg-tid: 36`。
      */
     override suspend fun fetchArtistAlbums(
         artistId: String,
         page: Int,
         pageSize: Int,
     ): SearchResult = withContext(Dispatchers.IO) {
-        SearchResult(type = SearchType.ALBUM, page = page, pageSize = pageSize)
+        val id = artistId.trim()
+        if (id.isEmpty()) return@withContext SearchResult(type = SearchType.ALBUM, page = page, pageSize = pageSize)
+        val size = pageSize.coerceIn(1, 30)
+        val body = JSONObject()
+            .put("author_id", id)
+            .put("pagesize", size)
+            .put("page", page.coerceAtLeast(1))
+            .put("sort", 1)
+            .put("category", 1)
+            .put("area_code", "all")
+            .toString()
+        val resp = runCatching {
+            loginPost(
+                gatewayOrigin,
+                "/kmr/v1/author/albums",
+                body,
+                mapOf("x-router" to "openapi.kugou.com", "kg-tid" to "36"),
+            )
+        }.getOrNull() ?: return@withContext SearchResult(type = SearchType.ALBUM, page = page, pageSize = pageSize)
+        val data = resp.optJSONObject("data")
+        val arr = data?.optJSONArray("info") ?: data?.optJSONArray("albums") ?: resp.optJSONArray("data")
+        val albums = parseMobileCdnAlbums(arr)
+        SearchResult(
+            type = SearchType.ALBUM,
+            albums = albums,
+            page = page,
+            pageSize = size,
+            total = data?.optInt("total", 0)?.takeIf { it > 0 } ?: albums.size,
+        )
     }
 
     /**
-     * 酷狗评论接口未开放，返回空列表。
+     * 歌曲评论（对标插件 comment_music / comment_music_classify）。
+     *
+     * 热门走 `/mcomment/v1/cmtlist`；最新走 `/mcomment/v1/cmt_classify_list`，
+     * 后者需要先从热门响应里拿到该歌曲自己的分类 id（上游只对分类评论提供排序）。
+     * 两条接口都是 **POST 空体 + 签名 query**。
      */
     override suspend fun fetchComments(
         trackId: String,
@@ -941,7 +1351,209 @@ class KugouApiClient(
         page: Int,
         pageSize: Int,
     ): List<MusicComment> = withContext(Dispatchers.IO) {
-        emptyList()
+        val hash = trackId.lowercase()
+        val mixsongid = resolveMixsongId(hash) ?: return@withContext emptyList()
+        val currentPage = page.coerceAtLeast(1)
+        val size = pageSize.coerceIn(1, 30)
+        val resp = if (hot) {
+            runCatching {
+                androidPostQuery(
+                    "/mcomment/v1/cmtlist",
+                    linkedMapOf(
+                        "ver" to "6",
+                        "mixsongid" to mixsongid,
+                        "need_show_image" to "1",
+                        "p" to currentPage.toString(),
+                        "pagesize" to size.toString(),
+                        "show_classify" to "1",
+                        "show_hotword_list" to "1",
+                        "extdata" to "0",
+                        "code" to COMMENT_SONG_CODE,
+                    ),
+                )
+            }.getOrNull() ?: return@withContext emptyList()
+        } else {
+            val first = runCatching {
+                androidPostQuery(
+                    "/mcomment/v1/cmtlist",
+                    linkedMapOf(
+                        "ver" to "6",
+                        "mixsongid" to mixsongid,
+                        "need_show_image" to "1",
+                        "p" to "1",
+                        "pagesize" to "1",
+                        "show_classify" to "1",
+                        "show_hotword_list" to "1",
+                        "extdata" to "0",
+                        "code" to COMMENT_SONG_CODE,
+                    ),
+                )
+            }.getOrNull() ?: return@withContext emptyList()
+            val typeId = first.optJSONArray("classify_list")?.optJSONObject(0)?.optString("id").orEmpty()
+            if (typeId.isBlank()) return@withContext emptyList()
+            runCatching {
+                androidPostQuery(
+                    "/mcomment/v1/cmt_classify_list",
+                    linkedMapOf(
+                        "mixsongid" to mixsongid,
+                        "need_show_image" to "1",
+                        "page" to currentPage.toString(),
+                        "pagesize" to size.toString(),
+                        "type_id" to typeId,
+                        "extdata" to "0",
+                        "code" to COMMENT_SONG_CODE,
+                        "sort_method" to "2",
+                    ),
+                )
+            }.getOrNull() ?: return@withContext emptyList()
+        }
+        resp.optString("childrenid").takeIf { it.isNotBlank() && it != "0" }?.let { lastCommentChildrenId = it }
+        parseComments(resp.optJSONArray("list"))
+    }
+
+    /**
+     * 楼层回复（对标插件 comment_floor）：`/mcomment/v1/hot_replylist`，
+     * 同样是 POST 空体 + 签名 query；`childrenid` 用该评论的 special_child_id。
+     */
+    suspend fun fetchCommentReplies(
+        trackId: String,
+        commentId: String,
+        page: Int = 1,
+        pageSize: Int = 30,
+    ): List<MusicComment> = withContext(Dispatchers.IO) {
+        val hash = trackId.lowercase()
+        val mixsongid = resolveMixsongId(hash) ?: return@withContext emptyList()
+        val childId = commentChildIdByComment[commentId] ?: lastCommentChildrenId
+        if (childId.isBlank()) return@withContext emptyList()
+        val resp = runCatching {
+            androidPostQuery(
+                "/mcomment/v1/hot_replylist",
+                linkedMapOf(
+                    "childrenid" to childId,
+                    "need_show_image" to "1",
+                    "p" to page.coerceAtLeast(1).toString(),
+                    "pagesize" to pageSize.coerceIn(1, 30).toString(),
+                    "show_classify" to "1",
+                    "show_hotword_list" to "1",
+                    "code" to COMMENT_SONG_CODE,
+                    "tid" to commentId,
+                    "mixsongid" to mixsongid,
+                ),
+            )
+        }.getOrNull() ?: return@withContext emptyList()
+        parseComments(resp.optJSONArray("list"))
+    }
+
+    private fun parseComments(arr: JSONArray?): List<MusicComment> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<MusicComment>(arr.length())
+        for (i in 0 until arr.length()) {
+            val row = arr.optJSONObject(i) ?: continue
+            val id = row.optString("id")
+            val content = row.optString("content").trim()
+            if (id.isBlank() || content.isEmpty()) continue
+            val like = row.optJSONObject("like")
+            val childId = row.optString("special_child_id")
+            if (childId.isNotBlank() && childId != "0") commentChildIdByComment[id] = childId
+            out += MusicComment(
+                id = id,
+                userName = row.optString("user_name").ifBlank { "酷狗用户" },
+                avatarUrl = row.optString("user_pic").replace("http://", "https://"),
+                content = content,
+                likeCount = firstPositive(
+                    like?.optInt("count", 0) ?: 0,
+                    like?.optInt("likenum", 0) ?: 0,
+                ),
+                replyCount = row.optInt("reply_num", 0),
+                timeMs = parseKugouCommentTime(row.optString("addtime")),
+            )
+        }
+        return out
+    }
+
+    /** 评论时间是 `YYYY-MM-DD HH:MM:SS` 的东八区墙上时间，按 +08:00 解析。 */
+    private fun parseKugouCommentTime(value: String): Long {
+        val text = value.trim()
+        if (text.isEmpty()) return 0L
+        return runCatching {
+            java.time.LocalDateTime.parse(text.replace(' ', 'T'))
+                .atOffset(java.time.ZoneOffset.ofHours(8))
+                .toInstant()
+                .toEpochMilli()
+        }.getOrDefault(0L)
+    }
+
+    /** 评论用的歌曲版本 id：优先用已解析过的 albumAudioId，缺失时查 `/v2/get_res_privilege/lite`。 */
+    private fun resolveMixsongId(hash: String): String? {
+        mixsongIdByHash[hash]?.let { return it }
+        val body = JSONObject()
+            .put("appid", appid)
+            .put("area_code", 1)
+            .put("behavior", "play")
+            .put("clientver", clientVer)
+            .put("need_hash_offset", 1)
+            .put("relate", 1)
+            .put("support_verify", 1)
+            .put("resource", JSONArray(listOf(JSONObject().put("type", "audio").put("page_id", 0).put("hash", hash).put("album_id", 0))))
+            .put("qualities", JSONArray(listOf("128", "320", "flac")))
+            .toString()
+        val resp = runCatching {
+            loginPost(
+                gatewayOrigin,
+                "/v2/get_res_privilege/lite",
+                body,
+                mapOf("x-router" to "media.store.kugou.com"),
+            )
+        }.getOrNull() ?: return null
+        val data = resp.optJSONArray("data") ?: return null
+        for (i in 0 until data.length()) {
+            val row = data.optJSONObject(i) ?: continue
+            val id = firstNonBlank(row.optString("album_audio_id"), row.optString("mixsongid"))
+            if (id.isNotBlank() && id != "0") {
+                mixsongIdByHash[hash] = id
+                return id
+            }
+        }
+        return null
+    }
+
+    /** POST 空体 + 签名 query（评论这类接口把参数全放在 query 上）。 */
+    private fun androidPostQuery(
+        path: String,
+        extraParams: Map<String, String>,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): JSONObject {
+        val ts = (System.currentTimeMillis() / 1000L).toString()
+        val all = linkedMapOf<String, String>()
+        all["dfid"] = dfid
+        all["mid"] = mid
+        all["uuid"] = "-"
+        all["appid"] = appid.toString()
+        all["clientver"] = clientVer.toString()
+        all["clienttime"] = ts
+        if (token.isNotBlank()) all["token"] = token
+        if (userId > 0L) all["userid"] = userId.toString()
+        all.putAll(extraParams)
+        all["signature"] = signatureAndroidParams(all)
+        val qs = all.entries.joinToString("&") { "${it.key}=${urlEnc(it.value)}" }
+        val builder = Request.Builder()
+            .url("$gatewayOrigin$path?$qs")
+            .header("User-Agent", LOGIN_UA)
+            .header("dfid", dfid)
+            .header("mid", mid)
+            .header("clienttime", ts)
+            .header("kg-rc", "1")
+            .header("kg-thash", "5d816a0")
+            .header("kg-rec", "1")
+            .header("kg-rf", "B9EDA08A64250DEFFBCADDEE00F8F25F")
+            .post(ByteArray(0).toRequestBody(null))
+        extraHeaders.forEach { (name, value) -> builder.header(name, value) }
+        if (sessionCookie.isNotBlank()) builder.header("Cookie", sessionCookie)
+        client.newCall(builder.build()).execute().use { res ->
+            captureSessionCookie(res)
+            val raw = res.body?.string().orEmpty()
+            return if (raw.trimStart().startsWith("{")) JSONObject(raw) else JSONObject()
+        }
     }
 
     private suspend fun searchSongsInternal(keyword: String, limit: Int, page: Int): List<MusicTrack> {
@@ -1198,6 +1810,57 @@ class KugouApiClient(
             }
         }
         return ""
+    }
+
+    /**
+     * 刷新登录 token（`/v5/login_by_token`，对标插件 login_token）。
+     *
+     * 上游在读账号信息前先调它续期；`p3` 用固定 key/iv 加密 `{clienttime, token}`，
+     * `params`/`pk` 与密码登录同一套随机密钥 + RSA。成功返回可直接落库的凭据串。
+     */
+    suspend fun refreshLoginToken(): Result<String> = withContext(Dispatchers.IO) {
+        if (!hasCredential()) return@withContext Result.failure(IllegalStateException("请先登录酷狗音乐"))
+        val now = System.currentTimeMillis()
+        val tempKey = randomLoginKey()
+        val p3Plain = JSONObject()
+            .put("clienttime", now / 1000L)
+            .put("token", token)
+            .toString()
+        val p3 = aesCbcEncryptBytes(TOKEN_P3_KEY, TOKEN_P3_IV, p3Plain)
+            .joinToString("") { "%02x".format(it) }
+        val body = JSONObject()
+            .put("dfid", dfid)
+            .put("p3", p3)
+            .put("plat", 1)
+            .put("t1", 0)
+            .put("t2", 0)
+            .put("t3", LOGIN_T3)
+            .put("pk", rsaRawEncryptHex(JSONObject().put("clienttime_ms", now).put("key", tempKey).toString()))
+            .put("params", aesEncryptHex("{}", tempKey))
+            .put("userid", userId)
+            .put("clienttime_ms", now)
+            .toString()
+        val resp = runCatching {
+            loginPost(LOGIN_GATEWAY_ORIGIN, "/v5/login_by_token", body, mapOf("x-router" to "login.user.kugou.com"))
+        }.getOrElse { return@withContext Result.failure(IllegalStateException("网络请求失败：${it.message}")) }
+        Log.i("RhineKugou", "refreshToken status=${resp.optInt("status", -1)} code=${resp.optInt("error_code", 0)}")
+        if (resp.optInt("status", -1) != 1) {
+            return@withContext Result.failure(IllegalStateException(kugouWriteError(resp, "刷新登录状态失败")))
+        }
+        val data = resp.optJSONObject("data")
+            ?: return@withContext Result.failure(IllegalStateException("刷新响应缺少凭据数据"))
+        val decrypted = data.optString("secu_params").takeIf { it.isNotBlank() }
+            ?.let { runCatching { aesDecryptHex(it, tempKey) }.getOrNull() }
+        val decryptedJson = decrypted?.takeIf { it.trimStart().startsWith("{") }
+            ?.let { runCatching { JSONObject(it) }.getOrNull() }
+        val newToken = decryptedJson?.optString("token").orEmpty().ifBlank { data.optString("token") }
+        val newUserId = (decryptedJson?.optLong("userid", 0L) ?: 0L).takeIf { it > 0L }
+            ?: data.optLong("userid", 0L).takeIf { it > 0L }
+            ?: userId
+        if (newToken.isBlank()) return@withContext Result.failure(IllegalStateException("刷新成功但未取到 token"))
+        val credential = "userid=$newUserId; token=$newToken; dfid=$dfid"
+        setCredentialCookie(credential)
+        Result.success(credential)
     }
 
     /** 手机号 + 密码登录（`/v9/login_by_pwd`，参数经 AES + RSA 加密）。 */
@@ -1463,6 +2126,16 @@ class KugouApiClient(
         if (pairs.isEmpty()) return
         sessionCookie = pairs.joinToString("; ")
         devicePrefs?.edit()?.putString("cookie", sessionCookie)?.apply()
+        // 服务端会在响应里刷新设备凭据；dfid 必须落盘，否则下次启动云歌单接口判参数错误。
+        pairs.forEach { kv ->
+            val name = kv.substringBefore('=').trim()
+            val value = kv.substringAfter('=', "").trim()
+            if (value.isEmpty() || value == "undefined" || value == "null") return@forEach
+            if (name == "dfid" && value != "-") {
+                dfid = value
+                devicePrefs?.edit()?.putString("dfid", value)?.apply()
+            }
+        }
     }
 
     private fun parseRankSongs(arr: JSONArray): List<MusicTrack> {
@@ -1658,6 +2331,7 @@ class KugouApiClient(
         private const val SONG_KEY_SALT = "57ae12eb6890223e355ccfcb74edf70d"
 
         /** 云歌单翻页：列表 30 条一页（与插件一致），曲目 100 条一页。 */
+        private const val COMMENT_SONG_CODE = "fc4be23b4e972707f36b8a828a93ba8a"
         private const val CLOUD_PLAYLIST_PAGE_SIZE = 30
         private const val CLOUD_PLAYLIST_MAX_PAGES = 20
         private const val CLOUD_TRACK_PAGE_SIZE = 100
@@ -1688,6 +2362,9 @@ class KugouApiClient(
         private const val LOGIN_T2 =
             "31c4daf4cf480169ccea1cb7d4a209295865a9d2b788510301694db229b87807469ea0d41b4d4b9173c2151da7294aeebfc9738df154bbdf11a4e117bb5dff6a3af8ce5ce333e681c1f29a44038f27567d58992eb81283e080778ac77db1400fdf49b7cf7e26be2e5af4da7830cc3be4"
         private const val LOGIN_T3 = "MCwwLDAsMCwwLDAsMCwwLDA="
+        /** login_by_token 的 p3 固定密钥（与随机 params 密钥不同，不做 md5 派生）。 */
+        private const val TOKEN_P3_KEY = "90b8382a1bb4ccdcf063102053fd75b8"
+        private const val TOKEN_P3_IV = "f063102053fd75b8"
         private const val LOGIN_UA = "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi"
         private const val LOGIN_SMS_UA = "Android16-1070-11440-130-0-LOGIN-wifi"
         private const val LOGIN_GATEWAY_ORIGIN = "https://gateway.kugou.com"
@@ -1784,5 +2461,20 @@ class KugouApiClient(
         }
 
         private fun urlEnc(s: String): String = URLEncoder.encode(s, "UTF-8")
+    }
+}
+
+/** 酷狗鉴权失效码：命中后应提示重新登录，而不是当成普通失败。 */
+private val KUGOU_AUTH_EXPIRED_CODES = setOf(20017, 20018, 51002)
+
+/** 写接口失败文案：区分「登录过期」「需在官方客户端验证」和一般错误。 */
+internal fun kugouWriteError(resp: JSONObject, fallback: String): String {
+    val code = resp.optInt("error_code", 0).takeIf { it != 0 } ?: resp.optInt("err_code", 0)
+    return when {
+        code in KUGOU_AUTH_EXPIRED_CODES -> "酷狗登录已过期，请重新登录（$code）"
+        code == 20028 -> "酷狗要求在官方客户端完成验证（$code）"
+        resp.optString("message").isNotBlank() -> resp.optString("message")
+        code != 0 -> "$fallback（error_code=$code）"
+        else -> fallback
     }
 }

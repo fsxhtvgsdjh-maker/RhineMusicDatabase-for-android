@@ -15,6 +15,7 @@ import rhine.music.database.kotlin.protocol.CdDetailScope
 import rhine.music.database.kotlin.protocol.MotionMode
 import rhine.music.database.kotlin.protocol.MusicPlatform
 import rhine.music.database.kotlin.protocol.NeteaseAccount
+import rhine.music.database.kotlin.protocol.PlaylistTrackOrder
 import rhine.music.database.kotlin.protocol.SinglePlayMode
 import rhine.music.database.kotlin.protocol.SoundQuality
 import rhine.music.database.kotlin.protocol.ThemeMode
@@ -32,6 +33,12 @@ data class RhineAppSettings(
     /** 加载失败后的处理方式：自动重试约 20 秒仍失败时，是继续等待还是切到已缓存歌曲。 */
     val playbackFailurePolicy: PlaybackFailurePolicy = PlaybackFailurePolicy.USE_CACHED,
     val singlePlayMode: SinglePlayMode = SinglePlayMode.REPLACE,
+    /** 打开歌单时曲目的排列方向。 */
+    val playlistTrackOrder: PlaylistTrackOrder = PlaylistTrackOrder.ASC,
+    /** 界面整体缩放（百分比，无级调节）。 */
+    val uiScalePercent: Int = 100,
+    /** CD 盒正面图集分辨率：true = 高（2048²），false = 低（1024²）。 */
+    val archiveAtlasHighRes: Boolean = false,
     val detailAutoplay: Boolean = false,
     val keepListOnSwitch: Boolean = false,
     val showLikedTab: Boolean = true,
@@ -133,6 +140,9 @@ class RhineSettingsStore(context: Context) {
                 prefs.getString(KEY_PLAYBACK_FAILURE_POLICY, PlaybackFailurePolicy.USE_CACHED.id),
             ),
             singlePlayMode = SinglePlayMode.fromId(prefs.getString(KEY_SINGLE_PLAY_MODE, SinglePlayMode.REPLACE.id)),
+            playlistTrackOrder = PlaylistTrackOrder.fromId(prefs.getString(KEY_PLAYLIST_TRACK_ORDER, PlaylistTrackOrder.ASC.id)),
+            uiScalePercent = prefs.getInt(KEY_UI_SCALE, 100).coerceIn(70, 150),
+            archiveAtlasHighRes = prefs.getBoolean(KEY_ARCHIVE_ATLAS_HI, false),
             detailAutoplay = prefs.getBoolean(KEY_DETAIL_AUTOPLAY, false),
             keepListOnSwitch = prefs.getBoolean(KEY_KEEP_LIST_ON_SWITCH, false),
             showLikedTab = prefs.getBoolean(KEY_SHOW_LIKED, true),
@@ -191,6 +201,9 @@ class RhineSettingsStore(context: Context) {
             .putBoolean(KEY_ALTERNATE_SOURCE, settings.alternateSource)
             .putString(KEY_PLAYBACK_FAILURE_POLICY, settings.playbackFailurePolicy.id)
             .putString(KEY_SINGLE_PLAY_MODE, settings.singlePlayMode.id)
+            .putString(KEY_PLAYLIST_TRACK_ORDER, settings.playlistTrackOrder.id)
+            .putInt(KEY_UI_SCALE, settings.uiScalePercent)
+            .putBoolean(KEY_ARCHIVE_ATLAS_HI, settings.archiveAtlasHighRes)
             .putBoolean(KEY_DETAIL_AUTOPLAY, settings.detailAutoplay)
             .putBoolean(KEY_KEEP_LIST_ON_SWITCH, settings.keepListOnSwitch)
             .putBoolean(KEY_SHOW_LIKED, settings.showLikedTab)
@@ -240,6 +253,9 @@ class RhineSettingsStore(context: Context) {
         const val KEY_ALTERNATE_SOURCE = "alternate_source"
         const val KEY_PLAYBACK_FAILURE_POLICY = "playback_failure_policy"
         const val KEY_SINGLE_PLAY_MODE = "single_play_mode"
+        const val KEY_PLAYLIST_TRACK_ORDER = "playlist_track_order"
+        const val KEY_UI_SCALE = "ui_scale_percent"
+        const val KEY_ARCHIVE_ATLAS_HI = "archive_atlas_high_res"
         const val KEY_DETAIL_AUTOPLAY = "detail_autoplay"
         const val KEY_KEEP_LIST_ON_SWITCH = "keep_list_on_switch"
         const val KEY_SHOW_LIKED = "archive_show_liked"

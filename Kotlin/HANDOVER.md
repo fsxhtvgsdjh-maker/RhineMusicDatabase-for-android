@@ -1,13 +1,13 @@
 # 交接文档 · RMDKOTLIN（android-kotlin）
 
-> 更新时间：2026-12-09 22:25
+> 更新时间：2026-12-11 10:45
 > 工作区：`E:/antigravity/upstream-v1.3.25/android-kotlin`（仓库根 `E:/antigravity/upstream-v1.3.25`）
 
 ---
 
 ## 1. 当前状态一句话
 
-RMDKOTLIN V2.0 正式版已签名出包并推送 GitHub（V1.0.0 曾在真机验证通过；V1.1.1 ~ V1.1.5 在 MuMu 模拟器验证；
+RMDKOTLIN V2.1 正式版已签名出包并推送 GitHub（V1.0.0 曾在真机验证通过；V1.1.1 ~ V1.1.5 在 MuMu 模拟器验证；
 V1.1.6 的 QQ / 波点扫码登录修复、V1.1.7 的红心跨平台修复、V1.1.8 的三个缺陷修复与喜欢按钮反馈均已在真机验证；
 V1.1.9 的透明主题、CD 盒透明度与歌曲目录滑动手感、V1.1.10 的发现页 Qt 窄屏改版、
 V1.2.0 的发现页布局优化与雷达歌单标签在 MuMu 模拟器验证；
@@ -33,6 +33,44 @@ V2.0 修掉酷狗云歌单「拉不到歌单 / 无法收藏 / 新建后不刷新
 ---
 
 ## 2. 本轮已完成
+
+### 2.0 V2.1（2026-12-11）上游插件对齐 + 听歌上报 + 设置改版（已发布）
+
+- 版本号提升到 versionCode **131** / versionName **`V2.1`**。
+  Debug：`output/RMDKOTLIN.V2.1-debug.apk`（96,402,173 字节，SHA-256 `28f12feb…c017`）；
+  Release：`output/RMDKOTLIN.V2.1-android-arm64-v8a-signed.apk`（66,256,626 字节，release 签名，
+  SHA-256 `8c33a6e7…8b9e`）。`output/` 已被 gitignore，包只在本机。
+  包体比 V2.0 大约 22 MB：多带了一份 2048² 高分辨率表面图集。
+- **酷狗对齐上游 `sources/kugou/*.mjs`**：
+  - 评论 `/mcomment/v1/cmtlist`（热门）与 `/mcomment/v1/cmt_classify_list`（最新，需先取该歌曲自己的分类 id），
+    楼层回复 `/mcomment/v1/hot_replylist`（`childrenid` 用评论的 `special_child_id`），评论时间按 +08:00 解析。
+  - 搜索联想 `/v2/getSearchTip`；歌手专辑 `/kmr/v1/author/albums`（openapi 路由 + `kg-tid:36`）。
+  - 发现页补三个页签：每日推荐 `/everyday_song_recommend`、新专辑 `/musicadservice/v1/mobile_newalbum_sp`、
+    分类歌单 `/v2/special_recommend` + 分类 `/pubsongs/v1/get_tags_by_type`。
+    **每日推荐的行没有统一 `hash` 字段**，拆成 `hash_128/hash_320/hash_flac`，需归一化后再解析。
+  - 加歌 `/cloudlist.service/v6/add_song`；重命名 `/v1/modify_list`。
+  - **重命名踩了三个坑**：通用云请求参数集与 `delete_list` 不同且**不带 signature**；
+    `total_ver` 必须回传列表响应里的版本号（传 0 判 20010）；**body 是原始密文字节，不是 Base64**。
+  - 鉴权失效码 20017/20018/51002 与 20028 单独提示；`Set-Cookie` 的 `dfid` 回写落盘；
+    加载平台数据前先 `/v5/login_by_token` 续期（`p3` 用固定 key/iv，不做 md5 派生）。
+- **网易云听歌上报**：
+  - 播放状态 weapi `/api/relay/play/state/submit`；
+  - 听歌明细 NCBL 加密后 multipart 上传 `clientlog3.music.163.com/api/clientlog/encrypt/upload`。
+  - 新增 `protocol/NeteaseNcbl.kt`（ChaCha20 + RSA-256 wrap + NCBL 封包 + multipart），
+    9 条单测：ChaCha20 对 RFC 8439 标准向量、与上游 JS 固定随机源逐字节比对（gzip 的 OS 字节归一化）。
+  - **两个上传坑**：手设 `Accept-Encoding` 会让 OkHttp 放弃透明解压；
+    **OkHttp 用 RequestBody 的 contentType 覆盖手设的 Content-Type**，boundary 必须写进 `toRequestBody(...)`。
+  - 设备身份进程内固定（WNMCID/nuid/nnid/NMTID/deviceId），`os/channel` 强制伪装 PC。
+- **设置二级菜单**：12 个分类入口 + 返回；长标题收短。
+- **界面切换动画**：主导航按页签序号方向滑动 + 淡入淡出；设置一二级淡入横移；尊重减少动效。
+- **界面大小无级调节**：`LocalDensity` + `LocalUiScale`，70%–150%。
+- **CD 盒正面图集高/低**：`RHINE_BAKE_ATLAS_HI=1` 另出 2048²，着色器用 `normalParams.w` 当倍率；重启生效。
+- **歌单曲目正序/倒序**、**搜索结果四图标**（心形复用 `DiscoverHeartIcon`）、**评论头像加载**。
+- **入口按真实能力收口**：评论只对网易云/酷狗开放（QQ/波点/塞壬/本地的 `fetchComments` 仍是空实现）。
+- **JVM 单方法上限**：`RhineDatabaseApp` 已两次撞顶，靠抽出 `CommentsSection()` / `LyricsSection()` /
+  `PlaybackReportSection()` 局部 composable 化解。**再往这个函数加东西还会撞，建议整体拆分。**
+- 验证（MuMu 模拟器）：网易云起播/进度/切歌结算四步全 200；酷狗 token 续期、8 页签、联想、评论、
+  楼层回复、新建/重命名/加歌/删除全通过；QQ 搜索与播放正常；全程 0 崩溃，单测全绿。
 
 ### 2.0 V2.0（2026-12-09）酷狗云歌单解析修复 + 歌单收藏写接口（已发布）
 
@@ -681,6 +719,14 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 4. **削减每帧实例数**（背景 Rack 约 238~244 个）。
 
 ### 4.4 正式包状态
+
+**V2.1（versionCode 131）**：
+- Debug：`output/RMDKOTLIN.V2.1-debug.apk`（96,402,173 字节，
+  包 SHA-256 `28f12feb4eac9a867255caf4f2bb77cd73d0734a19cb8a11ec0c8a706723c017`）。
+- Release：`output/RMDKOTLIN.V2.1-android-arm64-v8a-signed.apk`（66,256,626 字节，release 签名
+  `CN=RMDKOTLIN, OU=Rhine Lab, O=Rhine Lab, C=CN`，证书 SHA-256 `2936b1d9…e3d70a`，可直接覆盖升级；
+  包 SHA-256 `8c33a6e7e23761bee599a2ff31854062348cf8df6ffaefff147aae205ae58b9e`）。
+- 全量单测通过（含新增 9 条 NCBL 加密校验）。
 
 **V2.0（versionCode 130）**：
 - Debug：`output/RMDKOTLIN.V2.0-debug.apk`（73,770,260 字节，debug 签名，

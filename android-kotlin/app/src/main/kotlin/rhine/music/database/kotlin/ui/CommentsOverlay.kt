@@ -1,5 +1,17 @@
 package rhine.music.database.kotlin.ui
 
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.LruCache
+import androidx.compose.foundation.Image
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -50,6 +62,9 @@ fun CommentsOverlay(
     onToggleSort: () -> Unit,
     onLoadMore: () -> Unit,
     onClose: () -> Unit,
+    /** 楼层回复：评论 id → 回复列表；只有支持回复的平台才传 onLoadReplies。 */
+    replies: Map<String, List<MusicComment>> = emptyMap(),
+    onLoadReplies: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -169,7 +184,13 @@ fun CommentsOverlay(
                 }
             }
             itemsIndexed(comments) { _, comment ->
-                CommentRow(colors = colors, fonts = fonts, comment = comment)
+                CommentRow(
+                    colors = colors,
+                    fonts = fonts,
+                    comment = comment,
+                    replies = replies[comment.id].orEmpty(),
+                    onLoadReplies = onLoadReplies?.let { load -> { load(comment.id) } },
+                )
             }
             if (hasMore) {
                 item {
@@ -203,10 +224,51 @@ private fun CommentSortOption(
     )
 }
 
+/** 评论头像：共享一个 HTTP 客户端与内存缓存，避免每条评论各建一套。 */
+private val avatarHttp by lazy { okhttp3.OkHttpClient() }
+private val avatarCache = LruCache<String, Bitmap>(64)
+
+@Composable
+private fun CommentAvatar(url: String, colors: RhineColors) {
+    var bitmap by remember(url) { mutableStateOf(if (url.isBlank()) null else avatarCache.get(url)) }
+    LaunchedEffect(url) {
+        if (url.isBlank() || bitmap != null) return@LaunchedEffect
+        val loaded = withContext(Dispatchers.IO) {
+            runCatching {
+                val bytes = avatarHttp.newCall(okhttp3.Request.Builder().url(url).build()).execute().use { res ->
+                    res.body?.bytes()
+                } ?: return@runCatching null
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }.getOrNull()
+        }
+        if (loaded != null) {
+            avatarCache.put(url, loaded)
+            bitmap = loaded
+        }
+    }
+    Box(
+        modifier = Modifier
+            .size(36.dp)
+            .background(colors.raised)
+            .border(0.7.dp, colors.line),
+    ) {
+        bitmap?.let {
+            Image(
+                bitmap = it.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
+
 @Composable
 private fun CommentRow(
     colors: RhineColors,
     fonts: RhineFonts,
+    replies: List<MusicComment> = emptyList(),
+    onLoadReplies: (() -> Unit)? = null,
     comment: MusicComment,
 ) {
     Column(
@@ -215,12 +277,7 @@ private fun CommentRow(
             .padding(top = 12.dp, bottom = 12.dp),
     ) {
         Row(verticalAlignment = Alignment.Top) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .background(colors.raised)
-                    .border(0.7.dp, colors.line),
-            )
+            CommentAvatar(url = comment.avatarUrl, colors = colors)
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -263,10 +320,21 @@ private fun CommentRow(
                     if (comment.replyCount > 0) {
                         Spacer(Modifier.width(12.dp))
                         Text(
-                            text = "${comment.replyCount} 条回复",
-                            color = colors.muted,
+                            text = if (replies.isEmpty()) "${comment.replyCount} 条回复" else "收起回复",
+                            color = if (onLoadReplies != null) colors.amber else colors.muted,
                             fontFamily = fonts.regular,
                             fontSize = 10.sp,
+                            modifier = if (onLoadReplies != null) {
+                                Modifier
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = onLoadReplies,
+                                    )
+                                    .padding(vertical = 2.dp)
+                            } else {
+                                Modifier
+                            },
                         )
                     }
                     if (comment.hot) {
@@ -284,6 +352,34 @@ private fun CommentRow(
                             )
                         }
                     }
+                }
+            }
+        }
+        if (replies.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 44.dp),
+            ) {
+                replies.forEach { reply ->
+                    Text(
+                        text = reply.userName,
+                        color = colors.ink.copy(alpha = 0.8f),
+                        fontFamily = fonts.demibold,
+                        fontSize = 10.5.sp,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = reply.content,
+                        color = colors.muted,
+                        fontFamily = fonts.regular,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(6.dp))
                 }
             }
         }

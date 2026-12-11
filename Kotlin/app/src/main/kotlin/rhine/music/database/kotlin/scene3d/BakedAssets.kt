@@ -36,6 +36,8 @@ class BakedAssets(
     val normalBytes: ByteArray,
     val normalRgba8: Boolean,
     val slotCount: Int,
+    /** 表面图集边长（1024 或 2048）：着色器按它缩放图集矩形。 */
+    val surfaceAtlasSize: Int,
 ) {
     companion object {
         private val HIDDEN_PARTS = setOf(
@@ -60,7 +62,7 @@ class BakedAssets(
             )
         }
 
-        fun load(assets: AssetManager): BakedAssets {
+        fun load(assets: AssetManager, atlasHighRes: Boolean = false): BakedAssets {
             val vertBytes = assets.open("archive-cassette.bin").use { it.readBytes() }
             val vertBuf = ByteBuffer.allocateDirect(vertBytes.size).order(ByteOrder.LITTLE_ENDIAN)
             vertBuf.put(vertBytes).position(0)
@@ -102,11 +104,17 @@ class BakedAssets(
                 )
             }
 
-            // 1024^2 RGBA8 mip chain
-            val surfaceAll = assets.open("archive-baked-surface.bin").use { it.readBytes() }
+            // RGBA8 mip chain：低 1024²，高 2048²（缺失时回落到低分辨率，不让启动硬失败）。
+            val surfaceAll = if (atlasHighRes) {
+                runCatching { assets.open("archive-baked-surface-hi.bin").use { it.readBytes() } }
+                    .getOrElse { assets.open("archive-baked-surface.bin").use { it.readBytes() } }
+            } else {
+                assets.open("archive-baked-surface.bin").use { it.readBytes() }
+            }
             val mips = mutableListOf<Pair<Int, ByteArray>>()
             var offset = 0
-            var size = 1024
+            val atlasSize = if (surfaceAll.size >= 2048 * 2048 * 4) 2048 else 1024
+            var size = atlasSize
             while (true) {
                 val byteCount = size * size * 4
                 require(offset + byteCount <= surfaceAll.size) {
@@ -142,6 +150,7 @@ class BakedAssets(
                 normalBytes = normalBytes,
                 normalRgba8 = normalRgba8,
                 slotCount = slotCount,
+                surfaceAtlasSize = atlasSize,
             )
         }
     }

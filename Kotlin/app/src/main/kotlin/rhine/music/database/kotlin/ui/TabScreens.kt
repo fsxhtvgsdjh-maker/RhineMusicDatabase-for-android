@@ -3,12 +3,24 @@ package rhine.music.database.kotlin.ui
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -73,6 +85,7 @@ import rhine.music.database.kotlin.protocol.ThemeMode
 import rhine.music.database.kotlin.protocol.MusicAlbum
 import rhine.music.database.kotlin.protocol.MusicArtist
 import rhine.music.database.kotlin.protocol.MusicPlatform
+import rhine.music.database.kotlin.protocol.PlaylistTrackOrder
 import rhine.music.database.kotlin.protocol.MusicPlaylistSummary
 import rhine.music.database.kotlin.protocol.MusicTrack
 import rhine.music.database.kotlin.protocol.SearchResult
@@ -665,6 +678,74 @@ private fun SettingStepperRow(
     }
 }
 
+/** 无级滑杆行：拖动或点按轨道设置 0..1 的比例。 */
+@Composable
+private fun SettingSliderRow(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    title: String,
+    valueLabel: String,
+    fraction: Float,
+    subtitle: String? = null,
+    onFraction: (Float) -> Unit,
+) {
+    val clamped = fraction.coerceIn(0f, 1f)
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = title, color = colors.ink, fontFamily = fonts.regular, fontSize = 13.sp)
+                if (!subtitle.isNullOrBlank()) {
+                    Spacer(Modifier.height(3.dp))
+                    Text(text = subtitle, color = colors.muted, fontFamily = fonts.regular, fontSize = 10.sp)
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.width(174.dp)) {
+                Text(
+                    text = valueLabel,
+                    color = colors.muted,
+                    fontFamily = fonts.regular,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                )
+                Spacer(Modifier.height(6.dp))
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(24.dp)
+                        .pointerInput(Unit) {
+                            detectTapGestures { offset ->
+                                onFraction((offset.x / size.width).coerceIn(0f, 1f))
+                            }
+                        }
+                        .pointerInput(Unit) {
+                            detectHorizontalDragGestures { change, _ ->
+                                onFraction((change.position.x / size.width).coerceIn(0f, 1f))
+                            }
+                        },
+                ) {
+                    val y = size.height / 2f
+                    val x = size.width * clamped
+                    drawLine(colors.line, Offset(0f, y), Offset(size.width, y), strokeWidth = 2.dp.toPx())
+                    drawLine(colors.amber, Offset(0f, y), Offset(x, y), strokeWidth = 2.dp.toPx())
+                    drawCircle(colors.ink, radius = 5.dp.toPx(), center = Offset(x, y))
+                }
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.6.dp)
+                .background(colors.line),
+        )
+    }
+}
+
 @Composable
 private fun SettingActionRow(
     colors: RhineColors,
@@ -780,6 +861,9 @@ data class SettingsCallbacks(
     val onSelectAlternateSource: (Boolean) -> Unit,
     val onSelectPlaybackFailurePolicy: (PlaybackFailurePolicy) -> Unit,
     val onSelectSinglePlayMode: (SinglePlayMode) -> Unit,
+    val onSelectPlaylistTrackOrder: (PlaylistTrackOrder) -> Unit,
+    val onUiScale: (Float) -> Unit,
+    val onSelectArchiveAtlasHighRes: (Boolean) -> Unit,
     val onSelectDetailAutoplay: (Boolean) -> Unit,
     val onSelectKeepListOnSwitch: (Boolean) -> Unit,
     val onStepVolume: (Int) -> Unit,
@@ -820,6 +904,7 @@ data class SettingsCallbacks(
     val onRestoreDefaults: () -> Unit,
     val onSelectCheckUpdate: (Boolean) -> Unit,
     val onCheckUpdateNow: () -> Unit,
+    val onCheckProjectUpdateNow: () -> Unit,
 )
 
 @Composable
@@ -842,6 +927,8 @@ fun SearchScreen(
     supportsComments: Boolean,
     onRunSearch: (String, SearchType) -> Unit,
     onLoadMore: () -> Unit,
+    /** 搜索联想：只有支持的平台才传；输入停顿 250ms 后拉取。 */
+    suggest: (suspend (String) -> List<String>)? = null,
     onPlayTrack: (MusicTrack) -> Unit,
     onOpenAlbum: (MusicAlbum) -> Unit,
     onOpenPlaylist: (MusicPlaylistSummary) -> Unit,
@@ -972,12 +1059,59 @@ fun SearchScreen(
             }
         }
 
+    var suggestions by remember { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(query, suggest) {
+        if (suggest == null || query.isBlank()) {
+            suggestions = emptyList()
+            return@LaunchedEffect
+        }
+        delay(250)
+        suggestions = runCatching { suggest(query) }.getOrDefault(emptyList())
+    }
+
         LazyColumn(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp),
         ) {
+            if (suggestions.isNotEmpty()) {
+                item {
+                    Text(
+                        text = "搜索联想 / SUGGEST",
+                        color = colors.muted,
+                        fontFamily = fonts.regular,
+                        fontSize = 9.sp,
+                        modifier = Modifier.padding(top = 4.dp, bottom = 6.dp),
+                    )
+                }
+                item {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(suggestions) { hint ->
+                            Box(
+                                modifier = Modifier
+                                    .background(colors.surface)
+                                    .border(0.6.dp, colors.line)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = { onApplyHistory(hint) },
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                            ) {
+                                Text(
+                                    text = hint,
+                                    color = colors.ink,
+                                    fontFamily = fonts.regular,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+                item { Spacer(Modifier.height(12.dp)) }
+            }
             if (!showResults) {
                 if (history.isNotEmpty()) {
                     item {
@@ -1075,37 +1209,51 @@ fun SearchScreen(
                             subtitle = "${track.artist} · ${track.album.ifBlank { platform.displayName }}",
                             onClick = { onPlayTrack(track) },
                             actions = {
+                                    val cached = cachedKeys.contains(track.cacheKey)
+                                    val liked = likedKeys.contains(track.cacheKey)
                                     if (platform != MusicPlatform.LOCAL) {
-                                        SearchRowAction(
-                                            label = if (cachedKeys.contains(track.cacheKey)) "已缓存" else "缓存",
+                                        SearchRowIconAction(
+                                            label = if (cached) "已缓存" else "缓存到本地",
+                                            active = cached,
                                             colors = colors,
-                                            fonts = fonts,
-                                            active = cachedKeys.contains(track.cacheKey),
                                             onClick = { onCacheTrack(track) },
-                                        )
+                                        ) { tint ->
+                                            SearchCacheIcon(color = tint, cached = cached, size = 15.dp)
+                                        }
                                     }
                                     if (supportsLibraryActions) {
-                                        SearchRowAction(
-                                            label = if (likedKeys.contains(track.cacheKey)) "已喜欢" else "喜欢",
+                                        SearchRowIconAction(
+                                            label = if (liked) "取消喜欢" else "喜欢",
+                                            active = liked,
                                             colors = colors,
-                                            fonts = fonts,
-                                            active = likedKeys.contains(track.cacheKey),
                                             onClick = { onToggleLike(track) },
-                                        )
-                                        SearchRowAction(
-                                            label = "歌单",
+                                        ) { tint ->
+                                            // 与发现页 / 歌词页 / 详情页同一套心形路径。
+                                            DiscoverHeartIcon(
+                                                color = tint,
+                                                filled = liked,
+                                                size = 15.dp,
+                                                strokeWidth = 1.4.dp,
+                                            )
+                                        }
+                                        SearchRowIconAction(
+                                            label = "加入歌单",
+                                            active = false,
                                             colors = colors,
-                                            fonts = fonts,
                                             onClick = { onAddToPlaylist(track) },
-                                        )
+                                        ) { tint ->
+                                            SearchPlaylistAddIcon(color = tint, size = 15.dp)
+                                        }
                                     }
                                     if (supportsComments) {
-                                        SearchRowAction(
-                                            label = "评论",
+                                        SearchRowIconAction(
+                                            label = "查看评论",
+                                            active = false,
                                             colors = colors,
-                                            fonts = fonts,
                                             onClick = { onOpenComments(track) },
-                                        )
+                                        ) { tint ->
+                                            SearchCommentIcon(color = tint, size = 15.dp)
+                                        }
                                     }
                                 },
                         )
@@ -1267,27 +1415,62 @@ private fun SearchResultRow(
     }
 }
 
+/** 设置一级分类入口：编号 + 名称 + 摘要 + 箭头。 */
 @Composable
-private fun SearchRowAction(
-    label: String,
+private fun SettingsCategoryRow(
     colors: RhineColors,
     fonts: RhineFonts,
-    active: Boolean = false,
+    index: String,
+    title: String,
+    en: String,
+    summary: String,
     onClick: () -> Unit,
 ) {
-    Text(
-        text = label,
-        color = if (active) colors.amber else colors.muted,
-        fontFamily = if (active) fonts.bold else fonts.regular,
-        fontSize = 10.5.sp,
-        modifier = Modifier
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick,
-            )
-            .padding(horizontal = 6.dp, vertical = 4.dp),
-    )
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onClick,
+                )
+                .padding(vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(30.dp, 22.dp)
+                    .background(colors.surface),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(text = index, color = colors.ink, fontFamily = fonts.bold, fontSize = 10.sp)
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = title, color = colors.ink, fontFamily = fonts.demibold, fontSize = 14.sp)
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = summary,
+                    color = colors.muted,
+                    fontFamily = fonts.regular,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Text(text = en, color = colors.muted, fontFamily = fonts.regular, fontSize = 8.5.sp)
+            Spacer(Modifier.width(8.dp))
+            Text(text = "→", color = colors.muted, fontFamily = fonts.regular, fontSize = 13.sp)
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.6.dp)
+                .background(colors.line),
+        )
+    }
 }
 
 @Composable
@@ -1305,6 +1488,7 @@ fun SettingsScreen(
     audioCacheSummaryText: String,
     songCacheSummaryText: String = "",
     updateStatusText: String,
+    projectUpdateStatusText: String = "",
     searchHistoryCount: Int,
     playHistoryCount: Int,
     playlistCount: Int,
@@ -1316,6 +1500,7 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    var settingsSection by remember { mutableStateOf<String?>(null) }
     fun openExternalUrl(url: String) {
         runCatching {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
@@ -1335,6 +1520,30 @@ fun SettingsScreen(
             badgeSubtitle = "SETTINGS / 终端配置",
         )
 
+        if (settingsSection != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { settingsSection = null },
+                    )
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(text = "‹", color = colors.amber, fontFamily = fonts.bold, fontSize = 18.sp)
+                Spacer(Modifier.width(8.dp))
+                Text(text = "返回设置", color = colors.ink, fontFamily = fonts.demibold, fontSize = 13.sp)
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(0.6.dp)
+                    .background(colors.line),
+            )
+        }
+
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -1344,619 +1553,740 @@ fun SettingsScreen(
         ) {
             Spacer(Modifier.height(14.dp))
 
-            // 01 ACCESS / 音乐平台
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.surface),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .width(2.5.dp)
-                        .height(96.dp)
-                        .background(colors.amber),
-                )
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                ) {
+            AnimatedContent(
+                targetState = settingsSection,
+                transitionSpec = {
+                    val ms = if (settings.motionMode == MotionMode.REDUCED) 0 else 200
+                    (fadeIn(tween(ms)) + slideInHorizontally(tween(ms)) { it / 12 }) togetherWith
+                        (fadeOut(tween(ms)) + slideOutHorizontally(tween(ms)) { -it / 12 })
+                },
+                label = "settingsSection",
+            ) { section ->
+                Column(modifier = Modifier.fillMaxWidth()) {
+                if (section == null) {
+                    SettingsCategoryRow(colors, fonts, "01", "音乐平台", "ACCESS",
+                        settings.platform.displayName + if (isPlatformLoggedIn) " · 已登录" else " · 未登录") { settingsSection = "access" }
+                    SettingsCategoryRow(colors, fonts, "02", "音频", "AUDIO",
+                        settings.soundQuality.label + " · " + settings.audioOutputPolicy.label) { settingsSection = "audio" }
+                    SettingsCategoryRow(colors, fonts, "03", "播放", "PLAYBACK",
+                        settings.singlePlayMode.label + " · 歌单" + settings.playlistTrackOrder.label) { settingsSection = "playback" }
+                    SettingsCategoryRow(colors, fonts, "04", "资料库显示", "ARCHIVE",
+                        "栏目与搜索栏内容") { settingsSection = "archive" }
+                    SettingsCategoryRow(colors, fonts, "05", "终端偏好", "TERMINAL",
+                        settings.themeMode.label + " · 界面 " + settings.uiScalePercent + "%") { settingsSection = "terminal" }
+                    SettingsCategoryRow(colors, fonts, "06", "渲染设置", "RENDERING",
+                        settings.renderScalePercent.toString() + "% · " + settings.aaMode.label) { settingsSection = "render" }
+                    SettingsCategoryRow(colors, fonts, "07", "实验性功能", "EXPERIMENTAL",
+                        "未稳定的开关") { settingsSection = "experimental" }
+                    SettingsCategoryRow(colors, fonts, "08", "存储与缓存", "STORAGE",
+                        cacheSummaryText) { settingsSection = "storage" }
+                    SettingsCategoryRow(colors, fonts, "09", "性能与诊断", "PERFORMANCE",
+                        fps.toString() + " FPS · " + renderWidth + "×" + renderHeight) { settingsSection = "performance" }
+                    SettingsCategoryRow(colors, fonts, "10", "配置管理", "CONFIG",
+                        "恢复默认与历史清理") { settingsSection = "config" }
+                    SettingsCategoryRow(colors, fonts, "11", "软件更新", "UPDATE",
+                        versionLabel) { settingsSection = "update" }
+                    SettingsCategoryRow(colors, fonts, "12", "项目与开源参考", "PROJECT",
+                        "上游仓库与许可证") { settingsSection = "project" }
+                }
+
+                if (section == "access") {
+                    // 01 ACCESS / 音乐平台
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.surface),
                     ) {
-                        Text(
-                            text = "ACCESS / 音乐平台",
-                            color = colors.muted,
-                            fontFamily = fonts.regular,
-                            fontSize = 8.5.sp,
-                        )
-                        Text(
-                            text = "切换平台 ↗",
-                            color = colors.ink,
-                            fontFamily = fonts.regular,
-                            fontSize = 10.sp,
+                        Box(
                             modifier = Modifier
-                                .clickable(onClick = callbacks.onOpenPlatformPicker)
-                                .padding(vertical = 2.dp),
+                                .width(2.5.dp)
+                                .height(96.dp)
+                                .background(colors.amber),
                         )
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = settings.platform.displayName,
-                        color = colors.ink,
-                        fontFamily = fonts.bold,
-                        fontSize = 18.sp,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        val statusText = when (settings.platform) {
-                            MusicPlatform.SIREN -> "塞壬直连 · 已缓存 $loadedTrackCount 首"
-                            MusicPlatform.LOCAL -> "MediaStore 本机扫描 · $loadedTrackCount 首"
-                            else -> if (isPlatformLoggedIn) {
-                                "已登录: $accountDisplayLabel"
-                            } else {
-                                "尚未登录 · 游客榜单可用 ($loadedTrackCount)"
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "ACCESS / 音乐平台",
+                                    color = colors.muted,
+                                    fontFamily = fonts.regular,
+                                    fontSize = 8.5.sp,
+                                )
+                                Text(
+                                    text = "切换平台 ↗",
+                                    color = colors.ink,
+                                    fontFamily = fonts.regular,
+                                    fontSize = 10.sp,
+                                    modifier = Modifier
+                                        .clickable(onClick = callbacks.onOpenPlatformPicker)
+                                        .padding(vertical = 2.dp),
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = settings.platform.displayName,
+                                color = colors.ink,
+                                fontFamily = fonts.bold,
+                                fontSize = 18.sp,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                val statusText = when (settings.platform) {
+                                    MusicPlatform.SIREN -> "塞壬直连 · 已缓存 $loadedTrackCount 首"
+                                    MusicPlatform.LOCAL -> "MediaStore 本机扫描 · $loadedTrackCount 首"
+                                    else -> if (isPlatformLoggedIn) {
+                                        "已登录: $accountDisplayLabel"
+                                    } else {
+                                        "尚未登录 · 游客榜单可用 ($loadedTrackCount)"
+                                    }
+                                }
+                                Text(
+                                    text = statusText,
+                                    color = colors.muted,
+                                    fontFamily = fonts.regular,
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (settings.platform.supportsLogin) {
+                                    Text(
+                                        text = if (isPlatformLoggedIn) "退出登录 ↗" else "登录账号 ↗",
+                                        color = if (isPlatformLoggedIn) colors.muted else colors.amber,
+                                        fontFamily = fonts.regular,
+                                        fontSize = 10.sp,
+                                        modifier = Modifier
+                                            .clickable(onClick = if (isPlatformLoggedIn) callbacks.onLogout else callbacks.onOpenLogin)
+                                            .padding(start = 8.dp, top = 2.dp, bottom = 2.dp),
+                                    )
+                                }
                             }
                         }
-                        Text(
-                            text = statusText,
-                            color = colors.muted,
-                            fontFamily = fonts.regular,
-                            fontSize = 10.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (settings.platform.supportsLogin) {
+                    }
+
+                    if (statusBanner.isNotBlank()) {
+                        Spacer(Modifier.height(10.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(colors.amber.copy(alpha = 0.12f))
+                                .border(0.6.dp, colors.amber)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
                             Text(
-                                text = if (isPlatformLoggedIn) "退出登录 ↗" else "登录账号 ↗",
-                                color = if (isPlatformLoggedIn) colors.muted else colors.amber,
+                                text = statusBanner,
+                                color = colors.amber,
                                 fontFamily = fonts.regular,
-                                fontSize = 10.sp,
-                                modifier = Modifier
-                                    .clickable(onClick = if (isPlatformLoggedIn) callbacks.onLogout else callbacks.onOpenLogin)
-                                    .padding(start = 8.dp, top = 2.dp, bottom = 2.dp),
+                                fontSize = 11.sp,
                             )
                         }
                     }
-                }
-            }
 
-            if (statusBanner.isNotBlank()) {
-                Spacer(Modifier.height(10.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(colors.amber.copy(alpha = 0.12f))
-                        .border(0.6.dp, colors.amber)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                ) {
-                    Text(
-                        text = statusBanner,
-                        color = colors.amber,
-                        fontFamily = fonts.regular,
-                        fontSize = 11.sp,
+                    if (settings.platform.supportsLogin && isPlatformLoggedIn) {
+                        Spacer(Modifier.height(8.dp))
+                        val writable = settings.platform == MusicPlatform.NETEASE ||
+                            settings.platform == MusicPlatform.KUGOU
+                        SettingActionRow(
+                            colors = colors,
+                            fonts = fonts,
+                            title = "我的歌单",
+                            subtitle = if (writable) "共 $playlistCount 个歌单 · 新建、重命名、删除" else "共 $playlistCount 个歌单 · 仅查看",
+                            actionLabel = if (writable) "管理歌单" else "查看歌单",
+                            onClick = callbacks.onOpenPlaylistManager,
+                        )
+                    }
+
+                    // 02 音频 / AUDIO
+                }
+
+                if (section == "audio") {
+                    TerminalSectionHeader(colors, fonts, "02", "音频", "AUDIO")
+                    if (settings.platform != MusicPlatform.LOCAL) {
+                        SettingDropdownRow(
+                            colors = colors,
+                            fonts = fonts,
+                            title = "音质",
+                            valueLabel = settings.soundQuality.label,
+                            options = SoundQuality.entries.map { it.label },
+                            selectedIndex = settings.soundQuality.ordinal,
+                            onSelect = { callbacks.onSelectQuality(SoundQuality.entries[it]) },
+                        )
+                    }
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "输出格式",
+                        subtitle = "跟随系统通常兼容性最好；保留源格式仅在设备直出支持时生效",
+                        valueLabel = settings.audioOutputPolicy.label,
+                        options = AudioOutputPolicy.entries.map { it.label },
+                        selectedIndex = settings.audioOutputPolicy.ordinal,
+                        onSelect = { callbacks.onSelectAudioOutputPolicy(AudioOutputPolicy.entries[it]) },
                     )
+                    if (settings.platform != MusicPlatform.LOCAL && settings.platform != MusicPlatform.SIREN) {
+                        SettingDropdownRow(
+                            colors = colors,
+                            fonts = fonts,
+                            title = "替代音源",
+                            subtitle = "主源无版权或不可播时自动跨源解析可播音轨",
+                            valueLabel = if (settings.alternateSource) "开启（跨源回退）" else "关闭（使用平台默认）",
+                            options = listOf("开启（跨源回退）", "关闭（使用平台默认）"),
+                            selectedIndex = if (settings.alternateSource) 0 else 1,
+                            onSelect = { callbacks.onSelectAlternateSource(it == 0) },
+                        )
+                    }
+                    SettingChoiceRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "媒体服务内核",
+                        valueLabel = "MediaSession + FadePCM",
+                    )
+
+                    // 03 播放 / PLAYBACK
+                }
+
+                if (section == "playback") {
+                    TerminalSectionHeader(colors, fonts, "03", "播放", "PLAYBACK")
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "加载失败处理",
+                        subtitle = "加载失败先自动重试约 20 秒，仍失败时按此处理",
+                        valueLabel = settings.playbackFailurePolicy.label,
+                        options = PlaybackFailurePolicy.entries.map { it.label },
+                        selectedIndex = PlaybackFailurePolicy.entries.indexOf(settings.playbackFailurePolicy),
+                        onSelect = { callbacks.onSelectPlaybackFailurePolicy(PlaybackFailurePolicy.entries[it]) },
+                    )
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "点击播放单曲",
+                        valueLabel = settings.singlePlayMode.label,
+                        options = SinglePlayMode.entries.map { it.label },
+                        selectedIndex = settings.singlePlayMode.ordinal,
+                        onSelect = { callbacks.onSelectSinglePlayMode(SinglePlayMode.entries[it]) },
+                    )
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "歌单曲目顺序",
+                        subtitle = "打开歌单时按接口原序或倒序排列",
+                        valueLabel = settings.playlistTrackOrder.label,
+                        options = PlaylistTrackOrder.entries.map { it.label },
+                        selectedIndex = settings.playlistTrackOrder.ordinal,
+                        onSelect = { callbacks.onSelectPlaylistTrackOrder(PlaylistTrackOrder.entries[it]) },
+                    )
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "进入详情自动播放",
+                        valueLabel = if (settings.detailAutoplay) "开启" else "关闭",
+                        options = listOf("开启", "关闭"),
+                        selectedIndex = if (settings.detailAutoplay) 0 else 1,
+                        onSelect = { callbacks.onSelectDetailAutoplay(it == 0) },
+                    )
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "切歌不打开详情",
+                        subtitle = "开启后上一首/下一首与单击曲目只播放不进入详情页",
+                        valueLabel = if (settings.keepListOnSwitch) "开启" else "关闭",
+                        options = listOf("开启", "关闭"),
+                        selectedIndex = if (settings.keepListOnSwitch) 0 else 1,
+                        onSelect = { callbacks.onSelectKeepListOnSwitch(it == 0) },
+                    )
+                    SettingStepperRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "音量",
+                        valueLabel = "${(settings.volume.coerceIn(0f, 1f) * 100).toInt()}%",
+                        onDecrement = { callbacks.onStepVolume(-10) },
+                        onIncrement = { callbacks.onStepVolume(10) },
+                    )
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "歌词翻译",
+                        subtitle = "音源返回翻译歌词时在原句下方显示",
+                        valueLabel = if (settings.lyricsTranslation) "显示" else "隐藏",
+                        options = listOf("显示", "隐藏"),
+                        selectedIndex = if (settings.lyricsTranslation) 0 else 1,
+                        onSelect = { callbacks.onSelectLyricsTranslation(it == 0) },
+                    )
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "逐字高亮",
+                        subtitle = "音源返回逐字时间轴（YRC / KRC / QRC）时按字高亮",
+                        valueLabel = if (settings.lyricsWordHighlight) "开启" else "关闭",
+                        options = listOf("开启", "关闭"),
+                        selectedIndex = if (settings.lyricsWordHighlight) 0 else 1,
+                        onSelect = { callbacks.onSelectLyricsWordHighlight(it == 0) },
+                    )
+
+                    // 04 资料库显示 / ARCHIVE DISPLAY
+                }
+
+                if (section == "archive") {
+                    TerminalSectionHeader(colors, fonts, "04", "资料库显示", "ARCHIVE DISPLAY")
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "第 1 栏 · 喜欢的歌曲",
+                        subtitle = "本地音乐平台下显示全部扫描曲目",
+                        valueLabel = if (settings.showLikedTab) "显示" else "隐藏此栏",
+                        options = listOf("显示", "隐藏此栏"),
+                        selectedIndex = if (settings.showLikedTab) 0 else 1,
+                        onSelect = { callbacks.onSelectShowLiked(it == 0) },
+                    )
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "第 2 栏",
+                        subtitle = "每日推荐 / 我的歌单 / 隐藏",
+                        valueLabel = settings.lane2Mode.label,
+                        options = ArchiveLane2Mode.entries.map { it.label },
+                        selectedIndex = settings.lane2Mode.ordinal,
+                        onSelect = { callbacks.onSelectLane2(ArchiveLane2Mode.entries[it]) },
+                    )
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "第 3 栏",
+                        subtitle = "雷达歌单 / 收藏歌单 / 隐藏",
+                        valueLabel = settings.lane3Mode.label,
+                        options = ArchiveLane3Mode.entries.map { it.label },
+                        selectedIndex = settings.lane3Mode.ordinal,
+                        onSelect = { callbacks.onSelectLane3(ArchiveLane3Mode.entries[it]) },
+                    )
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "第 4 栏 · 收藏专辑",
+                        subtitle = "收藏专辑 / 全部专辑",
+                        valueLabel = if (settings.showAlbumsTab) "显示" else "隐藏此栏",
+                        options = listOf("显示", "隐藏此栏"),
+                        selectedIndex = if (settings.showAlbumsTab) 0 else 1,
+                        onSelect = { callbacks.onSelectShowAlbums(it == 0) },
+                    )
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "搜索栏",
+                        subtitle = "「当前歌单」把这一栏换成正在播放的歌单",
+                        valueLabel = settings.searchSlotMode.label,
+                        options = ArchiveSearchSlotMode.entries.map { it.label },
+                        selectedIndex = settings.searchSlotMode.ordinal,
+                        onSelect = { callbacks.onSelectSearchSlot(ArchiveSearchSlotMode.entries[it]) },
+                    )
+
+                    // 05 终端偏好 / TERMINAL PREFERENCES
+                }
+
+                if (section == "terminal") {
+                    TerminalSectionHeader(colors, fonts, "05", "终端偏好", "TERMINAL PREFERENCES")
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "界面配色",
+                        valueLabel = settings.themeMode.label,
+                        options = ThemeMode.entries.map { it.label },
+                        selectedIndex = settings.themeMode.ordinal,
+                        onSelect = { callbacks.onSelectThemeMode(ThemeMode.entries[it]) },
+                    )
+                    SettingSliderRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "界面大小",
+                        subtitle = "整体缩放界面与文字，70% ~ 150% 无级调节",
+                        valueLabel = "${settings.uiScalePercent}%",
+                        fraction = (settings.uiScalePercent - 70) / 80f,
+                        onFraction = { callbacks.onUiScale(it) },
+                    )
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "主题",
+                        subtitle = "CD 架的模型与着色；透明主题固定使用暗色画面",
+                        valueLabel = settings.archiveTheme.label,
+                        options = ArchiveTheme.entries.map { it.label },
+                        selectedIndex = settings.archiveTheme.ordinal,
+                        onSelect = { callbacks.onSelectArchiveTheme(ArchiveTheme.entries[it]) },
+                    )
+                    SettingStepperRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "CD 盒透明度",
+                        subtitle = "仅透明主题生效；数值越高盒体越通透，60% 为默认观感",
+                        valueLabel = "${settings.glassBoxTransparencyPercent}%",
+                        onDecrement = { callbacks.onStepGlassBoxTransparency(-10) },
+                        onIncrement = { callbacks.onStepGlassBoxTransparency(10) },
+                    )
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "界面音效",
+                        subtitle = "选中唱片、页面开合与初始化语音提示",
+                        valueLabel = if (settings.uiSounds) "开启" else "关闭",
+                        options = listOf("开启", "关闭"),
+                        selectedIndex = if (settings.uiSounds) 0 else 1,
+                        onSelect = { callbacks.onSelectUiSounds(it == 0) },
+                    )
+                    SettingStepperRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "右侧画面遮罩",
+                        subtitle = "调节资料库底部渐变及背景亚克力遮罩浓度",
+                        valueLabel = if (settings.archiveMaskPercent == 0) "0 · 关闭" else "${settings.archiveMaskPercent}%",
+                        onDecrement = { callbacks.onStepArchiveMask(-10) },
+                        onIncrement = { callbacks.onStepArchiveMask(10) },
+                    )
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "初始化动画",
+                        valueLabel = if (settings.startupAnimation) "开启" else "关闭",
+                        options = listOf("开启", "关闭"),
+                        selectedIndex = if (settings.startupAnimation) 0 else 1,
+                        onSelect = { callbacks.onSelectStartupAnimation(it == 0) },
+                    )
+                    SettingActionRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "重放开屏动画",
+                        actionLabel = "Reinitialize",
+                        onClick = callbacks.onReplayInit,
+                    )
+
+                    // 06 渲染设置 / RENDERING SETTINGS
+                }
+
+                if (section == "render") {
+                    TerminalSectionHeader(colors, fonts, "06", "渲染设置", "RENDERING SETTINGS")
+                    SettingChoiceRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "图形后端",
+                        subtitle = if (eapiOk) {
+                            "EAPI/MD5/VKey 纯 Kotlin 就绪 · 缓冲 ${renderWidth}×$renderHeight · 精模 CD $heroCdCount"
+                        } else {
+                            "加解密链路异常"
+                        },
+                        valueLabel = "OpenGL ES 3.0 · $fps FPS",
+                    )
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "垂直同步",
+                        valueLabel = if (settings.vsyncEnabled) "开启" else "关闭",
+                        options = listOf("开启", "关闭"),
+                        selectedIndex = if (settings.vsyncEnabled) 0 else 1,
+                        onSelect = { callbacks.onSelectVsync(it == 0) },
+                    )
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "CD 盒正面图集",
+                        subtitle = "高分辨率丝印更锐利，显存占用约 4 倍；切换后重启生效",
+                        valueLabel = if (settings.archiveAtlasHighRes) "高 · 2048²" else "低 · 1024²",
+                        options = listOf("低 · 1024²", "高 · 2048²"),
+                        selectedIndex = if (settings.archiveAtlasHighRes) 1 else 0,
+                        onSelect = { callbacks.onSelectArchiveAtlasHighRes(it == 1) },
+                    )
+                    SettingStepperRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "渲染分辨率",
+                        subtitle = "即时调整离屏 HDR FBO 渲染比例",
+                        valueLabel = if (settings.renderScalePercent == 100) "100% · 原生" else "${settings.renderScalePercent}%",
+                        onDecrement = { callbacks.onStepRenderScale(-1) },
+                        onIncrement = { callbacks.onStepRenderScale(1) },
+                    )
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "抗锯齿与超分辨率",
+                        subtitle = when (settings.aaMode) {
+                            AaMode.TAA -> "时间性抗锯齿：亚像素抖动 + 历史累积，按渲染分辨率绘制"
+                            AaMode.FSR -> "FSR1：按渲染分辨率绘制，EASU 边缘自适应放大到屏幕分辨率"
+                            else -> ""
+                        },
+                        valueLabel = settings.aaMode.label,
+                        options = AaMode.entries.map { it.label },
+                        selectedIndex = settings.aaMode.ordinal,
+                        onSelect = { callbacks.onSelectAaMode(AaMode.entries[it]) },
+                    )
+                    if (settings.aaMode.id == "ssaa") {
+                        SettingStepperRow(
+                            colors = colors,
+                            fonts = fonts,
+                            title = "抗锯齿倍率",
+                            valueLabel = "${settings.aaScalePercent}%",
+                            onDecrement = { callbacks.onStepAaScale(-25) },
+                            onIncrement = { callbacks.onStepAaScale(25) },
+                        )
+                    }
+                    if (settings.aaMode == AaMode.FSR) {
+                        SettingStepperRow(
+                            colors = colors,
+                            fonts = fonts,
+                            title = "FSR 锐化",
+                            subtitle = "RCAS 对比度自适应锐化；放大倍数越高自动衰减越强",
+                            valueLabel = "${settings.fsrSharpnessPercent}%",
+                            onDecrement = { callbacks.onStepFsrSharpness(-10) },
+                            onIncrement = { callbacks.onStepFsrSharpness(10) },
+                        )
+                    }
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "CD 细节视野",
+                        subtitle = "切换保留左侧 4 张/右侧 10 张精模，或仅显示当前选中 CD",
+                        valueLabel = settings.cdDetailScope.label,
+                        options = CdDetailScope.entries.map { it.label },
+                        selectedIndex = settings.cdDetailScope.ordinal,
+                        onSelect = { callbacks.onSelectCdDetailScope(CdDetailScope.entries[it]) },
+                    )
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "动态效果",
+                        valueLabel = settings.motionMode.label,
+                        options = MotionMode.entries.map { it.label },
+                        selectedIndex = settings.motionMode.ordinal,
+                        onSelect = { callbacks.onSelectMotionMode(MotionMode.entries[it]) },
+                    )
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "其他动画播放速度",
+                        subtitle = "2× 为现有动画速度；作用于 3D 场景动效、开场动画与界面动效（不含唱片旋转）",
+                        valueLabel = settings.animationSpeed.label,
+                        options = AnimationSpeed.entries.map { it.label },
+                        selectedIndex = settings.animationSpeed.ordinal,
+                        onSelect = { callbacks.onSelectAnimationSpeed(AnimationSpeed.entries[it]) },
+                    )
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "CD 与暂停键圆圈旋转速度",
+                        subtitle = "2× 为现有旋转速度；作用于 3D 唱片内盘与详情页暂停键圆圈",
+                        valueLabel = settings.cdRotationSpeed.label,
+                        options = AnimationSpeed.entries.map { it.label },
+                        selectedIndex = settings.cdRotationSpeed.ordinal,
+                        onSelect = { callbacks.onSelectCdRotationSpeed(AnimationSpeed.entries[it]) },
+                    )
+
+                    // 07 实验性功能 / EXPERIMENTAL FEATURES
+                }
+
+                if (section == "experimental") {
+                    TerminalSectionHeader(colors, fonts, "07", "实验性功能", "EXPERIMENTAL FEATURES")
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "唱片旋转",
+                        subtitle = "播放时持续旋转内盘封面；关闭可降低渲染占用与发热",
+                        valueLabel = if (settings.discRotation) "开启" else "关闭",
+                        options = listOf("开启", "关闭"),
+                        selectedIndex = if (settings.discRotation) 0 else 1,
+                        onSelect = { callbacks.onSelectDiscRotation(it == 0) },
+                    )
+
+                    // 08 存储与缓存 / STORAGE
+                }
+
+                if (section == "storage") {
+                    TerminalSectionHeader(colors, fonts, "08", "存储与缓存", "STORAGE")
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "音频缓存上限",
+                        subtitle = audioCacheSummaryText,
+                        valueLabel = if (settings.audioCacheLimitMb <= 0) "关闭" else "${settings.audioCacheLimitMb} MiB",
+                        options = listOf("关闭", "256 MiB", "512 MiB", "1024 MiB", "2048 MiB"),
+                        selectedIndex = listOf(0, 256, 512, 1024, 2048).indexOf(settings.audioCacheLimitMb).let { if (it >= 0) it else 2 },
+                        onSelect = { callbacks.onSelectAudioCacheLimit(listOf(0, 256, 512, 1024, 2048)[it]) },
+                    )
+                    SettingActionRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "清除音频缓存",
+                        subtitle = "删除已落盘的在线音频，释放存储空间",
+                        actionLabel = "清除音频",
+                        onClick = callbacks.onClearAudioCache,
+                    )
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "手动缓存上限",
+                        subtitle = "独立于播放缓存：手动缓存的歌曲不会被播放缓存挤掉",
+                        valueLabel = "${settings.songCacheLimitMb} MiB",
+                        options = listOf(512, 1024, 2048, 4096).map { "$it MiB" },
+                        selectedIndex = listOf(512, 1024, 2048, 4096).indexOf(settings.songCacheLimitMb).let { if (it >= 0) it else 1 },
+                        onSelect = { callbacks.onSelectSongCacheLimit(listOf(512, 1024, 2048, 4096)[it]) },
+                    )
+                    SettingActionRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "已缓存歌曲",
+                        subtitle = songCacheSummaryText,
+                        actionLabel = "查看",
+                        onClick = callbacks.onOpenCachedSongs,
+                    )
+                    SettingActionRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "清除手动缓存",
+                        subtitle = "删除全部手动缓存的歌曲与下载记录",
+                        actionLabel = "清除缓存",
+                        onClick = callbacks.onClearSongCache,
+                    )
+                    SettingActionRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "清除封面与临时缓存",
+                        subtitle = cacheSummaryText,
+                        actionLabel = "清除缓存",
+                        onClick = callbacks.onClearCache,
+                    )
+                    SettingActionRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "搜索历史",
+                        subtitle = "已保存 $searchHistoryCount 条检索关键词",
+                        actionLabel = "清除",
+                        onClick = callbacks.onClearSearchHistory,
+                    )
+                    SettingActionRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "播放历史",
+                        subtitle = "已保存 $playHistoryCount 条播放记录",
+                        actionLabel = "清除",
+                        onClick = callbacks.onClearPlayHistory,
+                    )
+
+                    // 09 性能与诊断 / PERFORMANCE
+                }
+
+                if (section == "performance") {
+                    TerminalSectionHeader(colors, fonts, "09", "性能与诊断", "PERFORMANCE")
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "性能诊断面板",
+                        subtitle = "开启后在右上角悬浮显示 FPS、分辨率与精模 CD 统计",
+                        valueLabel = if (settings.showPerformanceHud) "显示" else "隐藏",
+                        options = listOf("显示", "隐藏"),
+                        selectedIndex = if (settings.showPerformanceHud) 0 else 1,
+                        onSelect = { callbacks.onSelectPerformanceHud(it == 0) },
+                    )
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "渲染剖析",
+                        subtitle = "每段绘制后 glFinish 计时，输出 CPU/GPU 拆分到 logcat（会明显拖慢帧率，仅测量用）",
+                        valueLabel = if (settings.renderProfiling) "开启" else "关闭",
+                        options = listOf("开启", "关闭"),
+                        selectedIndex = if (settings.renderProfiling) 0 else 1,
+                        onSelect = { callbacks.onSelectRenderProfiling(it == 0) },
+                    )
+
+                    // 10 配置管理 / CONFIG
+                }
+
+                if (section == "config") {
+                    TerminalSectionHeader(colors, fonts, "10", "配置管理", "CONFIG")
+                    SettingActionRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "恢复默认设置",
+                        subtitle = "仅重置终端与渲染偏好，平台与账号登录状态保持不变",
+                        actionLabel = "恢复默认",
+                        highlight = false,
+                        onClick = callbacks.onRestoreDefaults,
+                    )
+
+                    // 11 软件更新 / SOFTWARE UPDATE
+                }
+
+                if (section == "update") {
+                    TerminalSectionHeader(colors, fonts, "11", "软件更新", "SOFTWARE UPDATE")
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "启动自动检查更新",
+                        subtitle = "当前版本 / $versionLabel (Pure Kotlin · GLES 3.0)",
+                        valueLabel = if (settings.checkUpdateOnStartup) "开启" else "关闭",
+                        options = listOf("开启", "关闭"),
+                        selectedIndex = if (settings.checkUpdateOnStartup) 0 else 1,
+                        onSelect = { callbacks.onSelectCheckUpdate(it == 0) },
+                    )
+                    SettingActionRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "立即检查原项目更新",
+                        subtitle = updateStatusText,
+                        actionLabel = "检查更新",
+                        onClick = callbacks.onCheckUpdateNow,
+                    )
+                    SettingActionRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "立即检查本项目更新",
+                        subtitle = projectUpdateStatusText,
+                        actionLabel = "检查更新",
+                        onClick = callbacks.onCheckProjectUpdateNow,
+                    )
+                    SettingActionRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "本项目发布页面与安装包",
+                        actionLabel = "前往 GitHub ↗",
+                        onClick = { openExternalUrl("https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases") },
+                    )
+                    SettingActionRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "原项目发布页面与更新日志",
+                        actionLabel = "前往 GitHub ↗",
+                        onClick = { openExternalUrl("https://github.com/Rhine-Music-Database/Rhine-Music-Database/releases") },
+                    )
+
+                    // 12 项目与开源参考 / PROJECT
+                }
+
+                if (section == "project") {
+                    TerminalSectionHeader(colors, fonts, "12", "项目与开源参考", "PROJECT")
+                    SettingLinkRow(colors, fonts, "原项目 / Rhine Music Database") {
+                        openExternalUrl("https://github.com/Rhine-Music-Database/Rhine-Music-Database")
+                    }
+                    SettingLinkRow(colors, fonts, "界面原项目 / RhineLabUI") {
+                        openExternalUrl("https://github.com/RhineLabUI")
+                    }
+                    SettingLinkRow(colors, fonts, "歌词参考 / LyricsX") {
+                        openExternalUrl("https://github.com/ddddxxx/LyricsX")
+                    }
+                    SettingLinkRow(colors, fonts, "格式移植 / LyricsKit") {
+                        openExternalUrl("https://github.com/ddddxxx/LyricsKit")
+                    }
+                    SettingLinkRow(colors, fonts, "同步与匹配参考 / Lyrimuse") {
+                        openExternalUrl("https://github.com/lyrimuse")
+                    }
+                }
                 }
             }
-
-            if (settings.platform.supportsLogin && isPlatformLoggedIn) {
-                Spacer(Modifier.height(8.dp))
-                val writable = settings.platform == MusicPlatform.NETEASE
-                SettingActionRow(
-                    colors = colors,
-                    fonts = fonts,
-                    title = "我的歌单",
-                    subtitle = if (writable) "共 $playlistCount 个歌单 · 新建、重命名、删除" else "共 $playlistCount 个歌单 · 仅查看",
-                    actionLabel = if (writable) "管理歌单" else "查看歌单",
-                    onClick = callbacks.onOpenPlaylistManager,
-                )
-            }
-
-            // 02 音频 / AUDIO
-            TerminalSectionHeader(colors, fonts, "02", "音频", "AUDIO")
-            if (settings.platform != MusicPlatform.LOCAL) {
-                SettingDropdownRow(
-                    colors = colors,
-                    fonts = fonts,
-                    title = "音质",
-                    valueLabel = settings.soundQuality.label,
-                    options = SoundQuality.entries.map { it.label },
-                    selectedIndex = settings.soundQuality.ordinal,
-                    onSelect = { callbacks.onSelectQuality(SoundQuality.entries[it]) },
-                )
-            }
-            SettingDropdownRow(
-                colors = colors,
-                fonts = fonts,
-                title = "输出格式",
-                subtitle = "跟随系统通常兼容性最好；保留源格式仅在设备直出支持时生效",
-                valueLabel = settings.audioOutputPolicy.label,
-                options = AudioOutputPolicy.entries.map { it.label },
-                selectedIndex = settings.audioOutputPolicy.ordinal,
-                onSelect = { callbacks.onSelectAudioOutputPolicy(AudioOutputPolicy.entries[it]) },
-            )
-            if (settings.platform != MusicPlatform.LOCAL && settings.platform != MusicPlatform.SIREN) {
-                SettingDropdownRow(
-                    colors = colors,
-                    fonts = fonts,
-                    title = "替代音源",
-                    subtitle = "主源无版权或不可播时自动跨源解析可播音轨",
-                    valueLabel = if (settings.alternateSource) "开启（跨源回退）" else "关闭（使用平台默认）",
-                    options = listOf("开启（跨源回退）", "关闭（使用平台默认）"),
-                    selectedIndex = if (settings.alternateSource) 0 else 1,
-                    onSelect = { callbacks.onSelectAlternateSource(it == 0) },
-                )
-            }
-            SettingChoiceRow(
-                colors = colors,
-                fonts = fonts,
-                title = "媒体服务内核",
-                valueLabel = "MediaSession + FadePCM",
-            )
-
-            // 03 播放 / PLAYBACK
-            TerminalSectionHeader(colors, fonts, "03", "播放", "PLAYBACK")
-            SettingDropdownRow(
-                colors = colors,
-                fonts = fonts,
-                title = "加载失败处理",
-                subtitle = "加载失败先自动重试约 20 秒，仍失败时按此处理",
-                valueLabel = settings.playbackFailurePolicy.label,
-                options = PlaybackFailurePolicy.entries.map { it.label },
-                selectedIndex = PlaybackFailurePolicy.entries.indexOf(settings.playbackFailurePolicy),
-                onSelect = { callbacks.onSelectPlaybackFailurePolicy(PlaybackFailurePolicy.entries[it]) },
-            )
-            SettingDropdownRow(
-                colors = colors,
-                fonts = fonts,
-                title = "点击播放单曲",
-                valueLabel = settings.singlePlayMode.label,
-                options = SinglePlayMode.entries.map { it.label },
-                selectedIndex = settings.singlePlayMode.ordinal,
-                onSelect = { callbacks.onSelectSinglePlayMode(SinglePlayMode.entries[it]) },
-            )
-            SettingDropdownRow(
-                colors = colors,
-                fonts = fonts,
-                title = "进入详情自动播放",
-                valueLabel = if (settings.detailAutoplay) "开启" else "关闭",
-                options = listOf("开启", "关闭"),
-                selectedIndex = if (settings.detailAutoplay) 0 else 1,
-                onSelect = { callbacks.onSelectDetailAutoplay(it == 0) },
-            )
-            SettingDropdownRow(
-                colors = colors,
-                fonts = fonts,
-                title = "切歌不打开详情",
-                subtitle = "开启后上一首/下一首与单击曲目只播放不进入详情页",
-                valueLabel = if (settings.keepListOnSwitch) "开启" else "关闭",
-                options = listOf("开启", "关闭"),
-                selectedIndex = if (settings.keepListOnSwitch) 0 else 1,
-                onSelect = { callbacks.onSelectKeepListOnSwitch(it == 0) },
-            )
-            SettingStepperRow(
-                colors = colors,
-                fonts = fonts,
-                title = "音量",
-                valueLabel = "${(settings.volume.coerceIn(0f, 1f) * 100).toInt()}%",
-                onDecrement = { callbacks.onStepVolume(-10) },
-                onIncrement = { callbacks.onStepVolume(10) },
-            )
-            SettingDropdownRow(
-                colors = colors,
-                fonts = fonts,
-                title = "歌词翻译",
-                subtitle = "音源返回翻译歌词时在原句下方显示",
-                valueLabel = if (settings.lyricsTranslation) "显示" else "隐藏",
-                options = listOf("显示", "隐藏"),
-                selectedIndex = if (settings.lyricsTranslation) 0 else 1,
-                onSelect = { callbacks.onSelectLyricsTranslation(it == 0) },
-            )
-            SettingDropdownRow(
-                colors = colors,
-                fonts = fonts,
-                title = "逐字高亮",
-                subtitle = "音源返回逐字时间轴（YRC / KRC / QRC）时按字高亮",
-                valueLabel = if (settings.lyricsWordHighlight) "开启" else "关闭",
-                options = listOf("开启", "关闭"),
-                selectedIndex = if (settings.lyricsWordHighlight) 0 else 1,
-                onSelect = { callbacks.onSelectLyricsWordHighlight(it == 0) },
-            )
-
-            // 04 资料库显示 / ARCHIVE DISPLAY
-            TerminalSectionHeader(colors, fonts, "04", "资料库显示", "ARCHIVE DISPLAY")
-            SettingDropdownRow(
-                colors = colors,
-                fonts = fonts,
-                title = "喜欢的歌曲（第 1 栏）",
-                subtitle = "本地音乐平台下显示全部扫描曲目",
-                valueLabel = if (settings.showLikedTab) "显示" else "隐藏此栏",
-                options = listOf("显示", "隐藏此栏"),
-                selectedIndex = if (settings.showLikedTab) 0 else 1,
-                onSelect = { callbacks.onSelectShowLiked(it == 0) },
-            )
-            SettingDropdownRow(
-                colors = colors,
-                fonts = fonts,
-                title = "每日推荐 / 我的歌单（第 2 栏）",
-                valueLabel = settings.lane2Mode.label,
-                options = ArchiveLane2Mode.entries.map { it.label },
-                selectedIndex = settings.lane2Mode.ordinal,
-                onSelect = { callbacks.onSelectLane2(ArchiveLane2Mode.entries[it]) },
-            )
-            SettingDropdownRow(
-                colors = colors,
-                fonts = fonts,
-                title = "雷达歌单 / 收藏歌单（第 3 栏）",
-                valueLabel = settings.lane3Mode.label,
-                options = ArchiveLane3Mode.entries.map { it.label },
-                selectedIndex = settings.lane3Mode.ordinal,
-                onSelect = { callbacks.onSelectLane3(ArchiveLane3Mode.entries[it]) },
-            )
-            SettingDropdownRow(
-                colors = colors,
-                fonts = fonts,
-                title = "收藏专辑 / 全部专辑（第 4 栏）",
-                valueLabel = if (settings.showAlbumsTab) "显示" else "隐藏此栏",
-                options = listOf("显示", "隐藏此栏"),
-                selectedIndex = if (settings.showAlbumsTab) 0 else 1,
-                onSelect = { callbacks.onSelectShowAlbums(it == 0) },
-            )
-            SettingDropdownRow(
-                colors = colors,
-                fonts = fonts,
-                title = "搜索结果 / 当前歌单（搜索栏）",
-                subtitle = "「当前歌单」把这一栏换成正在播放的歌单",
-                valueLabel = settings.searchSlotMode.label,
-                options = ArchiveSearchSlotMode.entries.map { it.label },
-                selectedIndex = settings.searchSlotMode.ordinal,
-                onSelect = { callbacks.onSelectSearchSlot(ArchiveSearchSlotMode.entries[it]) },
-            )
-
-            // 05 终端偏好 / TERMINAL PREFERENCES
-            TerminalSectionHeader(colors, fonts, "05", "终端偏好", "TERMINAL PREFERENCES")
-            SettingDropdownRow(
-                colors = colors,
-                fonts = fonts,
-                title = "界面配色",
-                valueLabel = settings.themeMode.label,
-                options = ThemeMode.entries.map { it.label },
-                selectedIndex = settings.themeMode.ordinal,
-                onSelect = { callbacks.onSelectThemeMode(ThemeMode.entries[it]) },
-            )
-            SettingDropdownRow(
-                colors = colors,
-                fonts = fonts,
-                title = "主题",
-                subtitle = "CD 架的模型与着色；透明主题固定使用暗色画面",
-                valueLabel = settings.archiveTheme.label,
-                options = ArchiveTheme.entries.map { it.label },
-                selectedIndex = settings.archiveTheme.ordinal,
-                onSelect = { callbacks.onSelectArchiveTheme(ArchiveTheme.entries[it]) },
-            )
-            SettingStepperRow(
-                colors = colors,
-                fonts = fonts,
-                title = "CD 盒透明度",
-                subtitle = "仅透明主题生效；数值越高盒体越通透，60% 为默认观感",
-                valueLabel = "${settings.glassBoxTransparencyPercent}%",
-                onDecrement = { callbacks.onStepGlassBoxTransparency(-10) },
-                onIncrement = { callbacks.onStepGlassBoxTransparency(10) },
-            )
-            SettingDropdownRow(
-                colors = colors,
-                fonts = fonts,
-                title = "界面音效",
-                subtitle = "选中唱片、页面开合与初始化语音提示",
-                valueLabel = if (settings.uiSounds) "开启" else "关闭",
-                options = listOf("开启", "关闭"),
-                selectedIndex = if (settings.uiSounds) 0 else 1,
-                onSelect = { callbacks.onSelectUiSounds(it == 0) },
-            )
-            SettingStepperRow(
-                colors = colors,
-                fonts = fonts,
-                title = "右侧画面遮罩",
-                subtitle = "调节资料库底部渐变及背景亚克力遮罩浓度",
-                valueLabel = if (settings.archiveMaskPercent == 0) "0 · 关闭" else "${settings.archiveMaskPercent}%",
-                onDecrement = { callbacks.onStepArchiveMask(-10) },
-                onIncrement = { callbacks.onStepArchiveMask(10) },
-            )
-            SettingDropdownRow(
-                colors = colors,
-                fonts = fonts,
-                title = "初始化动画",
-                valueLabel = if (settings.startupAnimation) "开启" else "关闭",
-                options = listOf("开启", "关闭"),
-                selectedIndex = if (settings.startupAnimation) 0 else 1,
-                onSelect = { callbacks.onSelectStartupAnimation(it == 0) },
-            )
-            SettingActionRow(
-                colors = colors,
-                fonts = fonts,
-                title = "手动显示初始化页面",
-                actionLabel = "Reinitialize",
-                onClick = callbacks.onReplayInit,
-            )
-
-            // 06 渲染设置 / RENDERING SETTINGS
-            TerminalSectionHeader(colors, fonts, "06", "渲染设置", "RENDERING SETTINGS")
-            SettingChoiceRow(
-                colors = colors,
-                fonts = fonts,
-                title = "图形后端",
-                subtitle = if (eapiOk) {
-                    "EAPI/MD5/VKey 纯 Kotlin 就绪 · 缓冲 ${renderWidth}×$renderHeight · 精模 CD $heroCdCount"
-                } else {
-                    "加解密链路异常"
-                },
-                valueLabel = "OpenGL ES 3.0 · $fps FPS",
-            )
-            SettingDropdownRow(
-                colors = colors,
-                fonts = fonts,
-                title = "垂直同步",
-                valueLabel = if (settings.vsyncEnabled) "开启" else "关闭",
-                options = listOf("开启", "关闭"),
-                selectedIndex = if (settings.vsyncEnabled) 0 else 1,
-                onSelect = { callbacks.onSelectVsync(it == 0) },
-            )
-            SettingStepperRow(
-                colors = colors,
-                fonts = fonts,
-                title = "渲染分辨率",
-                subtitle = "即时调整离屏 HDR FBO 渲染比例",
-                valueLabel = if (settings.renderScalePercent == 100) "100% · 原生" else "${settings.renderScalePercent}%",
-                onDecrement = { callbacks.onStepRenderScale(-1) },
-                onIncrement = { callbacks.onStepRenderScale(1) },
-            )
-            SettingDropdownRow(
-                colors = colors,
-                fonts = fonts,
-                title = "抗锯齿与超分辨率",
-                subtitle = when (settings.aaMode) {
-                    AaMode.TAA -> "时间性抗锯齿：亚像素抖动 + 历史累积，按渲染分辨率绘制"
-                    AaMode.FSR -> "FSR1：按渲染分辨率绘制，EASU 边缘自适应放大到屏幕分辨率"
-                    else -> ""
-                },
-                valueLabel = settings.aaMode.label,
-                options = AaMode.entries.map { it.label },
-                selectedIndex = settings.aaMode.ordinal,
-                onSelect = { callbacks.onSelectAaMode(AaMode.entries[it]) },
-            )
-            if (settings.aaMode.id == "ssaa") {
-                SettingStepperRow(
-                    colors = colors,
-                    fonts = fonts,
-                    title = "抗锯齿倍率",
-                    valueLabel = "${settings.aaScalePercent}%",
-                    onDecrement = { callbacks.onStepAaScale(-25) },
-                    onIncrement = { callbacks.onStepAaScale(25) },
-                )
-            }
-            if (settings.aaMode == AaMode.FSR) {
-                SettingStepperRow(
-                    colors = colors,
-                    fonts = fonts,
-                    title = "FSR 锐化",
-                    subtitle = "RCAS 对比度自适应锐化；放大倍数越高自动衰减越强",
-                    valueLabel = "${settings.fsrSharpnessPercent}%",
-                    onDecrement = { callbacks.onStepFsrSharpness(-10) },
-                    onIncrement = { callbacks.onStepFsrSharpness(10) },
-                )
-            }
-            SettingDropdownRow(
-                colors = colors,
-                fonts = fonts,
-                title = "CD 细节视野",
-                subtitle = "切换保留左侧 4 张/右侧 10 张精模，或仅显示当前选中 CD",
-                valueLabel = settings.cdDetailScope.label,
-                options = CdDetailScope.entries.map { it.label },
-                selectedIndex = settings.cdDetailScope.ordinal,
-                onSelect = { callbacks.onSelectCdDetailScope(CdDetailScope.entries[it]) },
-            )
-            SettingDropdownRow(
-                colors = colors,
-                fonts = fonts,
-                title = "动态效果",
-                valueLabel = settings.motionMode.label,
-                options = MotionMode.entries.map { it.label },
-                selectedIndex = settings.motionMode.ordinal,
-                onSelect = { callbacks.onSelectMotionMode(MotionMode.entries[it]) },
-            )
-            SettingDropdownRow(
-                colors = colors,
-                fonts = fonts,
-                title = "其他动画播放速度",
-                subtitle = "2× 为现有动画速度；作用于 3D 场景动效、开场动画与界面动效（不含唱片旋转）",
-                valueLabel = settings.animationSpeed.label,
-                options = AnimationSpeed.entries.map { it.label },
-                selectedIndex = settings.animationSpeed.ordinal,
-                onSelect = { callbacks.onSelectAnimationSpeed(AnimationSpeed.entries[it]) },
-            )
-            SettingDropdownRow(
-                colors = colors,
-                fonts = fonts,
-                title = "CD 与暂停键圆圈旋转速度",
-                subtitle = "2× 为现有旋转速度；作用于 3D 唱片内盘与详情页暂停键圆圈",
-                valueLabel = settings.cdRotationSpeed.label,
-                options = AnimationSpeed.entries.map { it.label },
-                selectedIndex = settings.cdRotationSpeed.ordinal,
-                onSelect = { callbacks.onSelectCdRotationSpeed(AnimationSpeed.entries[it]) },
-            )
-
-            // 07 实验性功能 / EXPERIMENTAL FEATURES
-            TerminalSectionHeader(colors, fonts, "07", "实验性功能", "EXPERIMENTAL FEATURES")
-            SettingDropdownRow(
-                colors = colors,
-                fonts = fonts,
-                title = "唱片旋转",
-                subtitle = "播放时持续旋转内盘封面；关闭可降低渲染占用与发热",
-                valueLabel = if (settings.discRotation) "开启" else "关闭",
-                options = listOf("开启", "关闭"),
-                selectedIndex = if (settings.discRotation) 0 else 1,
-                onSelect = { callbacks.onSelectDiscRotation(it == 0) },
-            )
-
-            // 08 存储与缓存 / STORAGE
-            TerminalSectionHeader(colors, fonts, "08", "存储与缓存", "STORAGE")
-            SettingDropdownRow(
-                colors = colors,
-                fonts = fonts,
-                title = "音频缓存上限",
-                subtitle = audioCacheSummaryText,
-                valueLabel = if (settings.audioCacheLimitMb <= 0) "关闭" else "${settings.audioCacheLimitMb} MiB",
-                options = listOf("关闭", "256 MiB", "512 MiB", "1024 MiB", "2048 MiB"),
-                selectedIndex = listOf(0, 256, 512, 1024, 2048).indexOf(settings.audioCacheLimitMb).let { if (it >= 0) it else 2 },
-                onSelect = { callbacks.onSelectAudioCacheLimit(listOf(0, 256, 512, 1024, 2048)[it]) },
-            )
-            SettingActionRow(
-                colors = colors,
-                fonts = fonts,
-                title = "清除音频缓存",
-                subtitle = "删除已落盘的在线音频，释放存储空间",
-                actionLabel = "清除音频",
-                onClick = callbacks.onClearAudioCache,
-            )
-            SettingDropdownRow(
-                colors = colors,
-                fonts = fonts,
-                title = "手动缓存上限",
-                subtitle = "独立于播放缓存：手动缓存的歌曲不会被播放缓存挤掉",
-                valueLabel = "${settings.songCacheLimitMb} MiB",
-                options = listOf(512, 1024, 2048, 4096).map { "$it MiB" },
-                selectedIndex = listOf(512, 1024, 2048, 4096).indexOf(settings.songCacheLimitMb).let { if (it >= 0) it else 1 },
-                onSelect = { callbacks.onSelectSongCacheLimit(listOf(512, 1024, 2048, 4096)[it]) },
-            )
-            SettingActionRow(
-                colors = colors,
-                fonts = fonts,
-                title = "已缓存歌曲",
-                subtitle = songCacheSummaryText,
-                actionLabel = "查看",
-                onClick = callbacks.onOpenCachedSongs,
-            )
-            SettingActionRow(
-                colors = colors,
-                fonts = fonts,
-                title = "清除手动缓存",
-                subtitle = "删除全部手动缓存的歌曲与下载记录",
-                actionLabel = "清除缓存",
-                onClick = callbacks.onClearSongCache,
-            )
-            SettingActionRow(
-                colors = colors,
-                fonts = fonts,
-                title = "清除封面与临时缓存",
-                subtitle = cacheSummaryText,
-                actionLabel = "清除缓存",
-                onClick = callbacks.onClearCache,
-            )
-            SettingActionRow(
-                colors = colors,
-                fonts = fonts,
-                title = "搜索历史",
-                subtitle = "已保存 $searchHistoryCount 条检索关键词",
-                actionLabel = "清除",
-                onClick = callbacks.onClearSearchHistory,
-            )
-            SettingActionRow(
-                colors = colors,
-                fonts = fonts,
-                title = "播放历史",
-                subtitle = "已保存 $playHistoryCount 条播放记录",
-                actionLabel = "清除",
-                onClick = callbacks.onClearPlayHistory,
-            )
-
-            // 09 性能与诊断 / PERFORMANCE
-            TerminalSectionHeader(colors, fonts, "09", "性能与诊断", "PERFORMANCE")
-            SettingDropdownRow(
-                colors = colors,
-                fonts = fonts,
-                title = "实时性能诊断面板",
-                subtitle = "开启后在右上角悬浮显示 FPS、分辨率与精模 CD 统计",
-                valueLabel = if (settings.showPerformanceHud) "显示" else "隐藏",
-                options = listOf("显示", "隐藏"),
-                selectedIndex = if (settings.showPerformanceHud) 0 else 1,
-                onSelect = { callbacks.onSelectPerformanceHud(it == 0) },
-            )
-            SettingDropdownRow(
-                colors = colors,
-                fonts = fonts,
-                title = "渲染剖析",
-                subtitle = "每段绘制后 glFinish 计时，输出 CPU/GPU 拆分到 logcat（会明显拖慢帧率，仅测量用）",
-                valueLabel = if (settings.renderProfiling) "开启" else "关闭",
-                options = listOf("开启", "关闭"),
-                selectedIndex = if (settings.renderProfiling) 0 else 1,
-                onSelect = { callbacks.onSelectRenderProfiling(it == 0) },
-            )
-
-            // 10 配置管理 / CONFIG
-            TerminalSectionHeader(colors, fonts, "10", "配置管理", "CONFIG")
-            SettingActionRow(
-                colors = colors,
-                fonts = fonts,
-                title = "恢复默认设置",
-                subtitle = "仅重置终端与渲染偏好，平台与账号登录状态保持不变",
-                actionLabel = "恢复默认",
-                highlight = false,
-                onClick = callbacks.onRestoreDefaults,
-            )
-
-            // 11 软件更新 / SOFTWARE UPDATE
-            TerminalSectionHeader(colors, fonts, "11", "软件更新", "SOFTWARE UPDATE")
-            SettingDropdownRow(
-                colors = colors,
-                fonts = fonts,
-                title = "启动自动检查更新",
-                subtitle = "当前版本 / $versionLabel (Pure Kotlin · GLES 3.0)",
-                valueLabel = if (settings.checkUpdateOnStartup) "开启" else "关闭",
-                options = listOf("开启", "关闭"),
-                selectedIndex = if (settings.checkUpdateOnStartup) 0 else 1,
-                onSelect = { callbacks.onSelectCheckUpdate(it == 0) },
-            )
-            SettingActionRow(
-                colors = colors,
-                fonts = fonts,
-                title = "立即检查原项目更新",
-                subtitle = updateStatusText,
-                actionLabel = "检查更新",
-                onClick = callbacks.onCheckUpdateNow,
-            )
-            SettingActionRow(
-                colors = colors,
-                fonts = fonts,
-                title = "原项目发布页面与更新日志",
-                actionLabel = "前往 GitHub ↗",
-                onClick = { openExternalUrl("https://github.com/Rhine-Music-Database/Rhine-Music-Database/releases") },
-            )
-
-            // 12 项目与开源参考 / PROJECT
-            TerminalSectionHeader(colors, fonts, "12", "项目与开源参考", "PROJECT")
-            SettingLinkRow(colors, fonts, "原项目 / Rhine Music Database") {
-                openExternalUrl("https://github.com/Rhine-Music-Database/Rhine-Music-Database")
-            }
-            SettingLinkRow(colors, fonts, "界面原项目 / RhineLabUI") {
-                openExternalUrl("https://github.com/RhineLabUI")
-            }
-            SettingLinkRow(colors, fonts, "歌词参考 / LyricsX") {
-                openExternalUrl("https://github.com/ddddxxx/LyricsX")
-            }
-            SettingLinkRow(colors, fonts, "格式移植 / LyricsKit") {
-                openExternalUrl("https://github.com/ddddxxx/LyricsKit")
-            }
-            SettingLinkRow(colors, fonts, "同步与匹配参考 / Lyrimuse") {
-                openExternalUrl("https://github.com/lyrimuse")
-            }
-
             Spacer(Modifier.height(28.dp))
         }
     }

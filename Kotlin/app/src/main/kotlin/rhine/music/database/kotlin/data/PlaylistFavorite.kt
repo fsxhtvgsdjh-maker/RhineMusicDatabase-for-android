@@ -14,7 +14,13 @@ import rhine.music.database.kotlin.protocol.NeteaseApiClient
 import rhine.music.database.kotlin.protocol.QqMusicApiClient
 
 /** 当前播放队列的来源歌单（打开歌单时写入，切到非歌单栏时清空）。 */
-data class PlaylistSource(val platform: MusicPlatform, val playlistId: String, val title: String)
+data class PlaylistSource(
+    val platform: MusicPlatform,
+    val playlistId: String,
+    val title: String,
+    /** true = 账号歌单（可增删曲目）；公开歌单 / 榜单只读。 */
+    val accountPlaylist: Boolean = false,
+)
 
 /** 歌单收藏切换成功事件：宿主据此弹出「喜欢成功 / 已取消喜欢」提示。 */
 data class PlaylistFavoriteSuccess(
@@ -57,8 +63,13 @@ object PlaylistFavorite {
     private val _queueSource = MutableStateFlow<PlaylistSource?>(null)
     val queueSource: StateFlow<PlaylistSource?> = _queueSource
 
-    fun setQueueSource(platform: MusicPlatform, playlistId: String, title: String) {
-        _queueSource.value = PlaylistSource(platform, playlistId, title)
+    fun setQueueSource(
+        platform: MusicPlatform,
+        playlistId: String,
+        title: String,
+        accountPlaylist: Boolean = false,
+    ) {
+        _queueSource.value = PlaylistSource(platform, playlistId, title, accountPlaylist)
     }
 
     fun clearQueueSource() {

@@ -16,6 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -38,6 +39,9 @@ import kotlin.math.sin
 
 /** 喜欢失败时心形图标闪烁用的红色。 */
 val RhineLikeFailRed = Color(0xFFE5484D)
+
+/** 界面整体缩放倍率：dp 尺寸走 LocalDensity，393 设计稿的 unit 再乘这个值。 */
+val LocalUiScale = staticCompositionLocalOf { 1f }
 
 @Immutable
 data class RhineColors(

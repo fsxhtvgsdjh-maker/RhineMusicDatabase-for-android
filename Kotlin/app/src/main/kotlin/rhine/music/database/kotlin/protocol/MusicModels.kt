@@ -85,6 +85,17 @@ enum class SinglePlayMode(val id: String, val label: String) {
     }
 }
 
+/** 打开歌单时曲目的排列方向：接口原序 / 倒序。 */
+enum class PlaylistTrackOrder(val id: String, val label: String) {
+    ASC("asc", "正序（接口原序）"),
+    DESC("desc", "倒序"),
+    ;
+
+    companion object {
+        fun fromId(id: String?): PlaylistTrackOrder = entries.firstOrNull { it.id == id } ?: ASC
+    }
+}
+
 enum class ThemeMode(val id: String, val label: String) {
     SYSTEM("system", "跟随系统"),
     DARK("dark", "暗色 / DARK"),
@@ -181,6 +192,8 @@ data class MusicTrack(
     val artistId: String = "",
     /** 平台的数字歌曲 id（QQ 音乐的写操作接口要求 songId；其他平台留空）。 */
     val platformSongId: String = "",
+    /** 酷狗云歌单里的文件 id（`/v4/delete_songs` 按它删曲目；其他平台留空）。 */
+    val fileId: String = "",
 ) {
     val cacheKey: String get() = "${platform.id}:$id"
 }

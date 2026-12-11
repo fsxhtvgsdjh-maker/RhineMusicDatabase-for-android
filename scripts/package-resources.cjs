@@ -12,6 +12,7 @@ const android3dRoot = path.resolve('output/android-3d');
 const android3dSource = path.resolve('Assets/android-3d');
 const android3dFiles = new Set([
     'archive-baked-surface.bin',
+    'archive-baked-surface-hi.bin',
     // 不再要求 archive-baked-surface-etc2.bin：那套手写编码器有字节序与位布局缺陷
     // （标准解码器 PSNR 5.7 dB，真机花屏），运行时已默认关闭，产物也不再烘焙。
     'archive-baked-light.bin',
@@ -27,6 +28,7 @@ const android3dFiles = new Set([
 ]);
 const files = [
     'archive-baked-surface.bin',
+    ...(androidRuntime ? ['archive-baked-surface-hi.bin'] : []),
     // BC7 只有桌面 / macOS 用：GLES 上 isTextureFormatSupported(BC7) 恒为 false，
     // RhiScene 会直接跳过它。这一份 1.4 MB 在 Android 包里是纯死重，不带。
     ...(androidRuntime ? [] : ['archive-baked-surface-bc7.bin']),

@@ -536,7 +536,10 @@ class OpticalArchiveRenderer(
         }
         Log.i(TAG, "Surface created: $rendererInfo | ${GLES30.glGetString(GLES30.GL_VERSION)}")
 
-        val loaded = BakedAssets.load(context.assets)
+        val atlasHighRes = runCatching {
+            rhine.music.database.kotlin.data.RhineSettingsStore(context).load().archiveAtlasHighRes
+        }.getOrDefault(false)
+        val loaded = BakedAssets.load(context.assets, atlasHighRes)
         assets = loaded
         if (loaded.slotCount > 0 && controller.trackCount <= 0) {
             controller.trackCount = 30
@@ -1646,7 +1649,8 @@ class OpticalArchiveRenderer(
             putVec(1f, 0.72f, 0.38f, 1f)
         }
         val fxaaFlag = if (aaMode == AaMode.FXAA) 1f else 0f
-        putVec(if (assets?.normalRgba8 == true) 1f else 0f, fxaaFlag, archiveMaskAlpha, 0f)
+        val atlasScale = (assets?.surfaceAtlasSize ?: 1024) / 1024f
+        putVec(if (assets?.normalRgba8 == true) 1f else 0f, fxaaFlag, archiveMaskAlpha, atlasScale)
 
         globalBuffer.clear()
         globalBuffer.put(globalFloats)

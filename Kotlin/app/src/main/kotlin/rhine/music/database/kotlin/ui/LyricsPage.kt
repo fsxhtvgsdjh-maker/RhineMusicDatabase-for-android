@@ -185,7 +185,7 @@ fun LyricsPage(
     val density = LocalDensity.current
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        val unit = if (maxWidth.value > 0f) maxWidth.value / LYRICS_DESIGN_WIDTH else 1f
+        val unit = (if (maxWidth.value > 0f) maxWidth.value / LYRICS_DESIGN_WIDTH else 1f) * LocalUiScale.current
         val pageHeight = if (unit > 0f) maxHeight.value / unit else 0f
         val contentBottom = pageHeight - LYRICS_BOTTOM_INSET - LYRICS_PLAYER_BLOCK
 

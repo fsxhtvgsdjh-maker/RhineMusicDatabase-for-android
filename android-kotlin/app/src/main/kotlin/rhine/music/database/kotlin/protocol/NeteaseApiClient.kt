@@ -1,5 +1,8 @@
 package rhine.music.database.kotlin.protocol
 
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
+import android.util.Log
 import android.graphics.Bitmap
 import android.graphics.Color
 import com.google.zxing.BarcodeFormat
@@ -641,6 +644,216 @@ class NeteaseApiClient(
                 },
             ) { }
         }
+
+    private val LISTEN_PC_OSVER = "Microsoft-Windows-10-Professional-build-19045-64bit"
+
+    /** clientlog 要求的桌面客户端签名（取自上游 util/config.json 的 APP_CONF.clientSign）。 */
+    private val LISTEN_CLIENT_SIGN =
+        "18:C0:4D:B9:8F:FE@@@453832335F384641365F424635335F303030315F303031425F343434415F343643365F333638332" +
+            "@@@@@@6ff673ef74955b38bce2fa8562d95c976ed4758b1227c4e9ee345987cee17bc9"
+
+    /** 听歌明细日志的歌曲与来源信息（对标 ncbl.buildPlv / buildPld 的入参）。 */
+    data class ListenSong(val id: String, val timeSec: Int, val bitrate: Int, val level: String)
+    data class ListenSource(val id: String, val name: String, val type: String)
+
+    private fun listenCookie(key: String, fallback: String = ""): String =
+        synchronized(this) { cookieJar[key] }.orEmpty().ifBlank { fallback }
+
+    /**
+     * PC 端设备身份：进程内生成一次后固定不变（对标上游 stableDevice）。
+     * 每次请求都换一套会被 clientlog 判 401。
+     */
+    private val listenDevice by lazy {
+        val rnd = java.security.SecureRandom()
+        fun hex(n: Int) = ByteArray(n).also { rnd.nextBytes(it) }.joinToString("") { "%02x".format(it) }
+        val nuid = hex(32)
+        mapOf(
+            "WNMCID" to "${hex(3)}.${System.currentTimeMillis()}.01.0",
+            "_ntes_nuid" to nuid,
+            "_ntes_nnid" to "$nuid,${System.currentTimeMillis()}",
+            "NMTID" to "00O${hex(19)}",
+            "deviceId" to hex(16),
+        )
+    }
+
+    private fun listenDeviceCookie(key: String, fallback: String = ""): String =
+        listenCookie(key).ifBlank { listenDevice[key].orEmpty() }.ifBlank { fallback }
+
+    /** 桌面客户端形态的 cookie 上下文；缺失项用上游同一套默认值补齐。 */
+    private fun listenMetaJson(): String {
+        val cid = listenDeviceCookie("WNMCID")
+        return JSONObject()
+            .put("JSESSIONID-WYYY", listenCookie("JSESSIONID-WYYY"))
+            .put("MUSIC_U", listenCookie("MUSIC_U"))
+            .put("NMTID", listenDeviceCookie("NMTID"))
+            .put("WEVNSM", listenCookie("WEVNSM", "1.0.0"))
+            .put("WNMCID", cid)
+            .put("__csrf", listenCookie("__csrf"))
+            .put("_iuqxldmzr_", "33")
+            .put("_ntes_nnid", listenDeviceCookie("_ntes_nnid"))
+            .put("_ntes_nuid", listenDeviceCookie("_ntes_nuid"))
+            .put("appver", "${listenCookie("appver", "3.1.35")}.${listenCookie("versioncode", "205293")}")
+            .put("channel", "netease")
+            .put("clientSign", listenCookie("clientSign", LISTEN_CLIENT_SIGN))
+            .put("deviceId", listenCookie("deviceId").ifBlank { listenCookie("sDeviceId") }.ifBlank { listenDevice.getValue("deviceId") })
+            .put("mode", listenCookie("mode").ifBlank { listenCookie("mobilename") })
+            .put("ntes_kaola_ad", "1")
+            // 上游强制伪装成 PC 桌面客户端：os / osver / channel 不跟随登录时的移动端取值。
+            .put("os", "pc")
+            .put(
+                "osver",
+                if (listenCookie("os") == "pc") {
+                    listenCookie("osver", LISTEN_PC_OSVER)
+                } else {
+                    LISTEN_PC_OSVER
+                },
+            )
+            .toString()
+    }
+
+    private fun listenCookieHeader(meta: JSONObject): String = buildString {
+        val keys = listOf(
+            "JSESSIONID-WYYY", "MUSIC_U", "NMTID", "WEVNSM", "WNMCID", "__csrf",
+            "_iuqxldmzr_", "_ntes_nnid", "_ntes_nuid", "appver", "channel",
+            "clientSign", "deviceId", "mode", "ntes_kaola_ad", "os", "osver",
+        )
+        keys.forEach { key -> append("$key=${meta.optString(key)}; ") }
+        append("__remember_me=true")
+    }
+
+    private fun listenPlv(song: ListenSong, source: ListenSource): JSONObject {
+        val now = System.currentTimeMillis()
+        val version = listenCookie("appver", "3.1.35")
+        val versionCode = listenCookie("versioncode", "205293")
+        val refer = "[F:63][$now#933#$version#$versionCode#c9156c3][e][2][23]" +
+            "[cell_pc_songlist_song:2|page_pc_songlist_songflow|page_mine_like_music]" +
+            "[${song.id}:song:x:x|:::|${source.id}:list::]"
+        return JSONObject()
+            .put("mode", "circulation").put("download", 0).put("alg", "").put("status", "front")
+            .put("id", song.id).put("bitrate", song.bitrate).put("type", "song")
+            .put("is_listentogether", 0).put("source", source.name).put("is_heart", 0)
+            .put("resource_ratio", "").put("resource_time", song.timeSec).put("musiceffect_id", "")
+            .put("app_mode", 2).put("bitrate_level", song.level).put("_addrefer", refer)
+            .put("_multirefers", JSONArray(listOf(
+                "[F:26][s][18][_ai]", "[F:26][s][12][_ai]",
+                "[F:63][$now#933#$version#$versionCode#c9156c3][e][2][8][cell_pc_main_tab_entrance:6|page_pc_main_tab][我喜欢的音乐:spm::|:::]",
+                "[F:26][s][5][_ai]", "[F:26][s][0][_ai]",
+            )))
+            .put("vipType", listenCookie("vipType")).put("fee", 1).put("file", 4).put("rightSource", 0)
+            .put("sourceId", source.id).put("sourcetype", source.type).put("libra_abt", "")
+            .put("channel", listenCookie("channel", "netease")).put("curStartChannel", "")
+    }
+
+    private fun listenPld(song: ListenSong, source: ListenSource, playedSec: Int, ended: Boolean): JSONObject {
+        val now = System.currentTimeMillis()
+        val version = listenCookie("appver", "3.1.35")
+        val versionCode = listenCookie("versioncode", "205293")
+        val refer = "[F:63][$now#616#$version#$versionCode#c9156c3][e][2][92]" +
+            "[btn_pc_cover_play|cell_pc_songlist_song:6|page_pc_songlist_songflow|page_mine_like_music]" +
+            "[:::|${song.id}:song:x:x|:::|${source.id}:list::]"
+        return JSONObject()
+            .put("mode", "circulation").put("download", 0).put("alg", "").put("status", "front")
+            .put("id", song.id).put("time", playedSec).put("type", "song")
+            .put("is_listentogether", 0).put("source", source.name).put("is_heart", 0)
+            .put("realtime", playedSec).put("resource_ratio", "").put("resource_time", song.timeSec)
+            .put("musiceffect_id", "1001").put("app_mode", 1).put("lyriceffect", "default")
+            .put("displayMode", "classic").put("bitrate", song.bitrate).put("bitrate_level", song.level)
+            .put("_addrefer", refer)
+            .put("_multirefers", JSONArray(listOf(
+                "[F:26][s][87][_ai]", "[F:26][s][81][_ai]", "[F:26][s][75][_ai]",
+                "[F:26][s][69][_ai]", "[F:26][s][63][_ai]",
+            )))
+            .put("vipType", listenCookie("vipType")).put("fee", 8).put("file", 4).put("rightSource", 0)
+            .put("sourceId", source.id).put("sourcetype", source.type)
+            .put("end", if (ended) "playend" else "interrupt").put("libra_abt", "")
+            .put("channel", listenCookie("channel", "netease")).put("curStartChannel", "")
+    }
+
+    /** NCBL 加密后 multipart 上传到 clientlog3；成功判据是响应里回执了本次文件名。 */
+    private fun uploadListenLog(action: String, dataJson: String, timeSec: Long): Boolean {
+        val meta = listenMetaJson()
+        val metaJson = JSONObject(meta)
+        val record = NeteaseNcbl.buildRecord(timeSec, action, dataJson)
+        val payload = NeteaseNcbl.encryptNcbl(meta, record)
+        val part = NeteaseNcbl.buildMultipart(payload)
+        val request = Request.Builder()
+            .url("https://clientlog3.music.163.com/api/clientlog/encrypt/upload?multiupload=true")
+            .header("Referer", "https://music.163.com/di")
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) " +
+                    "Safari/537.36 Chrome/91.0.4472.164 NeteaseMusicDesktop/${listenCookie("appver", "3.1.35")}",
+            )
+            .header("Accept-Language", "zh-CN,zh;q=0.8")
+            .header("Cookie", listenCookieHeader(metaJson))
+            // boundary 必须写进 RequestBody 的 MediaType：OkHttp 的 BridgeInterceptor
+            // 会用它覆盖手设的 Content-Type 头，写在 header 里会被丢掉。
+            .post(part.body.toRequestBody("multipart/form-data; boundary=${part.boundary}".toMediaType()))
+            .build()
+        return runCatching {
+            client.newCall(request).execute().use { res ->
+                val text = res.body?.string().orEmpty()
+                val json = if (text.trimStart().startsWith("{")) JSONObject(text) else JSONObject()
+                val files = json.optJSONObject("data")?.optJSONArray("successfiles")
+                var hit = false
+                if (files != null) {
+                    for (i in 0 until files.length()) if (files.optString(i) == part.fileName) hit = true
+                }
+                val ok = json.optInt("code", -1) == 200 && hit
+                Log.i("RhineNetease", "listenLog $action code=${json.optInt("code", -1)} ok=$ok")
+                ok
+            }
+        }.getOrDefault(false)
+    }
+
+    /** 起播明细（`_plv`）。 */
+    suspend fun reportListenStart(
+        song: ListenSong,
+        source: ListenSource,
+        startedAtSec: Long,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!hasLoginCookie()) return@withContext false
+        uploadListenLog("_plv", listenPlv(song, source).toString(), startedAtSec)
+    }
+
+    /** 结算明细（`_pld`）：自然结束标 playend，切歌 / 停止标 interrupt。 */
+    suspend fun reportListenFinish(
+        song: ListenSong,
+        source: ListenSource,
+        playedSec: Int,
+        endAtSec: Long,
+        ended: Boolean,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!hasLoginCookie()) return@withContext false
+        uploadListenLog("_pld", listenPld(song, source, playedSec, ended).toString(), endAtSec)
+    }
+
+    /**
+     * 上报播放状态（weapi `/api/relay/play/state/submit`，对标上游 relay_play_state_submit）。
+     *
+     * 这是听歌记录真正落到网易云的那一步：`start` 报进度 0，`progress` 报累计秒数，
+     * 切歌 / 自然结束时再报一次最终进度。sessionId 同一首歌保持不变。
+     */
+    suspend fun submitPlayState(
+        songId: String,
+        sessionId: String,
+        progressSeconds: Int,
+        playMode: String = "list_loop",
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!hasLoginCookie() || songId.isBlank()) return@withContext false
+        val req = JSONObject()
+            .put("resource", JSONObject().put("id", songId).put("type", "song"))
+            .put("progress", progressSeconds.coerceAtLeast(0))
+            .put("sessionId", sessionId)
+            .put("playMode", playMode)
+            .toString()
+        val resp = runCatching {
+            weapiPost("/api/relay/play/state/submit", JSONObject().put("playStateSubmitReq", req))
+        }.getOrNull() ?: return@withContext false
+        val code = resp.optInt("code", -1)
+        Log.i("RhineNetease", "playState id=$songId progress=$progressSeconds code=$code")
+        code == 200
+    }
 
     /** 新建歌单（isPrivate=true 时 privacy=10）。 */
     suspend fun createPlaylist(name: String, isPrivate: Boolean = false): Result<MusicPlaylistSummary> =

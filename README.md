@@ -1,15 +1,17 @@
-# RMD4A · RHINE MUSIC DATABASE for Android
+# RMDKOTLIN · RHINE MUSIC DATABASE for Android
 
-**基于莱茵生命终端的音乐面板（Android 竖屏适配版 / 应用名 `RMD4A`）**
+**基于莱茵生命终端的音乐面板（Android 竖屏 · 纯 Kotlin + Jetpack Compose 重写版）**
 
 > [!NOTE]
-> **移植与上游来源声明**：本项目基于上游 **[MikeQu223/Rhine-Music-Database](https://github.com/MikeQu223/Rhine-Music-Database)**（`v1.3.25`）针对 **Android 手机竖屏场景**进行专项适配、性能优化与功能增强（当前最新版本 **`RMD4A.V1.3.33` / Tag `v1.3.33`**）。仓库完整保留原项目 [MIT License](LICENSE) 及相关参考项目版权声明；Windows / macOS / Linux / iOS 原版发布请前往上游仓库获取。
+> **移植与上游来源声明**：本项目基于上游 **[MikeQu223/Rhine-Music-Database](https://github.com/MikeQu223/Rhine-Music-Database)**（`v1.3.25`）针对 **Android 手机竖屏场景**重写与增强。当前发布线为 **`RMDKOTLIN V2.1`（versionCode 131）**，源码在 [`android-kotlin/`](android-kotlin/)，包名 `com.rmdkotlin.app`。仓库完整保留原项目 [MIT License](LICENSE) 及相关参考项目版权声明；Windows / macOS / Linux / iOS 原版发布请前往上游仓库获取。
+>
+> 仓库同时保留上游 Qt 6 / QML / C++ 实现（`Qt/`、`CMakeLists.txt`、`scripts/build-android.cjs`，历史发布线 `RMD4A.V1.3.33`）作为对照与资源来源；**当前 Android 正式包由 Kotlin 工程产出**。
 >
 > 本 Git 源码仓库**不包含**第三方音源插件目录（`MusicBridge/local-plugins/`）；Releases 发布面向 **Android（`arm64-v8a`）** 编译并实测的正式签名 APK。
 
-本项目是对《明日方舟》特别映像「莱茵生命：访问」终端界面的非官方复刻，主力发布版本基于 **Qt 6 / QML / C++** 与内嵌 Node.js 桥接运行在 **Android 9 及以上（`arm64-v8a`，`minSdk 28`）** 设备上（自 `V1.3.33` 起 Android 应用显示名为 **`RMD4A`**，应用包名为 **`com.rmd4a.app`**）。
+本项目是对《明日方舟》特别映像「莱茵生命：访问」终端界面的非官方复刻。Kotlin 发布线运行在 **Android 9 及以上（`arm64-v8a`，`minSdk 28`）**，界面为 Jetpack Compose，3D 档案为 OpenGL ES 3.0，音频走 Media3 / ExoPlayer。
 
-应用默认内置**塞壬唱片**（官网音源）与**本地音乐**管理，支持通过第三方插件扩展多平台检索、同步歌词、歌单与播放队列控制。**音质和播放取决于账号权限；本项目不提供音乐下载。**
+四个在线音源（网易云 / QQ / 酷狗 / 波点）的协议均为**纯 Kotlin 实现**，逐接口对标上游插件，运行时不依赖 Node.js。应用默认内置**塞壬唱片**（官网音源）与**本地音乐**管理。**音质和播放取决于账号权限；本项目不提供音乐下载。**
 
 [版本改动说明](#android-分支改动说明) · [实机预览](#界面预览) · [下载安装](#下载与安装) · [功能说明](#功能列表) · [图形能力](#图形后端与渲染能力) · [源码构建](#从源码构建android) · [上游与致谢](#参考项目与上游来源)
 
@@ -17,17 +19,34 @@
 
 ## Android 分支改动说明
 
-相对上游 `v1.3.25` 基线，本仓库目前包含以下 Android 专项适配与功能更新（截至 **`RMD4A.V1.3.33`**）：
+### `V2.1`（当前）
 
-- **包名独立与品牌简写（`V1.3.33`）**：Android 启动器显示名调整为 **`RMD4A`**，应用包名（`applicationId`）调整为 **`com.rmd4a.app`**（可与早期 `rhine.music.database` 版本并存安装），发布包统一命名为 `RMD4A.V1.3.33-android-arm64-v8a-signed.apk`；补充 `keep.xml` 显式保留 Qt 加载器与 GeoIP 运行时反射依赖的资源表。
-- **CD 细节视野与缩回自转开关（`V1.3.32` – `V1.3.33`）**：
-  - 资料库 3D 卡带列将邻接 CD 细节渲染范围扩展至 **左 4 右 8（全视野）**，卡片滑出屏幕前均保持完整封面、标签与螺丝细节；
-  - **设置 → 渲染设置** 新增 **CD 细节视野**，可在 `左 4 右 8（全视野）` 与 `仅显示选中 CD` 间即时切换，降低低功耗场景渲染与纹理缓存开销；
-  - **设置 → 实验性功能** 新增 **缩回时保持旋转**（默认关闭），开启后正在播放的 CD 在缩回资料库时（包含选中主卡带或左 4 右 8 邻接列中的在播曲目）持续旋转内部盘片，支持重启持久化与恢复默认。
-- **冷启动占用优化与默认 OpenGL ES（`V1.3.30`）**：Android 默认后端切回 OpenGL ES 3.0+ 以消除冷启动 Vulkan 探测延迟（设置内仍保留切换选项）；合并字形目录加载、改为按需惰性 SVG 解析与零拷贝 `QFile::map` 字体映射；新增资料库各栏目显示配置并启用发布密钥签名。
-- **音频淡入淡出与服务增强（`V1.3.27`）**：新增切歌/暂停/恢复淡入淡出与输出增益控制；优化 `NativeScene` 与 `HUD` 响应式过渡及光学着色器表现；完善 `RhineMediaService` 前台通知与媒体焦点接管。
-- **竖屏布局与渲染管线适配（`V1.3.26`）**：默认锁定 `sensorPortrait` 竖屏与单触摸代理；HUD 纯滑动跳过 3D 重绘、全屏页自动遮挡剔除；修复 `TAA` 启动崩溃与切后台表面失活假死；适配 Bilibili 等应用音视频焦点抢占后的自动恢复；补齐播放模式持久化。
-- **架构实验留档（`v1.3.31-kt`）**：仓库 `android-kotlin/` 目录保留纯 Kotlin + Jetpack Compose 原生重写的实验尝试，当前正式构建与持续更新以 Qt 版本为主。
+- **上游插件对齐（酷狗）**：补齐评论（热门 / 最新两条接口）、楼层回复、搜索联想、歌手专辑、每日推荐 / 新专辑 / 分类歌单三个发现页页签；歌单支持新建、重命名、删除、加歌、删曲、收藏 / 取消收藏。
+  - 新建后按 `0/300/900/1800ms` 重试读回列表——云歌单列表会晚于写入回执更新，此前表现为「创建看着失败」。
+  - 重命名走通用云请求：**原始密文体 + 无 signature + 回传列表 `total_ver`**，与 `delete_list` 的 Base64 形态不同。
+  - 鉴权失效码 `20017/20018/51002` 与「需在官方客户端完成验证」`20028` 单独提示；`Set-Cookie` 里的 `dfid` 回写落盘；加载平台数据前先调 `/v5/login_by_token` 续期。
+- **网易云听歌上报**：播放状态中继（weapi `/api/relay/play/state/submit`）+ 听歌时长明细（NCBL 加密 clientlog）。真实播放满 3 秒起报，之后每 30 秒报进度，切歌 / 离开补结算。NCBL 的 ChaCha20 通过 RFC 8439 标准向量校验，封包与上游 JS 逐字节比对。
+- **设置二级菜单**：12 个分类入口（编号 + 摘要），点进去只显示该项设置，顶部可返回；长标题收短，不再四行换行。
+- **界面切换动画**：主导航页签按序号方向滑动 + 淡入淡出，设置一二级之间淡入横移；尊重「减少动效」。
+- **界面大小无级调节**：70%–150% 滑杆，`LocalDensity` + 设计稿 `unit` 同步缩放。
+- **CD 盒正面图集分辨率**：低 1024² / 高 2048² 可切换（重启生效），高分辨率丝印更锐利。
+- **歌单曲目顺序**：正序（接口原序）/ 倒序可选。
+- **搜索结果操作改图标**：缓存 / 喜欢 / 歌单 / 评论四个图标，心形与发现页、歌词页、详情页共用同一套路径。
+- **评论头像加载**、**评论时间解析**。
+- **入口按真实能力收口**：评论只对已实现的网易云 / 酷狗开放，不再给 QQ / 波点一个永远空的面板。
+
+### `V2.0`
+
+- 修复酷狗云歌单解析（`/v7/get_all_list` 的行在 `data.info`、`/v4/get_list_all_file_v3` 的行在 `data.songs/songlist/info`），此前请求成功但列表永远为空。
+- 补齐酷狗歌单收藏 / 取消收藏写接口；公开歌单 id 改用 `gid`。
+
+### `V1.9` 及更早
+
+四平台接口对照插件逐项修正、长歌单名压红心修复、资料库顶部黑块根因修复（清屏色=雾色）、网络中断后重播续位、导出已缓存音乐、界面音效改走媒体流等。逐版细节见 [android-kotlin/HANDOVER.md](android-kotlin/HANDOVER.md)。
+
+### Qt 历史发布线（`RMD4A.V1.3.33`）
+
+包名 `com.rmd4a.app`，Qt 6 / QML / C++ + 内嵌 Node 桥接，含 Vulkan 可选后端、左 4 右 8 全视野 CD 细节、缩回自转开关等。源码与构建脚本仍在仓库内，可与 Kotlin 版并存安装。
 
 ---
 
@@ -58,114 +77,129 @@
 
 ## 下载与安装
 
-请前往本仓库 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载对应版本的 `RMD4A.V1.3.33-android-arm64-v8a-signed.apk`（早期版本为 `RhineMusicDatabase-vX.Y.Z-android-arm64-v8a*.apk`）侧载安装。
+请前往本仓库 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载 `RMDKOTLIN.V2.1-android-arm64-v8a-signed.apk` 侧载安装。
 
 - **系统要求**：Android 9.0（API 28）及以上、`arm64-v8a` 架构、支持 OpenGL ES 3.0+。
-- **音频与保活后端**：使用 Android 原生 `MediaPlayer` 输出音频，并通过 `RhineMediaService` 前台媒体服务维护通知栏卡片、锁屏元数据与音频焦点调度。
-- **包名与并存提示**：自 **`V1.3.33`** 起应用包名变为 `com.rmd4a.app`（显示名 `RMD4A`），可与早期的 `rhine.music.database` 并存安装；自 `v1.3.30` 起发布包使用统一发布密钥签名，若曾安装不同签名密钥的构建版本需先卸载旧包再安装。
+- **音频后端**：Media3 / ExoPlayer 输出，`RhineMediaService` 前台媒体服务维护通知栏卡片、锁屏元数据与音频焦点调度。
+- **包名与并存**：Kotlin 版为 `com.rmdkotlin.app`（显示名 `RMDKOTLIN`），与 Qt 版 `com.rmd4a.app` 可并存安装。发布包使用统一发布密钥（`CN=RMDKOTLIN`），若曾安装不同签名密钥的构建需先卸载旧包。
 - **其他平台**：Windows / macOS / Linux / iOS 安装包请前往上游仓库 **[MikeQu223/Rhine-Music-Database Releases](https://github.com/MikeQu223/Rhine-Music-Database/releases)** 下载。
 
 ---
 
 ## 功能列表
 
-勾选表示当前 Android 版已实装可用；未勾选表示尚未提供或属于上游桌面端特性，不代表后续承诺开发。
+勾选表示当前 Kotlin 版已实装并在设备上验证；未勾选表示尚未提供，不代表后续承诺开发。
 
-### 音乐来源与在线检索
+### 音源与检索
 
-- [x] 内置塞壬唱片（官网曲库）与第三方来源插件扩展加载
-- [x] 歌曲、专辑、歌单、歌手检索与分页浏览
-- [x] 扫码、短信验证码登录与各平台账号/缓存隔离（取决于所用插件能力）
-- [x] 推荐歌单、每日推荐、排行榜、新专辑、分类歌单与歌手页
-- [x] 同步歌词显示、逐句滚动、点击歌词跳转、单曲时间偏移校准与离线歌词缓存
-- [x] 歌曲收藏、歌单管理与评论浏览（取决于对应来源插件支持）
-- [ ] 云盘、电台
+- [x] 六个音源：网易云 / QQ / 酷狗 / 波点 / 塞壬唱片 / 本地音乐，账号与缓存按平台隔离
+- [x] 纯 Kotlin 协议实现（weapi/eapi、musicu.fcg + VKey、gateway Android 签名、kuwo 直连），运行时不依赖 Node
+- [x] 歌曲 / 专辑 / 歌单 / 歌手检索与分页；酷狗搜索联想
+- [x] 扫码、账号密码、短信验证码登录
+- [x] 发现页：排行榜、每日推荐、新专辑、分类歌单、雷达歌单、我的歌单、收藏歌单、历史（按平台裁剪）
+- [ ] 云盘、电台、MV 浮窗
 - [ ] 音乐下载
+
+### 歌单与收藏
+
+- [x] 网易云：新建 / 重命名 / 删除 / 加歌 / 删曲 / 收藏
+- [x] 酷狗：新建 / 重命名 / 删除 / 加歌 / 删曲 / 收藏公开歌单
+- [x] 歌单曲目正序 / 倒序切换
+- [x] 单曲喜欢 / 取消喜欢（不支持服务端写入的平台落本地收藏）
+- [ ] QQ / 波点歌单写操作
+
+### 播放与歌词
+
+- [x] 列表循环 / 单曲循环 / 随机 / 顺序，偏好持久化
+- [x] 同步歌词、逐句滚动、点击跳转、时间偏移校准、翻译与逐字高亮、离线缓存
+- [x] 切歌 / 暂停 / 恢复淡入淡出与输出增益
+- [x] 手动缓存与「导出已缓存音乐」，独立配额
+- [x] 加载失败自动重试与回退已缓存
+- [x] 网易云听歌时长上报（播放状态 + 明细日志）
+
+### 评论
+
+- [x] 网易云评论（热门 / 最新）
+- [x] 酷狗评论（热门 / 最新）与楼层回复
+- [x] 评论头像与时间
+- [ ] QQ / 波点评论
 
 ### 本地音乐
 
-- [x] 导入音频文件或递归导入本地目录并建立索引（支持 MP3、FLAC、M4A、MP4、AAC、OGG、Opus、APE、WAV、AIFF、WV、WMA、MPC）
-- [x] 读取内嵌标签与同目录/内嵌封面，无标签时按「歌手 - 歌名」推断检索词
-- [x] 同名 `.lrc` 与内嵌歌词优先加载，支持跨来源匹配补充封面/歌词而不修改原文件
-- [x] 按歌曲、歌手、专辑与文件夹分组浏览，支持 `.rhineignore` / `.foliaignore` 过滤规则
-- [x] 离线环境下已导入本地曲目、封面与歌词正常播放
+- [x] MediaStore 扫描本机音频与内嵌封面
+- [x] 无标签时按「歌手 - 歌名」推断检索词，跨来源补封面 / 歌词而不修改原文件
+- [x] 离线环境下本地曲目、封面与歌词正常播放
 
-### Android 面板与系统特性
+### 界面与系统
 
-- [x] 竖屏 3D 光盘盒、唱片与资料库交互动画（支持左 4 右 8 全视野 CD 细节保留、仅选中模式与缩回时保持唱片自转开关）
-- [x] 列表循环、单曲循环、随机播放、顺序播放（含偏好持久化）
-- [x] 资料库显示栏目自定义开关与终端渲染设置（图形后端 / 渲染分辨率 / 抗锯齿 / CD 细节视野 / 唱片旋转）
-- [x] 系统状态栏 / 锁屏单色图标与媒体控制通知（上一曲 / 播放暂停 / 下一曲 / 进度拖拽）
-- [x] 蓝牙/耳机断开防外放自动暂停，通话/语音/视频 app（如 Bilibili）打断后自动恢复播放
-- [x] 亮色、暗色、跟随系统主题与减少动效选项
-- [ ] 关联 MV 独立浮窗与桌面壁纸频谱模式（上游桌面端特性，Android 暂不启用）
+- [x] 竖屏 3D 光盘盒 / 唱片 / 资料库交互，莱茵与透明两套场景主题
+- [x] 设置二级菜单、界面大小无级调节、CD 盒正面图集高低分辨率
+- [x] 界面切换动画与「减少动效」开关
+- [x] 亮色 / 暗色 / 跟随系统
+- [x] 通知栏与锁屏媒体控制；蓝牙断开防外放暂停；其它 app 抢占焦点后自动恢复
+- [x] 本项目更新检查（对比 Releases 与当前版本）
 
 ---
 
 ## 图形后端与渲染能力
 
-| 平台 | 图形后端 | 抗锯齿与后处理 |
+| 发布线 | 图形后端 | 抗锯齿与后处理 |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | **OpenGL ES 3.0+**（默认） / Vulkan（可选） | `FXAA`、`MSAA`、`TAA`（已适配 ES 运动矢量与格式回退）、`EASU + RCAS` |
+| **Kotlin（当前，`arm64-v8a`）** | **OpenGL ES 3.0** | `FXAA`、`SSAA`、`TAA`（亚像素抖动 + 历史累积 + 邻域夹紧）、`FSR1`（EASU + RCAS） |
+| Qt 历史线 | OpenGL ES 3.0+ / Vulkan（可选） | `FXAA`、`MSAA`、`TAA`、`EASU + RCAS` |
 
-> 上游仓库桌面与 Apple 平台支持 Vulkan / Direct3D 12（含 FSR3）/ Metal，详细说明可参见上游仓库原文档。
+> 上游仓库桌面与 Apple 平台支持 Vulkan / Direct3D 12（含 FSR3）/ Metal，详见上游文档。
 
 ---
 
 ## 从源码构建（Android）
 
-完整构建原理、环境变量与打包细节见仓库内 [docs/ANDROID.md](docs/ANDROID.md)。
+### Kotlin 发布线（当前）
 
-### 前置依赖
+前置：**JDK 21**、**Android SDK**（`platforms/android-36`、`build-tools/36.0.0`）、Python 3（仅在需要重新烘焙 3D 图集时）。
 
-- **Qt 6.12.0 Android (`android_arm64_v8a`)**：含 `qtbase`、`qtshadertools`、`qtdeclarative`、`qtsvg`、`qtmultimedia`（可按 [docs/ANDROID.md](docs/ANDROID.md) 从子模块交叉编译，或使用本地已部署的 Qt 6.12 Android kit）。
-- **Android SDK & NDK**：建议 `platforms/android-36`、`build-tools/36.0.0`、`NDK` r27+。
-- **JDK**：JDK 17–21（推荐 **JDK 21**，不兼容过高的 JDK 27）。
-- **其他工具**：CMake 3.24+、Ninja、Python 3、Node.js / npm。
-- **插件包准备**：仓库默认构建脚本 [scripts/build-android.cjs](scripts/build-android.cjs) 传入 `--plugins=netease`，若本地源码树未放置对应插件，需先自行准备 `MusicBridge/local-plugins/<id>/` 或按需调整打包参数。
+```bash
+git clone https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android.git
+cd RhineMusicDatabase-for-android/android-kotlin
 
-### 构建命令示例
-
-```powershell
-# 1. 拉取代码并同步子模块
-git clone --recurse-submodules https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android.git
-cd RhineMusicDatabase-for-android
-npm ci
-
-# 2. 体检 Android 构建环境依赖
-npm run build:android -- --check
-
-# 3. 运行离线单元测试与工程校验
-npm test
-
-# 4. 构建并签名 Release APK（按本机实际路径设置环境变量）
-$env:RHINE_ANDROID_QT = "<你的 Qt 6.12.0\android_arm64_v8a 路径>"
-$env:ANDROID_SDK_ROOT = "<你的 Android SDK 路径>"
-$env:JAVA_HOME = "<你的 JDK 21 路径>"
-$env:RHINE_VERSION = "v1.3.33"
-# 若存在发布密钥 Rhine-Music-Database.key 与 .password.key 将自动启用发布签名；
-# 否则使用下方调试 keystore 参数（或默认工作区调试密钥）：
-$env:RHINE_DEBUG_KEYSTORE = "<你的调试 keystore 路径>"
-$env:RHINE_DEBUG_ALIAS = "<keystore alias>"
-
-npm run build:android
+export JAVA_HOME="<你的 JDK 21 路径>"
+./gradlew :app:testDebugUnitTest      # 单元测试
+./gradlew :app:assembleRelease        # 正式签名包
 ```
 
-打包产物位于 `output/RMD4A.V1.3.33-android-arm64-v8a-signed.apk`（调试签名为无 `-signed` 后缀），脚本会自动调用 `scripts/audit-android.py` 校验 ABI、权限清单、包名（`com.rmd4a.app`）、竖屏声明、地区表资源与签名信息。
+- 产物：`app/build/outputs/apk/release/app-release.apk`。
+- 签名：仓库根存在 `RMDKOTLIN-release.key` 与 `RMDKOTLIN-release.key.password.key` 时自动启用发布签名，否则回落调试签名。
+- 3D 资源来自 `output/android-resources/`，由 `scripts/bake-archive-lighting.py` 离线烘焙；设 `RHINE_BAKE_ATLAS_HI=1` 另出 2048² 高分辨率表面图集。
+- 逐版改动、已知问题与验证记录见 [android-kotlin/HANDOVER.md](android-kotlin/HANDOVER.md)。
+
+### Qt 历史线
+
+完整构建原理与环境变量见 [docs/ANDROID.md](docs/ANDROID.md)，需要 Qt 6.12 Android kit、NDK r27+、CMake / Ninja / Node.js：
+
+```powershell
+npm ci
+npm run build:android -- --check
+npm test
+$env:RHINE_ANDROID_QT = "<Qt 6.12.0\android_arm64_v8a 路径>"
+$env:ANDROID_SDK_ROOT = "<Android SDK 路径>"
+npm run build:android
+```
 
 ---
 
 ## 数据与隐私
 
-- 音乐检索、曲库与登录请求仅发送至已启用音源插件声明的对应平台接口。
-- 凭据信息仅由本地 C++ 与 Node 桥接处理，保存在 Android 应用私有数据目录中，不读取其他客户端登录态；登录完全可选。
-- 应用内置 `ConsentActivity` 启动隐私与跨境传输许可闸门，崩溃与会话诊断 SDK（Bugly / Microsoft Clarity）在相关地区弹窗授权前不会初始化。
+- 音乐检索、曲库与登录请求仅发送至当前所选音源平台的官方接口。
+- 凭据由 Android Keystore 加密后保存在应用私有数据目录，不读取其他客户端登录态；登录完全可选。
+- 听歌上报仅在网易云已登录且播放该平台曲目时发生，本地曲目与试听不上报。
 
 ---
 
 ## 参考项目与上游来源
 
-- **[MikeQu223 / Rhine-Music-Database](https://github.com/MikeQu223/Rhine-Music-Database)**：本分支所基于的上游主项目（基线 `v1.3.25`），跨平台架构、音视频桥接与桌面/移动端底座均源自上游仓库。
+- **[MikeQu223 / Rhine-Music-Database](https://github.com/MikeQu223/Rhine-Music-Database)**：本分支所基于的上游主项目（基线 `v1.3.25`）。
+- **[Rhine-Music-Database / Rhine-Plugin-Market](https://github.com/Rhine-Music-Database/Rhine-Plugin-Market)**：四个在线音源协议的对标来源，Kotlin 客户端逐接口移植自其 `sources/` 与 `plugins/`。
+- **[NeteaseCloudMusicApiEnhanced / api-enhanced](https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced)**：网易云播放状态中继与 NCBL 听歌日志格式参考。
 - **[LBEILC / RhineLabUI](https://github.com/LBEILC/RhineLabUI)**：原界面、3D 模型与视觉场景作者，版权声明随项目保留。
 - **[LyricsX](https://github.com/MxIris-LyricsX-Project/LyricsX)**：歌词获取、解析与显示分层参考。
 - **[LyricsKit](https://github.com/MxIris-LyricsX-Project/LyricsKit)**：LRC、YRC、KRC 格式解析移植（`MusicBridge/lyrics-format.cjs` 保留 MPL-2.0）。
