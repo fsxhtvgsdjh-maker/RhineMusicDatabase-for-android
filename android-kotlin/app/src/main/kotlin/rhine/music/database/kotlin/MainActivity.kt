@@ -162,7 +162,9 @@ import rhine.music.database.kotlin.ui.toDiscoverAlbumEntries
 import rhine.music.database.kotlin.protocol.PlatformLoginResult
 import rhine.music.database.kotlin.ui.LoginFeedback
 import rhine.music.database.kotlin.ui.DiscoverFavoriteState
+import rhine.music.database.kotlin.ui.CenterNoticeEvents
 import rhine.music.database.kotlin.ui.LikeToastEvents
+import rhine.music.database.kotlin.ui.CenterNoticeHost
 import rhine.music.database.kotlin.ui.LikeToastHost
 import rhine.music.database.kotlin.ui.toDiscoverEntries
 import rhine.music.database.kotlin.ui.toDiscoverTrackEntries
@@ -367,6 +369,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     var customColumnKey by remember { mutableStateOf("") }
     var customColumnTitle by remember { mutableStateOf("") }
     var customColumnSeq by remember { mutableIntStateOf(0) }
+    /** 自定义栏是否来自可写的账号歌单：切栏重建时要带回去，否则删曲键会消失。 */
+    var customColumnAccount by remember { mutableStateOf(false) }
     var activeColumnKey by remember { mutableStateOf("") }
     var sirenCatalog by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
     var localTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
@@ -391,6 +395,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         customPlaylistTracks = tracks
         customColumnKey = key
         customColumnTitle = title
+        customColumnAccount = accountPlaylist
         customColumnActive = true
         // 队列顶部的「收藏来源歌单」：只有从歌单打开的栏（custom:<平台>:pl:<id>）才有来源。
         val parts = key.split(":")
@@ -420,6 +425,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         customPlaylistTracks = emptyList()
         customColumnKey = ""
         customColumnTitle = ""
+        customColumnAccount = false
         customColumnActive = false
         PlaylistFavorite.clearQueueSource()
         PlaylistCatalog.setCurrentKeys(emptySet())
@@ -442,7 +448,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             }
             activeArchiveKey = column.tabKey
         } else {
-            openCustomColumn(column.tracks, column.key, column.title)
+            openCustomColumn(column.tracks, column.key, column.title, column.accountPlaylist)
         }
     }
 
@@ -740,6 +746,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     title = currentColumnTitle,
                     tracks = customPlaylistTracks,
                     tabKey = null,
+                    accountPlaylist = customColumnAccount,
                 ),
             )
         }
@@ -1361,6 +1368,21 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     val likeFailFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val likeFailEvents: SharedFlow<Unit> = likeFailFlow
 
+    // 歌单加歌 / 删曲的失败反馈与红心一致：图标闪红抖动，不弹字；
+    // 连续失败到阈值才在屏幕正中说明原因。
+    val playlistFailFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val playlistFailEvents: SharedFlow<Unit> = playlistFailFlow
+    var playlistFailStreak = 0
+
+    fun playlistWriteFailed(reason: String) {
+        playlistFailStreak++
+        playlistFailFlow.tryEmit(Unit)
+        if (playlistFailStreak >= 3) {
+            CenterNoticeEvents.emit(reason)
+            playlistFailStreak = 0
+        }
+    }
+
     /**
      * 红心 / 取消红心。
      *
@@ -1497,7 +1519,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     PlaylistCatalog.bump()
                     settingsBanner = playlistDeleteBanner(playlist)
                 }
-                .onFailure { err -> settingsBanner = "删除失败：${err.message ?: "未知错误"}" }
+                .onFailure { err -> playlistWriteFailed("从歌单删除失败：${err.message ?: "未知错误"}") }
             playlistBusy = false
         }
     }
@@ -1508,8 +1530,9 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             settingsBanner = "当前平台暂不支持加入歌单"
             return
         }
-        if (kugou && !playlist.accountPlaylist) {
-            settingsBanner = "只能加入自己的云歌单，收藏的公开歌单不可写"
+        if (!playlist.accountPlaylist) {
+            // 确定性拒绝，重试也没用：直接说明原因。
+            CenterNoticeEvents.emit("收藏或公开的歌单不能加歌，请先另存为自己的歌单")
             return
         }
         scope.launch {
@@ -1521,10 +1544,10 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             }
             result
                 .onSuccess {
+                    playlistFailStreak = 0
                     PlaylistCatalog.bump()
-                    settingsBanner = "已添加到歌单「${playlist.title}」"
                 }
-                .onFailure { err -> settingsBanner = "添加失败：${err.message ?: "未知错误"}" }
+                .onFailure { err -> playlistWriteFailed("加入歌单失败：${err.message ?: "未知错误"}") }
             playlistBusy = false
         }
     }
@@ -1631,22 +1654,23 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     fun removeTrackFromCurrentPlaylist(track: MusicTrack) {
         val source = PlaylistFavorite.queueSource.value
         if (source == null) {
-            settingsBanner = "当前队列不是歌单，无法删除曲目"
+            CenterNoticeEvents.emit("当前队列不是歌单，无法删除曲目")
             return
         }
         val kugou = source.platform == MusicPlatform.KUGOU
         if (!kugou && source.platform != MusicPlatform.NETEASE) {
-            settingsBanner = "当前平台暂不支持删除歌单曲目"
+            CenterNoticeEvents.emit("当前平台暂不支持删除歌单曲目")
             return
         }
-        if (kugou && !source.accountPlaylist) {
-            settingsBanner = "收藏的公开歌单不可写"
+        if (!source.accountPlaylist) {
+            CenterNoticeEvents.emit("收藏或公开的歌单不能删曲，请先另存为自己的歌单")
             return
         }
         if (kugou && track.fileId.isBlank()) {
-            settingsBanner = "该曲目缺少歌单文件 id，无法删除"
+            CenterNoticeEvents.emit("该曲目缺少歌单文件 id，无法删除")
             return
         }
+        val removedIdx = customPlaylistTracks.indexOfFirst { it.cacheKey == track.cacheKey }
         scope.launch {
             playlistBusy = true
             val result = if (kugou) {
@@ -1663,19 +1687,28 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                             neteaseClient.fetchPlaylistTracks(source.playlistId)
                         }
                     }.getOrDefault(emptyList())
+                    playlistFailStreak = 0
                     customPlaylistTracks = tracks
                     PlaylistCatalog.setCurrentKeys(tracks.map { it.cacheKey }.toSet())
                     PlaylistCatalog.bump()
-                    settingsBanner = "已从「${source.title}」删除「${track.title}」"
                     // 删掉的正是正在播的那首时，顺着列表往下播一首。
                     if (currentPlayingTrack?.cacheKey == track.cacheKey && tracks.isNotEmpty()) {
                         val next = selectedIdx.coerceIn(0, tracks.size - 1)
                         selectedIdx = next
                         controller.selectTrack(next)
                         loadAndPlayTrack(next, autoPlay = true, overrideList = tracks)
+                    } else if (tracks.isNotEmpty()) {
+                        // 选中项必须跟着列表收缩：越界后详情页会回落到正在播的那首，
+                        // 表现为「删掉末尾一首就被弹回列表开头」。
+                        val kept = if (removedIdx in 0 until selectedIdx) selectedIdx - 1 else selectedIdx
+                        val next = kept.coerceIn(0, tracks.size - 1)
+                        if (next != selectedIdx) {
+                            selectedIdx = next
+                            controller.selectTrack(next)
+                        }
                     }
                 }
-                .onFailure { err -> settingsBanner = "删除失败：${err.message ?: "未知错误"}" }
+                .onFailure { err -> playlistWriteFailed("删除曲目失败：${err.message ?: "未知错误"}") }
             playlistBusy = false
         }
     }
@@ -2462,6 +2495,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 canCache = detailCanCache, isCached = detailCacheEntry != null, cacheBusy = detailCacheBusy,
                 onToggleCache = { toggleDetailCache(detailTrack, detailCacheEntry) },
                 onRemoveFromPlaylist = { track -> removeTrackFromCurrentPlaylist(track) },
+                playlistFailEvents = playlistFailEvents,
             )
         } else {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -2509,7 +2543,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                                     playHistory = playHistory, scope = scope, neteaseClient = neteaseClient, qqClient = qqClient, kugouClient = kugouClient, bodianClient = bodianClient,
                                     activeArchiveKey = activeArchiveKey, controller = controller, coverHttp = coverHttp,
                                     onActiveArchiveKey = { key -> activeArchiveKey = key }, onSelectedIdx = { idx -> selectedIdx = idx }, onActiveNavTab = { tab -> activeNavTab = tab },
-                                    onCloseCustomColumn = { closeCustomColumn() }, onOpenCustomColumn = { tracks, key, title -> openCustomColumn(tracks, key, title) },
+                                    onCloseCustomColumn = { closeCustomColumn() }, onOpenCustomColumn = { tracks, key, title, account -> openCustomColumn(tracks, key, title, account) },
                                     onLoadAndPlayTrackIn = { idx, autoPlay, list -> loadAndPlayTrack(idx, autoPlay, overrideList = list) },
                                 )
                             }
@@ -2680,6 +2714,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         }
 
         LikeToastHost(colors = colors, fonts = fonts, modifier = Modifier.align(Alignment.TopCenter))
+        CenterNoticeHost(colors = colors, fonts = fonts, modifier = Modifier.align(Alignment.Center))
 
         if (settings.showPerformanceHud) {
             PerformanceHudHost(
@@ -2805,17 +2840,23 @@ private fun DetailHudHost(
     onPlaylistPickerTrack: (MusicTrack?) -> Unit,
     onToggleCache: () -> Unit,
     onRemoveFromPlaylist: (MusicTrack) -> Unit = {},
+    playlistFailEvents: SharedFlow<Unit>? = null,
 ) {
     val queueSource = PlaylistFavorite.queueSource.collectAsState().value
     val canRemoveFromPlaylist = queueSource != null &&
-        queueSource.platform == MusicPlatform.KUGOU &&
         queueSource.accountPlaylist &&
-        detailTrack?.fileId?.isNotBlank() == true
+        when (queueSource.platform) {
+            MusicPlatform.KUGOU -> detailTrack?.fileId?.isNotBlank() == true
+            MusicPlatform.NETEASE -> true
+            else -> false
+        }
     // 歌单收藏键：只对真正能写歌单的平台开放（QQ / 波点没有写接口）。
     val canPlaylistAction = settings.platform == MusicPlatform.NETEASE ||
         settings.platform == MusicPlatform.KUGOU
     val playlistKeys by PlaylistCatalog.currentKeys.collectAsState()
+    // 只读歌单（收藏副本 / 公开歌单）不给「移除」，圆键退回「收藏到歌单」。
     val inCurrentPlaylist = queueSource != null &&
+        queueSource.accountPlaylist &&
         detailTrack != null &&
         detailTrack.cacheKey in playlistKeys
     DetailSheet(
@@ -2890,6 +2931,7 @@ private fun DetailHudHost(
         onRemoveFromPlaylist = { detailTrack?.let { track -> onRemoveFromPlaylist(track) } },
         canPlaylistAction = canPlaylistAction,
         inCurrentPlaylist = inCurrentPlaylist,
+        playlistFailEvents = playlistFailEvents,
         onSongPanelTop = { ratio -> controller.panelTopRatio = ratio },
     )
 }
@@ -2974,7 +3016,7 @@ private fun DiscoverTabHost(
     onSelectedIdx: (Int) -> Unit,
     onActiveNavTab: (MainNavTab) -> Unit,
     onCloseCustomColumn: () -> Unit,
-    onOpenCustomColumn: (List<MusicTrack>, String, String) -> Unit,
+    onOpenCustomColumn: (List<MusicTrack>, String, String, Boolean) -> Unit,
     onLoadAndPlayTrackIn: (Int, Boolean, List<MusicTrack>) -> Unit,
 ) {
     val platform = settings.platform
@@ -3134,9 +3176,14 @@ private fun DiscoverTabHost(
     }
     val status = if (remoteTab) remoteStatus else "暂无内容"
 
-    fun openInArchive(tracks: List<MusicTrack>, key: String, columnTitle: String) {
+    fun openInArchive(
+        tracks: List<MusicTrack>,
+        key: String,
+        columnTitle: String,
+        accountPlaylist: Boolean = false,
+    ) {
         if (tracks.isEmpty()) return
-        onOpenCustomColumn(tracks, key, columnTitle)
+        onOpenCustomColumn(tracks, key, columnTitle, accountPlaylist)
         // 搜索栏换成「当前歌单」时，留在该栏即可看到刚打开的歌单。
         if (activeArchiveKey == ArchiveSlotKey.SEARCH && settings.searchSlotMode == ArchiveSearchSlotMode.SEARCH) {
             onActiveArchiveKey(ArchiveSlotKey.LANE2)
@@ -3189,7 +3236,12 @@ private fun DiscoverTabHost(
                     if (tracks.isEmpty()) {
                         remoteStatus = "歌单「${playlist.title}」暂无可播曲目"
                     } else {
-                        openInArchive(tracks, "custom:${playlist.platform.id}:pl:${playlist.id}", playlist.title)
+                        openInArchive(
+                            tracks,
+                            "custom:${playlist.platform.id}:pl:${playlist.id}",
+                            playlist.title,
+                            playlist.accountPlaylist,
+                        )
                         onLoadAndPlayTrackIn(0, true, tracks)
                     }
                 }
@@ -3538,7 +3590,9 @@ private fun SettingsTabHost(
             },
             onSelectAudioOutputPolicy = { next ->
                 onUpdateSettings { it.copy(audioOutputPolicy = next) }
-                onSettingsBanner("输出格式已切换为「${next.label}」，重新启动应用后生效")
+                // 音频汇在播放器创建时定型：重建播放器并续播，不用重启应用。
+                RhineMediaService.requestOutputPolicyRebuild()
+                onSettingsBanner("输出格式已切换为「${next.label}」")
             },
             onSelectAlternateSource = { enabled ->
                 onUpdateSettings { it.copy(alternateSource = enabled) }
@@ -3954,7 +4008,8 @@ private fun PlaylistPickerHost(
         colors = colors,
         fonts = fonts,
         trackTitle = pickTrack.title,
-        playlists = myPlaylists,
+        // 只列可写的歌单：收藏副本 / 公开歌单选了也加不进去。
+        playlists = myPlaylists.filter { it.accountPlaylist },
         isBusy = playlistBusy,
         onSelect = { pl ->
             onAddTrackToPlaylist(pl, pickTrack)
@@ -4368,6 +4423,7 @@ private data class SceneColumn(
     val title: String,
     val tracks: List<MusicTrack>,
     val tabKey: ArchiveSlotKey?,
+    val accountPlaylist: Boolean = false,
 )
 
 /** 按标题关键字从已拉取的榜单列表里挑出榜单 ID，避免在界面层写死各平台榜单 ID。 */
@@ -4458,7 +4514,8 @@ private fun KugouApiClient.CloudPlaylist.toSummary(): MusicPlaylistSummary = Mus
     platform = MusicPlatform.KUGOU,
     subscribed = collected,
     special = favorite,
-    accountPlaylist = true,
+    // 收藏副本来的是引用，服务端拒绝增删曲目（30205）。
+    accountPlaylist = !collected,
 )
 
 /** 歌单取轨的接口选择。 */
@@ -4480,7 +4537,8 @@ internal fun playlistTrackRoute(playlist: MusicPlaylistSummary): PlaylistTrackRo
     MusicPlatform.QQ -> if (playlist.isChart) PlaylistTrackRoute.QQ_CHART else PlaylistTrackRoute.QQ_PLAYLIST
     MusicPlatform.KUGOU -> when {
         playlist.isChart -> PlaylistTrackRoute.KUGOU_CHART
-        playlist.accountPlaylist -> PlaylistTrackRoute.KUGOU_ACCOUNT_PLAYLIST
+        // 收藏副本只读，但取轨仍走 listid（云歌单接口按 type=1 返回原歌单内容）。
+        playlist.subscribed || playlist.accountPlaylist -> PlaylistTrackRoute.KUGOU_ACCOUNT_PLAYLIST
         else -> PlaylistTrackRoute.KUGOU_PLAYLIST
     }
     MusicPlatform.BODIAN -> if (playlist.isChart) PlaylistTrackRoute.BODIAN_CHART else PlaylistTrackRoute.BODIAN_PLAYLIST

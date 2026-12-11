@@ -5,6 +5,8 @@ import android.app.Application
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -26,11 +28,14 @@ import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioCapabilities
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import okhttp3.OkHttpClient
 import rhine.music.database.kotlin.MainActivity
 import java.io.File
@@ -73,6 +78,8 @@ class RhineMediaService : MediaSessionService() {
         /** 外部已安静但焦点申请被拒时的重试上限与间隔：打断方停声后释放焦点可能晚一拍。 */
         private const val MAX_RESUME_ATTEMPTS = 5
         private const val RESUME_RETRY_MS = 1000L
+        /** USB 插拔后等系统把设备枚举稳定下来再重建音频汇。 */
+        private const val USB_SETTLE_MS = 600L
 
         /**
          * 界面启动时调用：若服务里还留着「界面关闭之前就在播」的播放，直接暂停（带淡出）。
@@ -108,18 +115,53 @@ class RhineMediaService : MediaSessionService() {
         private const val KEY_CACHE_LIMIT_MB = "audio_cache_limit_mb"
         private const val KEY_AUDIO_OUTPUT_POLICY = "audio_output_policy"
         private const val POLICY_SOURCE = "source"
+        private const val POLICY_USB_DAC = "usb_dac"
+
+        private fun outputPolicyId(context: Context): String = try {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_AUDIO_OUTPUT_POLICY, "system").orEmpty()
+        } catch (e: Throwable) {
+            "system"
+        }
 
         /**
-         * 「输出格式」偏好：source = 保留源格式（设备完整支持时原样提交浮点/高解析源格式，否则协商回退），
-         * 其余按当前系统混音格式提交。音频汇在播放器创建时定型，因此切换后需重启播放服务才生效。
+         * 「输出格式」偏好：source / usb_dac 都允许按源格式提交（设备不支持时由 ExoPlayer 协商回退），
+         * system 按当前系统混音格式提交。
          */
-        fun preferSourceFormat(context: Context): Boolean {
-            return try {
-                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .getString(KEY_AUDIO_OUTPUT_POLICY, "system") == POLICY_SOURCE
-            } catch (e: Throwable) {
-                false
-            }
+        fun preferSourceFormat(context: Context): Boolean =
+            outputPolicyId(context).let { it == POLICY_SOURCE || it == POLICY_USB_DAC }
+
+        /** 用户选了 USB DAC 直通；是否真的生效还要看有没有插着 DAC（见 [directOutputActive]）。 */
+        fun usbDacRequested(context: Context): Boolean = outputPolicyId(context) == POLICY_USB_DAC
+
+        private fun storedVolume(context: Context, fallback: Float): Float = try {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getFloat("volume", fallback).coerceIn(0f, 1f)
+        } catch (e: Throwable) {
+            fallback
+        }
+
+        /**
+         * 当前音频汇的输出状态。[direct] 为 true 时不挂淡变处理器、音量钉在 1.0，
+         * 否则 PCM 会被改写；没插 DAC 时自动退回普通链路。
+         */
+        data class OutputState(
+            val direct: Boolean = false,
+            val deviceLabel: String = "",
+            val trackLabel: String = "",
+        )
+
+        private val _outputState = MutableStateFlow(OutputState())
+        val outputState: StateFlow<OutputState> = _outputState
+
+        val directOutputActive: Boolean get() = _outputState.value.direct
+
+        /**
+         * 输出格式切换后重建播放器：音频汇在 ExoPlayer 创建时定型，只能换播放器。
+         * 保留 MediaSession 与控制器连接，记住曲目和位置后续播。
+         */
+        fun requestOutputPolicyRebuild() {
+            mainHandler.post { activeService?.rebuildPlayerForOutputPolicy() }
         }
         private const val CACHE_DIR_NAME = "audio"
 
@@ -164,6 +206,18 @@ class RhineMediaService : MediaSessionService() {
          * 加载被网络中断时，SimpleCache 会留下一段半截 span，其内容长度元数据与真实文件不符；
          * 之后向该 span 之外的进度续播（seek）会直接报 Source error，必须先丢掉这段坏数据。
          */
+        /**
+         * 流式缓存是否**完整**。[isCached] 在内容长度元数据缺失时会把半截 span 也算成已缓存，
+         * 续播 seek 落到 span 之外就会 Source error，所以重建前要用这个更严的判断。
+         */
+        private fun isStreamComplete(url: String): Boolean {
+            val cache = audioCache ?: return false
+            return runCatching {
+                val length = cache.getContentMetadata(url).get(ContentMetadata.KEY_CONTENT_LENGTH, -1L)
+                length > 0L && cache.getCachedLength(url, 0L, Long.MAX_VALUE) >= length
+            }.getOrDefault(false)
+        }
+
         fun dropStreamCacheEntry(url: String) {
             if (url.isBlank()) return
             val cache = audioCache ?: return
@@ -309,6 +363,7 @@ class RhineMediaService : MediaSessionService() {
     private var pendingLossCheck: Runnable? = null
     private var resumeAttempts = 0
     private var activityCallbacks: Application.ActivityLifecycleCallbacks? = null
+    private var usbDeviceCallback: android.media.AudioDeviceCallback? = null
 
     /** 续播用的焦点请求（接受延迟授予：栈里还有别人时系统返回 DELAYED，不会把对方顶掉）。 */
     private var resumeFocusRequest: android.media.AudioFocusRequest? = null
@@ -329,21 +384,6 @@ class RhineMediaService : MediaSessionService() {
         super.onCreate()
         activeService = this
 
-        val preferSource = preferSourceFormat(this)
-        val renderersFactory = object : DefaultRenderersFactory(this) {
-            override fun buildAudioSink(
-                context: Context,
-                enableFloatOutput: Boolean,
-                enableAudioTrackPlaybackParams: Boolean,
-            ): AudioSink {
-                return DefaultAudioSink.Builder(context)
-                    .setAudioProcessors(arrayOf(fadeProcessor))
-                    // system：按系统混音格式（16-bit）提交；source：允许浮点输出，设备不支持时由 ExoPlayer 协商回退
-                    .setEnableFloatOutput(preferSource)
-                    .build()
-            }
-        }
-
         val okHttp = OkHttpClient.Builder().build()
         val httpFactory = OkHttpDataSource.Factory(okHttp)
             .setUserAgent(USER_AGENT)
@@ -355,6 +395,77 @@ class RhineMediaService : MediaSessionService() {
         val sourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
         mediaSourceFactory = sourceFactory
 
+        val exo = buildExoPlayer(sourceFactory)
+        exoPlayer = exo
+        registerForegroundWatch()
+
+        val launchIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val sessionActivity = PendingIntent.getActivity(
+            this,
+            0,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        mediaSession = MediaSession.Builder(this, RhineForwardingPlayer(exo))
+            .setSessionActivity(sessionActivity)
+            .build()
+        registerUsbDeviceWatch()
+    }
+
+    /**
+     * USB 声卡插拔后重建音频汇：先选模式后插 DAC、或播放中拔掉 DAC，都要重新协商，
+     * 否则会一直停在旧的输出链路上。只在选了直通时动作。
+     */
+    private fun registerUsbDeviceWatch() {
+        val am = audioManager() ?: return
+        val callback = object : android.media.AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out android.media.AudioDeviceInfo>) {
+                if (addedDevices.any { UsbDacOutput.isUsbOutput(it) }) onUsbOutputChanged()
+            }
+
+            override fun onAudioDevicesRemoved(removedDevices: Array<out android.media.AudioDeviceInfo>) {
+                if (removedDevices.any { UsbDacOutput.isUsbOutput(it) }) onUsbOutputChanged()
+            }
+        }
+        runCatching { am.registerAudioDeviceCallback(callback, mainHandler) }
+        usbDeviceCallback = callback
+    }
+
+    private fun onUsbOutputChanged() {
+        if (!usbDacRequested(this)) return
+        // 插拔瞬间设备枚举可能还没稳定，等一拍再重建。
+        mainHandler.removeCallbacks(usbRebuildTask)
+        mainHandler.postDelayed(usbRebuildTask, USB_SETTLE_MS)
+    }
+
+    private val usbRebuildTask = Runnable { rebuildPlayerForOutputPolicy() }
+
+    /**
+     * 按当前「输出格式」偏好造一个 ExoPlayer。音频汇只能在这里定型，
+     * 所以切换偏好时用 [rebuildPlayerForOutputPolicy] 换整个播放器。
+     */
+    private fun buildExoPlayer(sourceFactory: DefaultMediaSourceFactory): ExoPlayer {
+        val preferSource = preferSourceFormat(this)
+        val dac = if (usbDacRequested(this)) UsbDacOutput.find(this) else null
+        _outputState.value = OutputState(
+            direct = dac != null,
+            deviceLabel = if (dac != null) UsbDacOutput.describe(dac) else "",
+            trackLabel = "",
+        )
+        Log.i(
+            "RhineAudioOut",
+            "sink policy=${outputPolicyId(this)} direct=${dac != null} ${_outputState.value.deviceLabel}",
+        )
+        val renderersFactory = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean,
+            ): AudioSink = buildAudioSinkFor(context, preferSource, dac)
+        }
         val exo = ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(sourceFactory)
             .setAudioAttributes(
@@ -366,7 +477,6 @@ class RhineMediaService : MediaSessionService() {
             )
             .setHandleAudioBecomingNoisy(true)
             .build()
-
         exo.addListener(object : Player.Listener {
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (playWhenReady) lastPlayReadyAtMs = System.currentTimeMillis()
@@ -384,24 +494,103 @@ class RhineMediaService : MediaSessionService() {
                 }
             }
         })
+        return exo
+    }
 
-        val forwarding = RhineForwardingPlayer(exo)
-        exoPlayer = exo
-        registerForegroundWatch()
-
-        val launchIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
+    /**
+     * 普通链路挂淡变处理器；USB DAC 直通不挂任何处理器，并把 AudioTrack 钉到 DAC 上。
+     *
+     * [AudioCapabilities.getCapabilities] 的 AudioDeviceInfo 重载读的是 DAC 自报能力，
+     * DefaultAudioSink 据此按源采样率建轨，避免 AudioFlinger 重采样。
+     */
+    private fun buildAudioSinkFor(
+        context: Context,
+        preferSource: Boolean,
+        dac: UsbDacOutput.Dac?,
+    ): AudioSink {
+        if (dac == null) {
+            return DefaultAudioSink.Builder(context)
+                .setAudioProcessors(arrayOf(fadeProcessor))
+                .setEnableFloatOutput(preferSource)
+                .build()
         }
-        val sessionActivity = PendingIntent.getActivity(
-            this,
-            0,
-            launchIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-
-        mediaSession = MediaSession.Builder(this, forwarding)
-            .setSessionActivity(sessionActivity)
+        val attributes = AudioAttributes.Builder()
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .setUsage(C.USAGE_MEDIA)
             .build()
+        val capabilities = runCatching {
+            AudioCapabilities.getCapabilities(context, attributes, dac.device)
+        }.getOrDefault(AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
+        return DefaultAudioSink.Builder(context)
+            .setAudioCapabilities(capabilities)
+            .setEnableFloatOutput(true)
+            .setAudioTrackProvider { config, _, sessionId ->
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        android.media.AudioAttributes.Builder()
+                            .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build(),
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(config.encoding)
+                            .setSampleRate(config.sampleRate)
+                            .setChannelMask(config.channelConfig)
+                            .build(),
+                    )
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .setBufferSizeInBytes(config.bufferSize)
+                    .setSessionId(sessionId)
+                    .build()
+                track.setPreferredDevice(dac.device)
+                val label = UsbDacOutput.trackLabel(config.sampleRate, config.encoding)
+                _outputState.value = _outputState.value.copy(trackLabel = label)
+                Log.i(
+                    "RhineAudioOut",
+                    "usb track $label routed=${track.routedDevice?.productName} buf=${config.bufferSize}",
+                )
+                track
+            }
+            .build()
+    }
+
+    /** 换输出格式：保留会话与控制器连接，重建播放器并从原位置续播。 */
+    private fun rebuildPlayerForOutputPolicy() {
+        val session = mediaSession ?: return
+        val sourceFactory = mediaSourceFactory ?: return
+        val old = exoPlayer ?: return
+        val item = old.currentMediaItem
+        val position = old.currentPosition.coerceAtLeast(0L)
+        val playing = old.playWhenReady
+        val volume = old.volume
+        clearInterruption()
+        val next = runCatching { buildExoPlayer(sourceFactory) }.getOrElse {
+            Log.w("RhineAudioOut", "rebuild failed: ${it.message}")
+            return
+        }
+        exoPlayer = next
+        session.player = RhineForwardingPlayer(next)
+        runCatching { old.release() }
+        if (item != null) {
+            val uri = item.localConfiguration?.uri?.toString().orEmpty()
+            val key = item.localConfiguration?.customCacheKey.orEmpty()
+            // 半截流式缓存 span 的长度元数据不可信，续播 seek 会被它顶掉（Mp3Extractor 报
+            // Data size mismatch 后 Source error）。没缓存完整就整条丢掉重取；手动缓存不动。
+            if (uri.isNotBlank() && !SongCacheKeys.isSongKey(key) && !isStreamComplete(uri)) {
+                Log.i("RhineAudioOut", "rebuild drop partial span seek=$position")
+                dropStreamCacheEntry(uri)
+            }
+            runCatching {
+                next.setMediaItem(item, position)
+                next.prepare()
+                next.playWhenReady = playing
+            }
+        }
+        // 直通链路音量必须钉在 1.0，否则 PCM 被改写；退出直通要回到用户存的音量，
+        // 而不是直通期间那个 1.0。
+        next.volume = if (directOutputActive) 1f else storedVolume(this, volume)
+        refreshForegroundState()
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
@@ -418,6 +607,9 @@ class RhineMediaService : MediaSessionService() {
     override fun onDestroy() {
         clearInterruption()
         unregisterForegroundWatch()
+        mainHandler.removeCallbacks(usbRebuildTask)
+        usbDeviceCallback?.let { cb -> runCatching { audioManager()?.unregisterAudioDeviceCallback(cb) } }
+        usbDeviceCallback = null
         val session = mediaSession
         mediaSession = null
         if (session != null) {

@@ -122,6 +122,8 @@ fun DetailSheet(
     onRemoveFromPlaylist: () -> Unit = {},
     /** 歌单收藏键：平台支持歌单写操作时显示，与喜欢键同尺寸。 */
     canPlaylistAction: Boolean = false,
+    /** 歌单写失败事件：与红心同一套闪红 + 抖动，不弹字。 */
+    playlistFailEvents: SharedFlow<Unit>? = null,
     /** true = 当前歌曲已在当前歌单里，键显示为「移除」；否则为「收藏到歌单」。 */
     inCurrentPlaylist: Boolean = false,
     onSongPanelTop: (Float) -> Unit,
@@ -366,20 +368,55 @@ fun DetailSheet(
                     .size((33f * unit).dp, (35f * unit).dp)
                     .border((1f * unit).dp, colors.line),
             )
-            val playlistIconTint = if (inCurrentPlaylist) colors.amber else colors.ink
+            // 失败反馈与红心一致：图标闪红 + 横向抖动，不弹文字。
+            val plShake = remember { Animatable(0f) }
+            val plFlash = remember { Animatable(0f) }
+            LaunchedEffect(playlistFailEvents) {
+                playlistFailEvents?.collect {
+                    plShake.snapTo(0f)
+                    plFlash.snapTo(1f)
+                    coroutineScope {
+                        launch {
+                            plShake.animateTo(
+                                0f,
+                                keyframes {
+                                    durationMillis = 360
+                                    0f at 0; -5f at 45; 5f at 90; -4f at 135
+                                    4f at 180; -2f at 225; 2f at 270; 0f at 360
+                                },
+                            )
+                        }
+                        launch {
+                            plFlash.animateTo(
+                                0f,
+                                keyframes {
+                                    durationMillis = 620
+                                    1f at 0; 0.1f at 100; 1f at 200; 0.1f at 300; 1f at 400; 0f at 620
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            val playlistIconTint = lerp(
+                if (inCurrentPlaylist) colors.amber else colors.ink,
+                RhineLikeFailRed,
+                plFlash.value,
+            )
+            val playlistIconOffset = (311f + plShake.value) * unit
             if (inCurrentPlaylist) {
                 SearchPlaylistRemoveIcon(
                     color = playlistIconTint,
                     size = (15f * unit).dp,
                     strokeWidth = (1.4f * unit).dp,
-                    modifier = Modifier.offset((311f * unit).dp, ((top + 45f) * unit).dp),
+                    modifier = Modifier.offset(playlistIconOffset.dp, ((top + 45f) * unit).dp),
                 )
             } else {
                 SearchPlaylistAddIcon(
                     color = playlistIconTint,
                     size = (15f * unit).dp,
                     strokeWidth = (1.4f * unit).dp,
-                    modifier = Modifier.offset((311f * unit).dp, ((top + 45f) * unit).dp),
+                    modifier = Modifier.offset(playlistIconOffset.dp, ((top + 45f) * unit).dp),
                 )
             }
             Box(

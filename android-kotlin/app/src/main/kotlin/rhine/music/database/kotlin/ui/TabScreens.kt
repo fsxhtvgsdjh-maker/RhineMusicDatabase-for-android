@@ -49,6 +49,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -69,6 +70,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import rhine.music.database.kotlin.audio.PlaybackFailurePolicy
+import rhine.music.database.kotlin.audio.RhineMediaService
+import rhine.music.database.kotlin.audio.UsbDacOutput
 import rhine.music.database.kotlin.data.PlaylistSource
 import rhine.music.database.kotlin.data.RhineAppSettings
 import rhine.music.database.kotlin.protocol.AaMode
@@ -1710,12 +1713,35 @@ fun SettingsScreen(
                         colors = colors,
                         fonts = fonts,
                         title = "输出格式",
-                        subtitle = "跟随系统通常兼容性最好；保留源格式仅在设备直出支持时生效",
+                        subtitle = "直通按 DAC 原生采样率建轨，并关闭淡变",
                         valueLabel = settings.audioOutputPolicy.label,
                         options = AudioOutputPolicy.entries.map { it.label },
                         selectedIndex = settings.audioOutputPolicy.ordinal,
                         onSelect = { callbacks.onSelectAudioOutputPolicy(AudioOutputPolicy.entries[it]) },
                     )
+                    if (settings.audioOutputPolicy == AudioOutputPolicy.USB_DAC) {
+                        val output by RhineMediaService.outputState.collectAsState()
+                        SettingChoiceRow(
+                            colors = colors,
+                            fonts = fonts,
+                            title = "USB DAC",
+                            valueLabel = output.deviceLabel.ifBlank { UsbDacOutput.describe(UsbDacOutput.find(context)) },
+                        )
+                        SettingChoiceRow(
+                            colors = colors,
+                            fonts = fonts,
+                            title = "当前输出",
+                            valueLabel = output.trackLabel.ifBlank {
+                                if (output.direct) "等待起播" else "未直通（回落系统链路）"
+                            },
+                        )
+                        SettingChoiceRow(
+                            colors = colors,
+                            fonts = fonts,
+                            title = "直通说明",
+                            valueLabel = "非 UAC 直连，不保证 bit-perfect",
+                        )
+                    }
                     if (settings.platform != MusicPlatform.LOCAL && settings.platform != MusicPlatform.SIREN) {
                         SettingDropdownRow(
                             colors = colors,
@@ -1788,14 +1814,23 @@ fun SettingsScreen(
                         selectedIndex = if (settings.keepListOnSwitch) 0 else 1,
                         onSelect = { callbacks.onSelectKeepListOnSwitch(it == 0) },
                     )
-                    SettingStepperRow(
-                        colors = colors,
-                        fonts = fonts,
-                        title = "音量",
-                        valueLabel = "${(settings.volume.coerceIn(0f, 1f) * 100).toInt()}%",
-                        onDecrement = { callbacks.onStepVolume(-10) },
-                        onIncrement = { callbacks.onStepVolume(10) },
-                    )
+                    if (RhineMediaService.directOutputActive) {
+                        SettingChoiceRow(
+                            colors = colors,
+                            fonts = fonts,
+                            title = "音量",
+                            valueLabel = "100%（直通锁定，用手机硬件音量）",
+                        )
+                    } else {
+                        SettingStepperRow(
+                            colors = colors,
+                            fonts = fonts,
+                            title = "音量",
+                            valueLabel = "${(settings.volume.coerceIn(0f, 1f) * 100).toInt()}%",
+                            onDecrement = { callbacks.onStepVolume(-10) },
+                            onIncrement = { callbacks.onStepVolume(10) },
+                        )
+                    }
                     SettingDropdownRow(
                         colors = colors,
                         fonts = fonts,

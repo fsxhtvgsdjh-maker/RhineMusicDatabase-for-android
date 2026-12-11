@@ -188,3 +188,48 @@ fun LikeToastHost(colors: RhineColors, fonts: RhineFonts, modifier: Modifier = M
         }
     }
 }
+
+
+/** 居中提示事件总线：只在反复失败后给出原因，平时不弹字。 */
+object CenterNoticeEvents {
+    private val _events = MutableSharedFlow<String>(extraBufferCapacity = 2)
+    val events: SharedFlow<String> = _events
+
+    fun emit(text: String) {
+        _events.tryEmit(text)
+    }
+}
+
+/** 屏幕正中的短提示：淡入停留后淡出，不拦截点击。 */
+@Composable
+fun CenterNoticeHost(colors: RhineColors, fonts: RhineFonts, modifier: Modifier = Modifier) {
+    var text by remember { mutableStateOf<String?>(null) }
+    val alpha = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        CenterNoticeEvents.events.collect { incoming ->
+            text = incoming
+            alpha.snapTo(0f)
+            alpha.animateTo(1f, tween(160))
+            kotlinx.coroutines.delay(2400)
+            alpha.animateTo(0f, tween(260))
+            text = null
+        }
+    }
+    val current = text ?: return
+    Box(
+        modifier = modifier
+            .graphicsLayer { this.alpha = alpha.value }
+            .widthIn(max = 300.dp)
+            .background(colors.surface.copy(alpha = 0.96f))
+            .border(0.8.dp, colors.line)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        Text(
+            text = current,
+            color = colors.ink,
+            fontFamily = fonts.regular,
+            fontSize = 12.sp,
+            lineHeight = 18.sp,
+        )
+    }
+}
