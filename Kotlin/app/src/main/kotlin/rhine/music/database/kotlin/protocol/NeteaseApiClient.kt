@@ -275,6 +275,8 @@ class NeteaseApiClient(
                 platform = MusicPlatform.NETEASE,
                 subscribed = item.optBoolean("subscribed", false),
                 special = specialType != 0,
+                // 收藏来的歌单服务端只读，增删曲目一律失败。
+                accountPlaylist = !item.optBoolean("subscribed", false),
             )
         }
         out

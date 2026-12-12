@@ -3,7 +3,7 @@
 **基于莱茵生命终端的音乐面板（Android 竖屏 · 纯 Kotlin + Jetpack Compose 重写版）**
 
 > [!NOTE]
-> **移植与上游来源声明**：本项目基于上游 **[MikeQu223/Rhine-Music-Database](https://github.com/MikeQu223/Rhine-Music-Database)**（`v1.3.25`）针对 **Android 手机竖屏场景**重写与增强。当前发布线为 **`RMDKOTLIN V2.2`（versionCode 132）**，源码在 [`android-kotlin/`](android-kotlin/)，包名 `com.rmdkotlin.app`。仓库完整保留原项目 [MIT License](LICENSE) 及相关参考项目版权声明；Windows / macOS / Linux / iOS 原版发布请前往上游仓库获取。
+> **移植与上游来源声明**：本项目基于上游 **[MikeQu223/Rhine-Music-Database](https://github.com/MikeQu223/Rhine-Music-Database)**（`v1.3.25`）针对 **Android 手机竖屏场景**重写与增强。当前已发布版本为 **`RMDKOTLIN V2.3`（versionCode 133）**，仓库内开发线为 **`V2.4`（versionCode 134）**，源码在 [`android-kotlin/`](android-kotlin/)，包名 `com.rmdkotlin.app`。仓库完整保留原项目 [MIT License](LICENSE) 及相关参考项目版权声明；Windows / macOS / Linux / iOS 原版发布请前往上游仓库获取。
 >
 > 仓库同时保留上游 Qt 6 / QML / C++ 实现（`Qt/`、`CMakeLists.txt`、`scripts/build-android.cjs`，历史发布线 `RMD4A.V1.3.33`）作为对照与资源来源；**当前 Android 正式包由 Kotlin 工程产出**。
 >
@@ -19,7 +19,17 @@
 
 ## Android 分支改动说明
 
-### `V2.2`（当前）
+### `V2.4`（当前开发线）
+
+- **载入歌单后回到资料库，停在「我的歌单」栏并高亮它**：此前载入歌单只会把资料库留在原栏（甚至被「搜索结果」栏顶掉），现在统一落到「我的歌单」——该栏在「设置 → 04 资料库显示 → 第 2 栏」选「我的歌单」时可见；没有这一栏时才会避开会被歌单顶掉的搜索结果栏。网易云 / QQ / 酷狗 / 波点四个平台均已实测通过。
+- **发现页版式对齐上游 iOS / 窄屏实现**（上游 `Qt/src/ResponsiveHudPages.cpp`）：页眉换成终端页眉（`RHINE LAB` / `AUDIO TERMINAL` / `RL–004` + 琥珀编号块 + `DISCOVER / 音乐观察` + 通栏细线）并固定不随内容滚走；精选卡按上游重排（80×80 封面右置、标题宽 162、纯墨字「▶ 全部」）；双列网格改为 144 封面 + 封面右侧序号条 + 行距 196；工具 chip 补上选中态；标签行随内容滚动。Android 独有的收藏心形、加载更多与分类选择器全部保留。
+
+### `V2.3`
+
+- **USB DAC 直通输出**：检测到外接 USB DAC 时走原生 PCM 直通，绕过系统重采样。
+- **歌单曲目编辑修复**：详情页从歌单移除歌曲的链路修正。
+
+### `V2.2`
 
 - **歌曲详情页新增歌单键**：与喜欢键同尺寸并排。当前歌曲不在当前歌单时显示「收藏到歌单」，点击选择目标歌单；已在歌单里时显示「移除该歌曲」，点击直接移出。删曲支持网易云与酷狗。
 - **设置二级菜单不再闪**：过渡容器改为占满视口、滚动放进每一页（高度恒定，不再有两页半透明叠加发暗），动画放慢到 400ms 并带方向；去掉「返回设置」行，返回统一走系统返回键 / 手势。
@@ -58,24 +68,28 @@
 
 ## 界面预览
 
-以下为 Android 端竖屏实机截图：
+以下为 Android 端竖屏实机截图（V2.4 开发线，均取自 MuMu 模拟器 1216×2688 实跑）：
 
 <table>
   <tr>
     <td width="50%"><img src="Assets/previews/android_archive.png" alt="音乐资料库与 3D 档案" /></td>
-    <td width="50%"><img src="Assets/previews/android_detail.png" alt="歌曲详情与 3D 唱片盒" /></td>
+    <td width="50%"><img src="Assets/previews/android_discover.png" alt="发现页：精选档案与榜单" /></td>
   </tr>
   <tr>
     <td align="center"><strong>音乐资料库（3D 档案）</strong></td>
-    <td align="center"><strong>歌曲详情与播放控制</strong></td>
+    <td align="center"><strong>发现页 · 精选与榜单</strong></td>
   </tr>
   <tr>
+    <td width="50%"><img src="Assets/previews/android_detail.png" alt="歌曲详情与 3D 唱片盒" /></td>
     <td width="50%"><img src="Assets/previews/android_lyrics.png" alt="同步歌词界面" /></td>
-    <td width="50%"><img src="Assets/previews/android_settings.png" alt="面板设置页" /></td>
   </tr>
   <tr>
+    <td align="center"><strong>歌曲详情与播放控制</strong></td>
     <td align="center"><strong>同步歌词界面</strong></td>
-    <td align="center"><strong>面板与音频设置</strong></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="Assets/previews/android_settings.png" alt="面板设置页" /></td>
+    <td width="50%" align="center"><strong>面板与音频设置</strong><br /><br /><strong>▶ 介绍视频</strong><br /><a href="Assets/previews/rmdkotlin-promo.mp4">RMDKOTLIN V2.4 介绍视频（MP4 · 720×1600）</a></td>
   </tr>
 </table>
 
@@ -83,7 +97,7 @@
 
 ## 下载与安装
 
-请前往本仓库 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载 `RMDKOTLIN.V2.2-android-arm64-v8a-signed.apk` 侧载安装。
+请前往本仓库 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载 `RMDKOTLIN.V2.3-android-arm64-v8a-signed.apk` 侧载安装。
 
 - **系统要求**：Android 9.0（API 28）及以上、`arm64-v8a` 架构、支持 OpenGL ES 3.0+。
 - **音频后端**：Media3 / ExoPlayer 输出，`RhineMediaService` 前台媒体服务维护通知栏卡片、锁屏元数据与音频焦点调度。
@@ -103,6 +117,7 @@
 - [x] 歌曲 / 专辑 / 歌单 / 歌手检索与分页；酷狗搜索联想
 - [x] 扫码、账号密码、短信验证码登录
 - [x] 发现页：排行榜、每日推荐、新专辑、分类歌单、雷达歌单、我的歌单、收藏歌单、历史（按平台裁剪）
+- [x] 发现页版式对齐上游 iOS / 窄屏实现：终端页眉、精选档案卡、双列封面网格、工具 chip 选中态
 - [ ] 云盘、电台、MV 浮窗
 - [ ] 音乐下载
 
@@ -111,6 +126,7 @@
 - [x] 网易云：新建 / 重命名 / 删除 / 加歌 / 删曲 / 收藏
 - [x] 酷狗：新建 / 重命名 / 删除 / 加歌 / 删曲 / 收藏公开歌单
 - [x] 歌单曲目正序 / 倒序切换
+- [x] 载入歌单后回到资料库，停在「我的歌单」栏并高亮它（网易云 / QQ / 酷狗 / 波点均已实测）
 - [x] 单曲喜欢 / 取消喜欢（不支持服务端写入的平台落本地收藏）
 - [ ] QQ / 波点歌单写操作
 
@@ -121,6 +137,7 @@
 - [x] 切歌 / 暂停 / 恢复淡入淡出与输出增益
 - [x] 手动缓存与「导出已缓存音乐」，独立配额
 - [x] 加载失败自动重试与回退已缓存
+- [x] USB DAC 直通输出（外接 DAC 时绕过系统重采样）
 - [x] 网易云听歌时长上报（播放状态 + 明细日志）
 
 ### 评论
@@ -139,6 +156,7 @@
 ### 界面与系统
 
 - [x] 竖屏 3D 光盘盒 / 唱片 / 资料库交互，莱茵与透明两套场景主题
+- [x] 资料库栏位可配置（第 1~4 栏与搜索栏内容），每个栏位对应 3D 机架上一栏
 - [x] 设置二级菜单、界面大小无级调节、CD 盒正面图集高低分辨率
 - [x] 界面切换动画与「减少动效」开关
 - [x] 亮色 / 暗色 / 跟随系统

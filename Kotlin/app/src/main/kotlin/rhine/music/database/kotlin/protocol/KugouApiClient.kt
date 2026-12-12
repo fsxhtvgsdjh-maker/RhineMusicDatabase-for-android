@@ -473,6 +473,13 @@ class KugouApiClient(
     suspend fun fetchCloudPlaylistTracks(listId: String): List<MusicTrack> = withContext(Dispatchers.IO) {
         if (!hasCredential()) return@withContext emptyList()
         ensureDeviceId()
+        if (cloudRowsById[listId.trim()] == null) fetchCloudPlaylists()
+        val row = cloudRowsById[listId.trim()]
+        // 收藏副本在云端只是引用，get_list_all_file_v3 对它永远返回 count=0，
+        // 必须回到原歌单的 global_collection_id 走公开歌单接口。
+        if (row?.collected == true) {
+            return@withContext fetchCollectedPlaylistTracks(row.originId)
+        }
         val out = ArrayList<MusicTrack>()
         val seen = HashSet<String>()
         var page = 1
@@ -504,13 +511,60 @@ class KugouApiClient(
             val rows = parseCloudTracks(resp)
             Log.i(
                 "RhineKugou",
-                "cloudTracks list=$listId page=$page status=${resp.optInt("status", -1)} code=${resp.optInt("error_code", 0)} rows=${rows.size}",
+                "cloudTracks list=$listId page=$page status=${resp.optInt("status", -1)} code=${resp.optInt("error_code", 0)} rows=${rows.size} noFileId=${rows.count { it.fileId.isBlank() }}",
             )
             if (rows.isEmpty()) break
             val before = out.size
             rows.forEach { if (seen.add(it.id)) out += it }
             if (rows.size < CLOUD_TRACK_PAGE_SIZE || out.size == before) break
             page++
+        }
+        out
+    }
+
+    /**
+     * 收藏歌单取轨：走原歌单的 `/pubsongs/v2/get_other_list_file_nofilt`（global_collection_id）。
+     *
+     * 云歌单接口对收藏副本返回空，这里按 begin_idx 翻页取全。
+     */
+    suspend fun fetchCollectedPlaylistTracks(globalId: String): List<MusicTrack> = withContext(Dispatchers.IO) {
+        val id = globalId.trim()
+        if (id.isEmpty()) return@withContext emptyList()
+        val out = ArrayList<MusicTrack>()
+        val seen = HashSet<String>()
+        var begin = 0
+        while (begin < CLOUD_TRACK_PAGE_SIZE * CLOUD_TRACK_MAX_PAGES) {
+            val resp = runCatching {
+                androidGet(
+                    "/pubsongs/v2/get_other_list_file_nofilt",
+                    mapOf(
+                        "area_code" to "1",
+                        "begin_idx" to begin.toString(),
+                        "plat" to "1",
+                        "type" to "1",
+                        "mode" to "1",
+                        "personal_switch" to "1",
+                        "extend_fields" to "abtags,hot_cmt,popularization",
+                        "pagesize" to CLOUD_TRACK_PAGE_SIZE.toString(),
+                        "global_collection_id" to id,
+                    ),
+                )
+            }.getOrElse {
+                Log.i("RhineKugou", "collectedTracks EX=${it.javaClass.simpleName}: ${it.message}")
+                break
+            }
+            val data = resp.optJSONObject("data")
+            val arr = data?.optJSONArray("info") ?: data?.optJSONArray("songs") ?: data?.optJSONArray("lists")
+            Log.i(
+                "RhineKugou",
+                "collectedTracks id=$id begin=$begin status=${resp.optInt("status", -1)} code=${resp.optInt("error_code", 0)} rows=${arr?.length() ?: 0}",
+            )
+            if (arr == null || arr.length() == 0) break
+            val rows = parseCloudTrackRows(arr).ifEmpty { parseMobileCdnDetailSongs(arr) }
+            val before = out.size
+            rows.forEach { if (seen.add(it.id)) out += it }
+            if (arr.length() < CLOUD_TRACK_PAGE_SIZE || out.size == before) break
+            begin += arr.length()
         }
         out
     }
@@ -1136,6 +1190,11 @@ class KugouApiClient(
             ?: data?.optJSONArray("info")
             ?: data?.optJSONArray("files")
             ?: return emptyList()
+        return parseCloudTrackRows(arr)
+    }
+
+    private fun parseCloudTrackRows(arr: JSONArray?): List<MusicTrack> {
+        if (arr == null) return emptyList()
         val out = ArrayList<MusicTrack>(arr.length())
         for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue
@@ -2473,6 +2532,8 @@ internal fun kugouWriteError(resp: JSONObject, fallback: String): String {
     return when {
         code in KUGOU_AUTH_EXPIRED_CODES -> "酷狗登录已过期，请重新登录（$code）"
         code == 20028 -> "酷狗要求在官方客户端完成验证（$code）"
+        // 收藏来的歌单是引用副本，服务端不允许改它的曲目。
+        code == 30205 -> "收藏的歌单不能增删曲目，请先另存为自己的歌单"
         resp.optString("message").isNotBlank() -> resp.optString("message")
         code != 0 -> "$fallback（error_code=$code）"
         else -> fallback

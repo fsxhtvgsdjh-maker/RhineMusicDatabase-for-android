@@ -71,6 +71,7 @@ Thumbs.db
 
 # Kotlin 原生版构建与本地环境产物
 /android-kotlin/.gradle/
+/android-kotlin/.workbuddy/
 /android-kotlin/.cxx/
 /android-kotlin/local.properties
 /android-kotlin/**/build/

@@ -56,13 +56,16 @@ class RhineAudioPlayer(context: Context) {
     /** 播放错误（可读文案）。 */
     var onPlaybackError: ((message: String) -> Unit)? = null
 
-    /** 输出音量 0f..1f，作用到播放控制器。 */
+    /** 输出音量 0f..1f，作用到播放控制器；USB DAC 直通下钉死 1.0，交给硬件音量。 */
     var volume: Float
         get() = volumeValue
         set(value) {
             volumeValue = value.coerceIn(0f, 1f)
-            runCatching { mediaController?.setVolume(volumeValue) }
+            runCatching { mediaController?.setVolume(effectiveVolume()) }
         }
+
+    private fun effectiveVolume(): Float =
+        if (RhineMediaService.directOutputActive) 1f else volumeValue
 
     val isPlaying: Boolean
         get() = mediaController?.isPlaying == true
@@ -121,7 +124,7 @@ class RhineAudioPlayer(context: Context) {
                             runCatching { onPlaybackError?.invoke(message) }
                         }
                     })
-                    runCatching { ctrl.setVolume(volumeValue) }
+                    runCatching { ctrl.setVolume(effectiveVolume()) }
                     pendingMedia?.let { req ->
                         pendingMedia = null
                         dispatchPlay(ctrl, req)

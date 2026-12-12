@@ -1,6 +1,6 @@
 # 交接文档 · RMDKOTLIN（android-kotlin）
 
-> 更新时间：2026-12-11 12:25
+> 更新时间：2026-12-13 01:20
 > 工作区：`E:/antigravity/upstream-v1.3.25/android-kotlin`（仓库根 `E:/antigravity/upstream-v1.3.25`）
 
 ---
@@ -28,11 +28,54 @@ V2.0 修掉酷狗云歌单「拉不到歌单 / 无法收藏 / 新建后不刷新
 并补上酷狗歌单收藏 / 取消收藏的写接口（`/pubsongs/v2/get_other_list_file_nofilt` + `/cloudlist.service/v5/add_list` type=1，
 取消收藏删云歌单里的副本 listid）。已在 MuMu 模拟器验证：我的歌单 / 收藏歌单正常列出、新建歌单成功、
 取轨成功、公开歌单收藏成功。
+V2.3 新增 USB DAC 直通输出（按设备自报能力协商采样率，切换输出格式热重建播放器并续播）与歌单曲目编辑修复；
+V2.4 修掉「载入歌单后回到资料库不落在『我的歌单』栏」的问题，并把发现页版式对齐上游 iOS / 窄屏实现
+（终端页眉、精选档案卡、双列封面网格、工具 chip 选中态）。V2.4 已出正式包，**尚未打标签发布**。
 **下一步是 Vulkan 后端（尚未开始，有架构前提待决策）与背景架降级着色（见 4.3）**。
 
 ---
 
 ## 2. 本轮已完成
+
+### 2.0 V2.4（2026-12-13）资料库落点修复 + 发现页对齐上游 iOS 版式（**已出包，未发布**）
+
+- 版本号提升到 versionCode **134** / versionName **`V2.4`**。
+- **载入歌单后回到资料库，停在「我的歌单」栏并高亮它**（用户提出的问题）：
+  - 复现（MuMu 1216×2688）：资料库停在「收藏歌单」时，从发现页载入歌单，回到资料库仍停在「收藏歌单」；
+    搜索栏处于「搜索结果」模式时还会被歌单内容顶掉。
+  - 根因：`openPlaylist` 与发现页 `openInArchive` 只在「搜索栏 = 搜索结果」时把归档键设成 `ArchiveSlotKey.LANE2`，
+    而 LANE2 的标题随设置变化（第 2 栏 = 每日推荐 / 我的歌单 / 隐藏），所以载入歌单后既不落在「我的歌单」，
+    也没有稳定落点。
+  - 修复：新增 `ui/ArchiveSlotRouting.kt` → `archiveSlotAfterPlaylistLoad(tabs, current, searchSlotIsResults)`：
+    「我的歌单」栏（`dataSource == "my_playlists"`）可见时优先落在它；没有这一栏时，
+    只有「搜索结果」栏会被顶掉才换栏，其余情况留在原栏。搜索页 / 歌单管理 / 发现页三条载入路径统一走这条规则。
+  - 单测：`ArchiveSlotRoutingTest`（落在我的歌单 / 没有该栏时留在原栏 / 搜索栏两种模式）。
+  - 实测：酷狗、网易云、QQ、波点四个平台分别载入公开歌单，资料库均回到并高亮「我的歌单」。
+- **发现页版式对齐上游 iOS / 窄屏实现**（上游依据 `Qt/src/ResponsiveHudPages.cpp` 的 `ResponsiveHudLayout::discover`、
+  `Qt/src/ResponsiveHudLayout.cpp` 的终端页眉分支）：
+  - 页眉换成上游终端页眉（`RHINE LAB` 17pt bold + `AUDIO TERMINAL` 7pt + 右上 `RL–004`、大标题 23pt demibold、
+    琥珀底墨字 `01` 编号块 + `DISCOVER / 音乐观察`、0.6pt 通栏细线），并移出 LazyColumn，固定不随内容滚走。
+  - 精选档案卡：标题宽 236 → 162、封面 80×80 右置到 x=259、「▶ 全部」由墨底徽章改成纯墨字。
+  - 双列网格：卡 169×208 → 169×186，封面 169×169 → 144×144，序号由覆盖角标改成封面右侧的 muted 序号条，
+    标题 y+177 → y+153（宽 104），艺术家 y+173，行距 218 → 196。
+  - 工具 chip 补选中态（raised 底 + ink 字）；分类页 chip 常驻，点击可开合分类选择器。
+  - 列表行：标题宽 198、心形命中区 252..296、「▶ 全部」按上游文字 x=309 / 命中区 302..373，三者不重叠。
+  - 标签行改为随内容滚动（对齐上游，不吸顶）；收藏心形、加载更多、分类选择器、封面缓存全部保留。
+  - 根 composable `RhineDatabaseApp` 未增加任何参数；发现页只在独立宿主 `DiscoverTabHost` 内改了 chip 分支。
+- **README 重做**：截图换成 V2.4 实机图（资料库 / 发现 / 详情 / 歌词 / 设置），补齐「已实现项目」清单，
+  新增介绍视频入口（`Assets/previews/rmdkotlin-promo.mp4`）。
+- 单测 **137 项 0 失败**；正式包 `output/RMDKOTLIN.V2.4-android-arm64-v8a-signed.apk`
+  （66,289,394 字节，SHA-256 `e571af39…ddd4802`，签名 `CN=RMDKOTLIN`，证书 SHA-256 `2936b1d9…e3d70a`）。
+- **未发布**：等用户确认后再打标签、建 GitHub Release 并推送。
+
+### 2.0 V2.3（2026-12-11）USB DAC 直通 + 歌单曲目编辑修复（已发布）
+
+- 输出格式新增「USB DAC 直通」：按 `AudioDeviceInfo` 自报能力协商采样率，AudioTrack 钉到 DAC 上，
+  不挂淡变、音量锁 100%，插拔自动重协商。仍走 AudioTrack（非 UAC 直连），界面明确标注不保证 bit-perfect。
+- 切换输出格式改为热重建播放器并续播，不再要求重启应用；重建前丢弃半截流式缓存 span，
+  避免 seek 越界导致 Source error。
+- 歌单修复：删末尾曲目后选中项未随列表收缩夹紧（详情页被弹回第一首）；酷狗收藏歌单改走原歌单公开接口取轨
+  （云歌单接口对收藏副本恒返回空）；只读歌单不再显示必然失败的删曲键，网易云补齐 `accountPlaylist` 标记。
 
 ### 2.0 V2.2（2026-12-11）详情页歌单键 + 设置二级菜单交互修复（已发布）
 
@@ -758,7 +801,18 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 
 ### 4.4 正式包状态
 
-**V2.2（versionCode 132）**：
+**V2.4（versionCode 134）**：
+- Release：`output/RMDKOTLIN.V2.4-android-arm64-v8a-signed.apk`（66,289,394 字节，release 签名
+  `CN=RMDKOTLIN, OU=Rhine Lab, O=Rhine Lab, C=CN`，证书 SHA-256 `2936b1d9…e3d70a`，可直接覆盖升级；
+  包 SHA-256 `e571af3939003d350a48873470bf43955beaeb71c232652b01ab9dc05ddd4802`）。
+- 全量单测 137 项 0 失败；已在 MuMu 模拟器逐平台验证（酷狗 / 网易云 / QQ / 波点）。
+- **尚未上传 GitHub Release**（等用户确认后打标签发布）。
+
+**V2.3（versionCode 133）**：
+- Release：`output/RMDKOTLIN.V2.3-android-arm64-v8a-signed.apk`（66,273,010 字节，已上传 GitHub Release `V2.3`，
+  资产名 `RMDKOTLIN.V2.3-android-arm64-v8a-signed.apk`）。
+
+**V2.2（versionCode 132）**:
 - Debug：`output/RMDKOTLIN.V2.2-debug.apk`（96,418,557 字节，
   包 SHA-256 `a5cd9df4fec7c83e8b224d4374e5df43f634f42b75b7be9b225da7b843e0f31f`）。
 - Release：`output/RMDKOTLIN.V2.2-android-arm64-v8a-signed.apk`（66,256,626 字节，release 签名
@@ -812,6 +866,15 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 - 仍可继续核对的点（不影响当前功能）：`mid` 的真实算法（插件用 `KUGOU_API_MID` + WebGL 指纹，不是 md5(guid)）、
   登录响应带回来的完整 Cookie 集合。
 ---
+
+### 4.6 已知问题（V2.4 实测发现，未修）
+
+- **酷狗「搜索结果 → 歌单」里的公开歌单取不到曲目**：点歌单行会弹「歌单『xxx』暂无可播曲目」，
+  停在搜索页不跳转。同一平台在发现页的榜单（TOP500 / 飙升榜）取轨正常，网易云同一路径也正常，
+  所以问题在酷狗**搜索结果返回的歌单 id 与取轨接口不匹配**（榜单走 listid，搜索结果可能是 specialid / 另一套 id）。
+  待查：`KugouApiClient` 里搜索歌单与 `fetchPlaylistTracks` 的入参约定。
+- 载入歌单的落点修复只在该栏**确实可见**时生效：资料库第 2 栏若不是「我的歌单」，
+  载入歌单后仍留在原栏（见 `archiveSlotAfterPlaylistLoad` 的单测）。
 
 ## 5. 关键坑（踩过的，别再踩）
 
@@ -1127,10 +1190,27 @@ cp app/build/outputs/apk/release/app-release.apk \
 
 ---
 
+### 7.18 本轮（V2.4）改动文件清单
+
+| 文件 | 改动 |
+| --- | --- |
+| `app/build.gradle.kts` | versionCode 133 → 134，versionName `V2.3` → `V2.4` |
+| `app/src/main/kotlin/rhine/music/database/kotlin/ui/ArchiveSlotRouting.kt` | **新增**：载入歌单后资料库的落点规则 |
+| `app/src/main/kotlin/rhine/music/database/kotlin/MainActivity.kt` | `openPlaylist` 与发现页 `openInArchive` 改用落点规则；发现页分类 chip 常驻；根 composable 未加参数 |
+| `app/src/main/kotlin/rhine/music/database/kotlin/ui/DiscoverScreen.kt` | 发现页版式对齐上游窄屏实现（终端页眉、精选卡、双列网格、chip 选中态、命中区） |
+| `app/src/test/kotlin/rhine/music/database/kotlin/ArchiveSlotRoutingTest.kt` | **新增**：落点规则单测 3 项 |
+| `HANDOVER.md` | 进度更新到 V2.4 |
+| `../README.md` | 截图、已实现项目清单、版本说明、介绍视频入口 |
+| `../Assets/previews/android_*.png` | V2.4 实机截图（资料库 / 发现 / 详情 / 歌词 / 设置） |
+| `../Assets/previews/rmdkotlin-promo.mp4` | **新增**：V2.4 介绍视频 |
+
 ## 8. 手机上的当前状态
 
-- `com.rmdkotlin.app`（RMDKOTLIN **V1.1.8**，versionCode 118，已覆盖安装、数据与登录态保留）：
-  平台 = **QQ 音乐**（已登录 929904317），音质 = 无损 SQ，抗锯齿 = 关闭，渲染分辨率 = 85%，
-  **实时性能诊断面板 = 显示**（剖析/对比时打开的，不需要可关）；手动缓存上限 = 1024 MiB。
-  红心实测：QQ 单曲「연애의 조건 (LOVE OPTIONS)」经过「加 → 重启 → 取消」后当前为**未喜欢**。
+- **模拟器（MuMu，`127.0.0.1:16384`，1216×2688）**：`com.rmdkotlin.app` = **V2.4（versionCode 134）**，
+  音质 = 无损 SQ，抗锯齿 = 关闭，渲染分辨率 = 85%。本轮测试期间把资料库第 2 栏改成了「我的歌单」
+  （用来复现落点问题），收尾已改回「每日推荐」；切回「我的歌单」的位置：设置 → 04 资料库显示 → 第 2 栏。
+  登录态：酷狗（酷狗用户 2642578334，账号内 0 个歌单）。
+- **真机（MI 5s Plus，`ccb073de`）**：当前 **不在线**（adb 设备列表里没有）。最近一次记录是
+  `com.rmdkotlin.app` = V1.1.8（versionCode 118）、平台 = QQ 音乐（已登录 929904317）、无损 SQ、
+  抗锯齿关闭、渲染分辨率 85%、手动缓存上限 1024 MiB；V1.1.8 之后的版本都还没在真机上跑过。
 - `rhine.music.database`（Qt 版 1.3.26）：它的性能面板已关闭。

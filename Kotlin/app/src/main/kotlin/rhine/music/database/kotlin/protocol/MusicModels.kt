@@ -68,6 +68,7 @@ enum class ArchiveSearchSlotMode(val id: String, val label: String, val tabTitle
 enum class AudioOutputPolicy(val id: String, val label: String) {
     SYSTEM("system", "跟随系统（推荐）"),
     SOURCE("source", "保留源格式"),
+    USB_DAC("usb_dac", "USB DAC 直通"),
     ;
 
     companion object {
