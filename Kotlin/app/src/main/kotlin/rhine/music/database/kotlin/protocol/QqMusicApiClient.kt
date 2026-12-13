@@ -201,7 +201,7 @@ class QqMusicApiClient(
                 out += MusicPlaylistSummary(
                     id = topId.toString(),
                     title = title,
-                    creator = if (updateTime.isNotBlank()) "巅峰榜单 · 更新于 $updateTime" else "QQ 音乐巅峰榜",
+                    creator = if (updateTime.isNotBlank()) "更新于 $updateTime" else "QQ 音乐榜单",
                     coverUrl = cover,
                     trackCount = totalNum,
                     platform = MusicPlatform.QQ,

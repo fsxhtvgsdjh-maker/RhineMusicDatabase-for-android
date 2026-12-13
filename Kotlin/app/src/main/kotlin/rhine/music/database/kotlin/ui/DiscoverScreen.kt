@@ -217,7 +217,7 @@ fun DiscoverScreen(
                         item {
                             DiscoverHeroCard(entries.first(), colors, fonts, coverCache, loadCover, m, onOpenEntry, onPlayEntry, favorite)
                             Spacer(Modifier.height(m.dp(16f)))
-                            DiscoverSectionHeader("01", "音乐档案", "SELECTED / ${entries.size}", colors, fonts, m)
+                            DiscoverSectionHeader("01", tabs.firstOrNull { it.id == selectedTab }?.label ?: "音乐档案", "SELECTED / ${entries.size}", colors, fonts, m)
                             Spacer(Modifier.height(m.dp(7f)))
                         }
                         items(entries.drop(1).chunked(2)) { pair ->

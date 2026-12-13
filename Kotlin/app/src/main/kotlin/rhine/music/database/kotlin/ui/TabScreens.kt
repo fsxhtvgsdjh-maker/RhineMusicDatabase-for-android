@@ -1549,6 +1549,26 @@ fun SettingsScreen(
                     .padding(horizontal = 20.dp),
             ) {
                 Spacer(Modifier.height(14.dp))
+
+                // 横幅在所有设置分区通用：存储清理、缓存上限等操作都靠它给出反馈。
+                if (statusBanner.isNotBlank()) {
+                    Spacer(Modifier.height(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.amber.copy(alpha = 0.12f))
+                            .border(0.6.dp, colors.amber)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = statusBanner,
+                            color = colors.amber,
+                            fontFamily = fonts.regular,
+                            fontSize = 11.sp,
+                        )
+                    }
+                }
+
                 if (section == null) {
                     SettingsCategoryRow(colors, fonts, "01", "音乐平台", "ACCESS",
                         settings.platform.displayName + if (isPlatformLoggedIn) " · 已登录" else " · 未登录") { settingsSection = "access" }
@@ -1574,25 +1594,6 @@ fun SettingsScreen(
                         versionLabel) { settingsSection = "update" }
                     SettingsCategoryRow(colors, fonts, "12", "项目与开源参考", "PROJECT",
                         "上游仓库与许可证") { settingsSection = "project" }
-                }
-
-                // 横幅在所有设置分区通用：存储清理、缓存上限等操作都靠它给出反馈。
-                if (statusBanner.isNotBlank()) {
-                    Spacer(Modifier.height(10.dp))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(colors.amber.copy(alpha = 0.12f))
-                            .border(0.6.dp, colors.amber)
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                    ) {
-                        Text(
-                            text = statusBanner,
-                            color = colors.amber,
-                            fontFamily = fonts.regular,
-                            fontSize = 11.sp,
-                        )
-                    }
                 }
 
                 if (section == "access") {
