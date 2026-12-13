@@ -1975,9 +1975,12 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 val surgeId = charts.pickChartId("飙升") ?: "6666"
                 runCatching { kugouHotTracks = kugouClient.fetchRankTracks(hotId, 30) }
                 runCatching { kugouSurgeTracks = kugouClient.fetchRankTracks(surgeId, 30) }
-                // 「喜欢」栏以云端「我喜欢」歌单为准：读到就直接用服务端 id 覆盖本地红心，重装后图标也能填满。
-                kugouLikedTracks = kugouClient.fetchLikedTracks().getOrElse { kugouLikedTracks }
-                likedKeys = likedStore.mergePlatform(MusicPlatform.KUGOU.id, kugouLikedTracks.map { it.id })
+                // 「喜欢」栏以云端「我喜欢」歌单为准：只有读成功才用服务端 id 覆盖本地红心，
+                // 读失败（未登录 / 断网）保留上一份，避免一次失败把本地红心清空。
+                kugouClient.fetchLikedTracks().onSuccess { liked ->
+                    kugouLikedTracks = liked
+                    likedKeys = likedStore.mergePlatform(MusicPlatform.KUGOU.id, liked.map { it.id })
+                }
             }
 
             MusicPlatform.BODIAN -> scope.launch {

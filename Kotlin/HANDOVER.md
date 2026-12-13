@@ -64,6 +64,7 @@ V2.8 已出正式包，**尚未打标签发布**。
 - 目标歌单由 `resolveFavoriteListId()` 三级定位：官方 `is_def=2`「我喜欢」→ 同名自建 → 新建；纯函数 `pickFavoriteListId` 有 5 条单测。
 - 新增 `fetchLikedTracks(): Result<List<MusicTrack>>`（区分「读到 0 首」与「没读到」）；`tracksForTab` 的 KUGOU 分支加 `"liked" -> kugouLikedTracks`，**去掉热歌兜底**。
 - `parseCloudPlaylists` 增加逐行 `cloudRow` 诊断日志（listid / type / is_def / 名称 / 数量）。
+- 读失败不清空本地红心：`fetchLikedTracks()` 用 `Result` 表达失败，只在 `onSuccess` 里 `mergePlatform`（否则断网启动会拿空表覆盖本地红心）。
 
 **B. 实测得出的接口语义**
 
@@ -74,6 +75,8 @@ V2.8 已出正式包，**尚未打标签发布**。
 
 - 红心 → `addSongs status=1 code=0`；重启 → `listid=3 count=1`、`cloudTracks rows=1 noFileId=0`；
   取消 → `deleteSongs status=1 code=0`；重启 → `count=0`，**账号已复原到验证前状态**。
+- 另用检索结果曲目（`Lovesong` / Adele，音质标签 `KUGOU · 试听`）复测一遍：`addSongs status=1 code=0` → `deleteSongs status=1 code=0` → `count=0`，
+  说明写入不依赖曲目来源，`mixsongid` 缺失时服务端仍接受。
 - 全量单测 **142 项 0 失败**（新增 5 项）；截图 `Kotlin/test-e2e/evidence/shots/kugou_liked_{detail,lane,empty}.png`，详见 `TEST-REPORT-V2.8.md`。
 
 **D. 未做**
@@ -967,11 +970,11 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 
   `CN=RMDKOTLIN, OU=Rhine Lab, O=Rhine Lab, C=CN`，证书 SHA-256 `2936b1d9…e3d70a`，可直接覆盖升级；
 
-  包 SHA-256 `27CAB0505CD038B1277BC02028F04269800971A7A7706F2A708637542DD3C69B`）。
+  包 SHA-256 `1EA7D8B541B12A89648F17CDBD678046D138EEEBA0786C7259EB09F9CA1E6A6F`）。
 
 - 全量单测 142 项 0 失败；酷狗红心写入 / 取消已在真实账号完成可逆验证（`addSongs` / `deleteSongs` 均 `status=1 code=0`，验证后账号已复原），
 
-  证据见 `Kotlin/test-e2e/evidence/shots/kugou_liked_*.png` 与 `TEST-REPORT-V2.8.md`。
+  证据见 `Kotlin/test-e2e/evidence/shots/kugou_liked_*.png`（含检索曲目复测图）与 `TEST-REPORT-V2.8.md`。
 
 - **尚未上传 GitHub Release**（V2.4 ~ V2.8 均只在本地提交，不推送 / 不打标签）。
 

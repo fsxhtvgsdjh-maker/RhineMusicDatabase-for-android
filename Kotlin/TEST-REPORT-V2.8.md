@@ -31,7 +31,9 @@
 
 1. **写官方列表，不另建同名歌单**：用户选的是「合成『我喜欢』歌单写入」，但实测账号云歌单里本来就有官方「我喜欢」（`is_def=2`，`listid=3`）。写它等于写酷狗 App 本体的红心，比再造一份同名歌单更符合意图；只有在账号里**没有**官方列表时才新建同名歌单兜底。
 2. **云端为准**：`fetchLikedTracks()` 返回 `Result`，用于区分「读到 0 首」与「没读到」。读到 0 首就是真的没有喜欢的歌，该栏显示空状态（复用既有文案「暂无曲目 · 请检查网络连接或登录状态」）；读失败才保留上一份数据。
-3. **取消红心按 `fileid` 删除且幂等**：`/v4/delete_songs` 不认 hash，必须用歌单内 `fileid`；云端查不到该曲目时按成功处理，否则本地红心会卡在「已收藏」。
+3. **读失败不清空本地红心**：`fetchLikedTracks()` 用 `Result` 表达失败，`MainActivity` 只在 `onSuccess` 里 `mergePlatform`。
+   否则断网 / 未登录时启动会拿空表覆盖本地红心（交付前复核时发现，已修）。
+4. **取消红心按 `fileid` 删除且幂等**：`/v4/delete_songs` 不认 hash，必须用歌单内 `fileid`；云端查不到该曲目时按成功处理，否则本地红心会卡在「已收藏」。
 
 ## 4. 接口语义实证（`is_def` 的真实含义）
 
@@ -66,7 +68,15 @@
 | 8 | 空列表渲染 | 截图 `kugou_liked_empty.png`（`00 / 00` + 「暂无曲目 · 请检查网络连接或登录状态」） | 没有热歌兜底，空栏文案正常 |
 
 产物：`output/RMDKOTLIN.V2.8-android-arm64-v8a-signed.apk`（66,289,394 字节，release 签名，可直接覆盖升级；
-包 SHA-256 `27CAB0505CD038B1277BC02028F04269800971A7A7706F2A708637542DD3C69B`）。
+包 SHA-256 `1EA7D8B541B12A89648F17CDBD678046D138EEEBA0786C7259EB09F9CA1E6A6F`）。
+
+另用**检索结果**里的曲目复测了一遍（`Lovesong` / Adele / `21 (Explicit)`，音质标签 `KUGOU · 试听`，字段形态与榜单曲目不同）：
+
+- 红心 → `18:34:06.737 addSongs status=1 code=0`；
+- 取消 → `18:34:11.759 cloudTracks list=3 rows=1 noFileId=0` + `18:34:11.891 deleteSongs status=1 code=0`；
+- 重启 → `18:34:20.490 cloudRow listid=3 ... count=0`，账号再次复原。
+
+说明写入链路不依赖曲目来自哪一类列表（榜单 / 检索），也说明 `mixsongid` 缺失时服务端仍接受该曲目。
 
 ## 6. 证据截图
 
@@ -75,6 +85,7 @@
 | `test-e2e/evidence/shots/kugou_liked_detail.png` | 详情页，红心已填充（服务端写入后） |
 | `test-e2e/evidence/shots/kugou_liked_lane.png` | 资料库「喜欢的歌曲」栏 = 云端那 1 首 |
 | `test-e2e/evidence/shots/kugou_liked_empty.png` | 取消红心后的空状态 |
+| `test-e2e/evidence/shots/kugou_liked_search.png` | 检索结果曲目也能正常红心（复测用） |
 
 ## 7. 未做 / 遗留
 
