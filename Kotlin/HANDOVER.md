@@ -1,6 +1,6 @@
 # 交接文档 · RMDKOTLIN（android-kotlin）
 
-> 更新时间：2026-12-13 18:50
+> 更新时间：2026-12-13 19:40
 > 工作区：`E:/antigravity/upstream-v1.3.25/android-kotlin`（仓库根 `E:/antigravity/upstream-v1.3.25`）
 
 ---
@@ -53,11 +53,44 @@ V2.9 已出正式包，**尚未打标签发布**。
 
 V2.10 修掉 V2.7 报告 §7 的 D6（网易云发现页首标签名为「推荐歌单」、内容却是账号歌单）与 D7（发现页载入歌单没有「已载入歌单」横幅）：首标签取数提成 `discoverPlaylistsFor()` 并改成推荐优先，载入歌单横幅统一放进 `openCustomColumn`。
 V2.10 已出正式包，**尚未打标签发布**。
+
+V2.11 删掉了发现页的「雷达歌单」标签（只保留网易云）：QQ / 酷狗 / 波点没有私人雷达接口，原来用榜单顶替，「雷达歌单」与「排行榜」内容完全一样；用户 2026-12-13 拍板「没有就删掉」。
+V2.11 已出正式包，**尚未打标签发布**。
 **下一步是 Vulkan 后端（尚未开始，有架构前提待决策）与背景架降级着色（见 4.3）**。
 
 ---
 
 ## 2. 本轮已完成
+
+### 2.5 V2.11（2026-12-13）发现页「雷达歌单」标签（**已出包，未发布**）
+
+- 版本号 versionCode **141** / versionName **`V2.11`**。修掉 V2.7 报告 §7 的 **D5**。
+
+**A. 决策**
+
+- 用户 2026-12-13 拍板「没有就把雷达歌单删掉吧」：这三家若没有独立数据源就删标签，不做同名空壳。
+- 接口实查：网易云 `fetchPersonalizedPlaylists` 是真推荐；酷狗只有 `fetchRankCharts` + `fetchDailyRecommend`
+  （已有独立「每日推荐」标签页）；QQ 只有 `fetchToplists` / `fetchToplistTracks`；波点只有 `fetchCharts` / `fetchChartTracks`。
+  三家都没有私人雷达 / 个性化推荐接口。
+
+**B. 修复**
+
+- `discoverTabsFor`：酷狗与 QQ / 波点的标签列表删掉 `DiscoverTab("radar", "雷达歌单")`，函数改 `internal` 供单测锁定。
+- `fetchRadarEntries`：删掉三家分支，只留网易云 + `else -> emptyList()`，不留死代码。
+- 网易云「雷达歌单」与酷狗「每日推荐」保留；**资料库第 3 栏 `ArchiveLane3Mode.RADAR` 未动，也不需要动**——`tracksForTab`
+  的 `"radar"` 分支对这三家取 `qqSurgeTracks` / `kugouSurgeTracks` / `bodianNewTracks`，与同界面第 2 栏「每日推荐」内容不同，
+  D5 的重复只发生在发现页两张标签页之间。
+- 新增 `DiscoverTabsTest`（4 条）。
+
+**C. 验证（模拟器）**
+
+- 单测 21 个 XML、**150 项 0 失败**。
+- 酷狗发现页 7 个标签：排行榜 / 每日推荐 / 新专辑 / 分类歌单 / 我的歌单 / 收藏歌单 / 历史（`v211_kugou_tabs.png`）。
+- 波点发现页 4 个标签：排行榜 / 我的歌单 / 收藏歌单 / 历史（`v211_bodian_tabs.png`）。
+- 平台已切回酷狗，资料库回到「每日推荐」栏；无云端写操作。
+
+**D. 未做**：276 条全量用例仍未重跑；QQ 未单独上台（与波点共用同一个标签列表字面量，另有单测锁定）；
+D2 / D3 / D4 / D8 仍开着。
 
 ### 2.4 V2.10（2026-12-13）发现页首标签数据源 + 载入歌单横幅（**已出包，未发布**）
 
@@ -1028,6 +1061,19 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 
 ### 4.4 正式包状态
 
+
+
+**V2.11（versionCode 141）**：
+
+- Release：`output/RMDKOTLIN.V2.11-android-arm64-v8a-signed.apk`（66,289,398 字节，release 签名
+
+  `CN=RMDKOTLIN, OU=Rhine Lab, O=Rhine Lab, C=CN`，证书 SHA-256 `2936b1d9…e3d70a`，可直接覆盖升级；
+
+  包 SHA-256 `86303E2F5EB7F2B64810BE564760389160C06669C7902C352342AA7EB696039A`）。
+
+- 全量单测 150 项 0 失败；D5 已在模拟器验收，证据见 `Kotlin/test-e2e/evidence/shots/v211_*.png`。
+
+- **尚未上传 GitHub Release**（V2.4 ~ V2.11 均只在本地提交）。
 
 
 **V2.10（versionCode 140）**：

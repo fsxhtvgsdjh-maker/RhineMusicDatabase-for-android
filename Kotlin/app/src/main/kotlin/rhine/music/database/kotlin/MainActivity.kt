@@ -3147,7 +3147,12 @@ private fun DiscoverTabHost(
         else -> emptyList()
     }
 
-    /** 雷达歌单：网易云是推荐歌单第一张 + 它的曲目；其它平台没有私人雷达，用榜单顶替。 */
+    /**
+     * 雷达歌单：只有网易云有私人雷达（个性化推荐歌单第一张 + 它的曲目）。
+     * QQ / 酷狗 / 波点没有对应接口（酷狗的每日推荐已有独立标签页），原来用榜单顶替会让
+     * 「雷达歌单」和「排行榜」内容一模一样（V2.7 §7 D5）；用户 2026-12-13 拍板「没有就删掉」，
+     * 所以发现页对这三家不再给这一栏。资料库第 3 栏的 `ArchiveLane3Mode.RADAR` 是另一个界面，未动。
+     */
     suspend fun fetchRadarEntries(): List<DiscoverEntry> = when (platform) {
         MusicPlatform.NETEASE -> {
             val playlist = runCatching { neteaseClient.fetchPersonalizedPlaylists(18).firstOrNull() }.getOrNull()
@@ -3160,9 +3165,6 @@ private fun DiscoverTabHost(
                     tracks.toDiscoverTrackEntries().map { it.copy(index = it.index + 1) }
             }
         }
-        MusicPlatform.QQ -> runCatching { qqClient.fetchToplists() }.getOrDefault(emptyList()).toDiscoverEntries()
-        MusicPlatform.KUGOU -> runCatching { kugouClient.fetchRankCharts() }.getOrDefault(emptyList()).toDiscoverEntries()
-        MusicPlatform.BODIAN -> bodianClient.fetchCharts().toDiscoverEntries()
         else -> emptyList()
     }
 
@@ -3407,7 +3409,8 @@ internal fun discoverPlaylistsFor(
     else -> emptyList()
 }
 
-private fun discoverTabsFor(platform: MusicPlatform): List<DiscoverTab> = when (platform) {
+/** 发现页标签页：雷达歌单只对网易云提供（D5，见 `fetchRadarEntries`）。 */
+internal fun discoverTabsFor(platform: MusicPlatform): List<DiscoverTab> = when (platform) {
     MusicPlatform.NETEASE -> listOf(
         DiscoverTab("playlists", "推荐歌单"),
         DiscoverTab("daily", "每日推荐"),
@@ -3424,14 +3427,12 @@ private fun discoverTabsFor(platform: MusicPlatform): List<DiscoverTab> = when (
         DiscoverTab("daily", "每日推荐"),
         DiscoverTab("albums", "新专辑"),
         DiscoverTab("categories", "分类歌单"),
-        DiscoverTab("radar", "雷达歌单"),
         DiscoverTab("my", "我的歌单"),
         DiscoverTab("fav", "收藏歌单"),
         DiscoverTab("history", "历史"),
     )
     MusicPlatform.QQ, MusicPlatform.BODIAN -> listOf(
         DiscoverTab("playlists", "排行榜"),
-        DiscoverTab("radar", "雷达歌单"),
         DiscoverTab("my", "我的歌单"),
         DiscoverTab("fav", "收藏歌单"),
         DiscoverTab("history", "历史"),

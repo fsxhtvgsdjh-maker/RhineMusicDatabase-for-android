@@ -195,7 +195,7 @@
 | D2 | 5 个平台的「喜欢的歌曲」栏都显示热歌兜底（**酷狗部分 V2.8 已修复**，其余 4 个平台未动） | `tracksForTab` 里只有 `MusicPlatform.NETEASE` 有 `"liked" -> neteaseLikedTracks` 分支，QQ/酷狗/波点/塞壬 全部落到 `else -> base`（热歌） | 收藏的歌在资料库第一栏看不到；`setAlbumSubscribed` / `setArtistSubscribed` 全工程无调用点（空壳） |
 | D3 | QQ / 波点实现了 `LikeCapable` 但 UI 不给红心入口 | `supportsLibraryActions` 只认网易云与酷狗，`LikeCapable` 的实现者是网易云 / QQ / 波点，两者集合错位 | 有能力却不可用 |
 | D4 | 波点歌单收藏心形必然失败（空壳入口） | 波点 `fetchFavedPlaylists` 返回空 | 点了必然失败 |
-| D5 | 发现页「雷达歌单」与「排行榜」在 QQ / 酷狗 / 波点内容完全重复 | `fetchRadarEntries` 对这三个平台直接复用榜单接口 | 两张标签页内容一样 |
+| D5 | 发现页「雷达歌单」与「排行榜」在 QQ / 酷狗 / 波点内容完全重复（**V2.11 已修复**，见 `TEST-REPORT-V2.11.md`） | `fetchRadarEntries` 对这三个平台直接复用榜单接口，而三家都没有私人雷达 / 个性化推荐接口（酷狗的每日推荐已有独立标签页）。用户 2026-12-13 拍板「没有就删掉」，发现页对这三家删除该标签，网易云保留；资料库第 3 栏 `ArchiveLane3Mode.RADAR` 是另一套语义，未动 | 两张标签页内容一样 |
 | D6 | 网易云发现页首标签登录后由「推荐歌单」变「我的歌单」（**V2.10 已修复**，见 `TEST-REPORT-V2.10.md`） | 原 `discoverPlaylists` 对网易云取 `myPlaylists.ifEmpty { neteasePlaylists }`，而 `myPlaylists` 是「自建 ∪ 收藏」的并集（`fetchUserPlaylists` 的 `subscribed` 默认 `null` = 不过滤）。**本题原证据路径记错**：`fetchRemotePage` 里没有 `"playlists"` 分支，真实取数点是 `MainActivity.kt:3222` | 标签名与内容不符 |
 | D7 | 发现页载入歌单没有「已载入歌单」横幅（搜索路径有）（**V2.10 已修复**，见 `TEST-REPORT-V2.10.md`） | 横幅原先只在 `openPlaylist`（搜索页 / 歌单管理页）里赋值；发现页走 `openInArchive → onOpenCustomColumn → openCustomColumn`，而 `openCustomColumn` 从不写 `settingsBanner` | 轻微体验不一致 |
 | D8 | QQ 音乐检索在当前网络/IP 下返回空 | `body.item_song=[]`；`search_type = if (hasCredential()) 0 else 7`，未登录与登录走不同分支，**成因未定**，需在登录态复测以区分风控与分支差异 | 复测条件不足 |
