@@ -1,0 +1,3 @@
+T01|输入|剪贴板粘贴中文到搜索框|restart;plat:酷狗音乐;s:3500;nav:search;s:1500;search:周杰伦;s:2500|周杰伦|输入框内容
+T02|输入|粘贴后自动检索|restart;plat:酷狗音乐;s:3500;nav:search;s:1500;search:周杰伦;s:5000|~|检索结果
+T03|输入|歌单类型结果|restart;plat:酷狗音乐;s:3500;nav:search;s:1500;search:周杰伦;s:5000;t:744,992;s:3000|~|歌单结果

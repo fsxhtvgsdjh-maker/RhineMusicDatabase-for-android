@@ -1,0 +1,6 @@
+K01|驱动|冷启动后打开详情页|restart;detail;s:1500|TRACK RECORD / 唱片档案;PLAYBACK POSITION;TRANSPORT;播放控制;音频输出正常;歌词;顺序播放;~队列;更多|
+K02|驱动|详情页打开更多面板|restart;detail;s:1200;tt:更多;s:2000|歌曲操作|
+K03|驱动|队列页|restart;detail;s:1200;tt:~队列;s:2000|PLAYBACK QUEUE / 播放队列|
+K04|驱动|歌词页|restart;detail;s:1200;tt:歌词;s:2500|-|
+K05|驱动|切换平台到网易云|restart;plat:网易云音乐;s:3000|SEARCH / 网易云音乐|
+K06|驱动|切回QQ|restart;plat:QQ 音乐;s:3000|SEARCH / QQ 音乐|
