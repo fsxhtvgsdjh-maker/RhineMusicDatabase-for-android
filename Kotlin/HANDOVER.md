@@ -1102,6 +1102,7 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 - 全量单测 154 项 0 失败；D2 / D3 / D4 / D8 已在模拟器验收（波点未登录，其服务端读回未验证）。
 
 - **本版对外发布**：tag `V3.0` + GitHub Release `RMDKOTLIN V3.0`，最后一次发布的版本是 V2.3。
+  Release 页：https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases/tag/V3.0 （2026-12-13T12:16:35Z 发布，`draft=false`，资产 1 个 66,305,782 字节）。
 
 
 **V2.11（versionCode 141）**：
