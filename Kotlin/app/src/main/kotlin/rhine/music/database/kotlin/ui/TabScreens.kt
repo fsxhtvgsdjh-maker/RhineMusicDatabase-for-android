@@ -1576,6 +1576,25 @@ fun SettingsScreen(
                         "上游仓库与许可证") { settingsSection = "project" }
                 }
 
+                // 横幅在所有设置分区通用：存储清理、缓存上限等操作都靠它给出反馈。
+                if (statusBanner.isNotBlank()) {
+                    Spacer(Modifier.height(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.amber.copy(alpha = 0.12f))
+                            .border(0.6.dp, colors.amber)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = statusBanner,
+                            color = colors.amber,
+                            fontFamily = fonts.regular,
+                            fontSize = 11.sp,
+                        )
+                    }
+                }
+
                 if (section == "access") {
                     // 01 ACCESS / 音乐平台
                     Row(
@@ -1658,24 +1677,6 @@ fun SettingsScreen(
                                     )
                                 }
                             }
-                        }
-                    }
-
-                    if (statusBanner.isNotBlank()) {
-                        Spacer(Modifier.height(10.dp))
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(colors.amber.copy(alpha = 0.12f))
-                                .border(0.6.dp, colors.amber)
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                        ) {
-                            Text(
-                                text = statusBanner,
-                                color = colors.amber,
-                                fontFamily = fonts.regular,
-                                fontSize = 11.sp,
-                            )
                         }
                     }
 
