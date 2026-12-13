@@ -70,6 +70,7 @@ V2.9 已出正式包，**尚未打标签发布**。
 **B. 修复**
 
 - 新增 `alignArchiveToPlaying()`：当前栏 → 播放队列列 → 其它资料库栏 三级对齐，从播放条进详情页前调用；
+  **行为经用户 2026-12-13 拍板保留**（一致性优先，不改回「只修序号、不动栏位」）；
 - `detailIdx` 不再回落 `selectedIdx`（不在本栏给 -1），`DetailSheet` 序号在 -1 时显示 `—`；
 - `onTogglePlay` 用 `detailIdx` 播歌的两处加守卫；
 - `LikeToast` 顶部内边距改用 `WindowInsets.safeDrawing`（系统栏 ∪ 摄像头挖孔）。

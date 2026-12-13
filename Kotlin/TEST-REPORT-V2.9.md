@@ -53,6 +53,9 @@
 
 另外清掉了 `BottomPlayerHost` 因改动而不再使用的 3 个参数（`archiveTracks` / `currentPlayingTrack` / `onSelectedIdx`）与对应实参。
 
+> **设计取舍（用户 2026-12-13 拍板保留）**：进详情页时允许资料库自动切回「播放曲目所在的那一栏」，
+> 以一致性优先；不采用「只修序号、不动栏位」的轻量方案。
+
 ## 5. 验证
 
 设备：MuMu 模拟器 `127.0.0.1:16384`（1216×2688 / Android 12 / API 32），V2.9（versionCode 139）。
