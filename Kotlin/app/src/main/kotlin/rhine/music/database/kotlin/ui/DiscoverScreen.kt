@@ -93,6 +93,8 @@ data class DiscoverFavoriteState(
     val favoritedIds: Set<String>,
     val failEvents: SharedFlow<String>,
     val onToggle: (DiscoverEntry) -> Unit,
+    /** false = 当前平台没有歌单收藏写接口，不渲染心形（波点）。 */
+    val enabled: Boolean = true,
 ) {
     fun isFavorited(entry: DiscoverEntry): Boolean = entry.playlist?.id in favoritedIds
 }
@@ -597,7 +599,7 @@ private fun DiscoverHeroCard(
         )
         Box(modifier = Modifier.offset(x = m.dp(259f), y = m.dp(16f))) {
             DiscoverCover(entry.coverUrl, m.dp(80f), colors, coverCache, loadCover)
-            if (entry.kind == DiscoverEntryKind.PLAYLIST) {
+            if (entry.kind == DiscoverEntryKind.PLAYLIST && favorite.enabled) {
                 DiscoverFavoriteButton(
                     favorited = favorite.isFavorited(entry),
                     failEvents = favorite.failEvents,
@@ -729,7 +731,7 @@ private fun DiscoverTile(
     ) {
         Box(modifier = Modifier.size(m.dp(144f))) {
             DiscoverCover(entry.coverUrl, m.dp(144f), colors, coverCache, loadCover)
-            if (entry.kind == DiscoverEntryKind.PLAYLIST) {
+            if (entry.kind == DiscoverEntryKind.PLAYLIST && favorite.enabled) {
                 DiscoverFavoriteButton(
                     favorited = favorite.isFavorited(entry),
                     failEvents = favorite.failEvents,

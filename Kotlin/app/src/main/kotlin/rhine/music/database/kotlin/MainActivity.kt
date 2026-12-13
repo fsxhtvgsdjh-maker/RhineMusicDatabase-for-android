@@ -359,6 +359,10 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     var kugouPlaylists by remember { mutableStateOf<List<MusicPlaylistSummary>>(emptyList()) }
     /** 酷狗账号「我喜欢」云歌单的曲目（资料库第 1 栏）：与 App 内红心同一份数据。 */
     var kugouLikedTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
+    /** QQ「我喜欢」（系统歌单 dirId=201）的曲目：资料库第 1 栏，与红心同一份数据。 */
+    var qqLikedTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
+    /** 波点「我喜欢」（`service/playlist/fond`）的曲目：资料库第 1 栏，与红心同一份数据。 */
+    var bodianLikedTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
 
     var bodianHotTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
     var bodianNewTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
@@ -697,7 +701,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     when (tab.key) {
                         ArchiveSlotKey.LANE2 -> base.take(30)
                         ArchiveSlotKey.LANE3 -> sliceLoop(base, 30, 30)
-                        ArchiveSlotKey.LIKED -> sliceLoop(base, 60, 30)
+                        // 塞壬没有账号体系：喜欢栏按本地红心清单过滤，不再给目录切片。
+                        ArchiveSlotKey.LIKED -> base.filter { likedKeys.contains(it.cacheKey) }
                         ArchiveSlotKey.ALBUMS -> sliceLoop(base, 90, 30)
                         ArchiveSlotKey.SEARCH -> sliceLoop(base, 120, 30)
                     }
@@ -705,7 +710,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 MusicPlatform.NETEASE -> {
                     val base = neteaseDailyTracks
                     when (tab.dataSource) {
-                        "liked" -> neteaseLikedTracks.ifEmpty { base }
+                        // 不再回落热歌：没有红心就应该是空的，否则「喜欢的歌曲」名不副实（V2.7 §7 D2）。
+                        "liked" -> neteaseLikedTracks
                         "daily" -> base
                         "my_playlists" -> neteaseMyPlaylistTracks.ifEmpty { base }
                         "radar" -> neteaseRadarTracks.ifEmpty { base }
@@ -718,6 +724,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 MusicPlatform.QQ -> {
                     val base = qqHotTracks
                     when (tab.dataSource) {
+                        "liked" -> qqLikedTracks
                         "radar", "sub_playlists" -> qqSurgeTracks.ifEmpty { base }
                         "search" -> onlineSearchResults.ifEmpty { base }
                         else -> base
@@ -735,12 +742,18 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 MusicPlatform.BODIAN -> {
                     val base = bodianHotTracks
                     when (tab.dataSource) {
+                        "liked" -> bodianLikedTracks
                         "radar", "sub_playlists" -> bodianNewTracks.ifEmpty { base }
                         "search" -> onlineSearchResults.ifEmpty { base }
                         else -> base
                     }
                 }
-                MusicPlatform.LOCAL -> localTracks
+                // 本地音乐同理：喜欢栏只看本地红心。
+                MusicPlatform.LOCAL -> if (tab.key == ArchiveSlotKey.LIKED) {
+                    localTracks.filter { likedKeys.contains(it.cacheKey) }
+                } else {
+                    localTracks
+                }
             }
         }
     }
@@ -1471,13 +1484,14 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             if (track.platform == MusicPlatform.NETEASE) {
                 neteaseLikedIds = if (liked) neteaseLikedIds - track.id else neteaseLikedIds + track.id
             }
-            if (track.platform == MusicPlatform.KUGOU) {
-                // 云端写入成功后立刻反馈到「喜欢」栏，省掉一次整单重取。
-                kugouLikedTracks = if (liked) {
-                    kugouLikedTracks.filterNot { it.cacheKey == track.cacheKey }
-                } else {
-                    kugouLikedTracks + track
-                }
+            // 云端写入成功后立刻反馈到「喜欢」栏，省掉一次整单重取。
+            fun toggledLane(list: List<MusicTrack>) =
+                if (liked) list.filterNot { it.cacheKey == track.cacheKey } else list + track
+            when (track.platform) {
+                MusicPlatform.KUGOU -> kugouLikedTracks = toggledLane(kugouLikedTracks)
+                MusicPlatform.QQ -> qqLikedTracks = toggledLane(qqLikedTracks)
+                MusicPlatform.BODIAN -> bodianLikedTracks = toggledLane(bodianLikedTracks)
+                else -> Unit
             }
             LikeToastEvents.emit(liked = !liked, title = track.title, subtitle = track.artist)
         }
@@ -2003,6 +2017,11 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 runCatching { qqHotTracks = qqClient.fetchToplistTracks(hotId, 30) }
                 runCatching { qqSurgeTracks = qqClient.fetchToplistTracks(surgeId, 30) }
                 runCatching { myPlaylists = qqClient.fetchMyPlaylists() }
+                // 与酷狗同口径：「喜欢」栏以服务端为准，只有读成功才覆盖本地红心。
+                qqClient.fetchLikedTracks().onSuccess { liked ->
+                    qqLikedTracks = liked
+                    likedKeys = likedStore.mergePlatform(MusicPlatform.QQ.id, liked.map { it.id })
+                }
             }
 
             MusicPlatform.KUGOU -> scope.launch {
@@ -2033,6 +2052,11 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 val newId = charts.getOrNull(1)?.id ?: "17"
                 runCatching { bodianHotTracks = bodianClient.fetchChartTracks(hotId, 30) }
                 runCatching { bodianNewTracks = bodianClient.fetchChartTracks(newId, 30) }
+                // 与酷狗同口径：「喜欢」栏以服务端「我喜欢」歌单为准，读失败保留本地。
+                bodianClient.fetchLikedTracks().onSuccess { liked ->
+                    bodianLikedTracks = liked
+                    likedKeys = likedStore.mergePlatform(MusicPlatform.BODIAN.id, liked.map { it.id })
+                }
             }
 
             MusicPlatform.SIREN -> if (sirenCatalog.isEmpty()) {
@@ -3348,6 +3372,7 @@ private fun DiscoverTabHost(
             }
         },
         favorite = DiscoverFavoriteState(
+            enabled = PlaylistFavorite.supportsToggle(platform),
             favoritedIds = favoritedIds,
             failEvents = PlaylistFavorite.failEvents,
             onToggle = { entry ->
@@ -3533,6 +3558,7 @@ private fun SearchTabHost(
         onOpenAlbum = { album -> onAlbumOpened(album) },
         onOpenPlaylist = { pl -> onPlaylistOpened(pl) },
         favorite = DiscoverFavoriteState(
+            enabled = PlaylistFavorite.supportsToggle(settings.platform),
             favoritedIds = PlaylistFavorite.favoritedIds.collectAsState().value,
             failEvents = PlaylistFavorite.failEvents,
             onToggle = { entry ->
@@ -4022,6 +4048,8 @@ private fun QueueOverlayHost(
         tracks = archiveTracks,
         queueSource = queueSource,
         favorite = DiscoverFavoriteState(
+            // 队列浮层里的收藏目标就是当前队列来源歌单；没有来源时不给入口。
+            enabled = queueSource?.let { PlaylistFavorite.supportsToggle(it.platform) } ?: false,
             favoritedIds = favoritedIds,
             failEvents = PlaylistFavorite.failEvents,
             onToggle = { entry ->

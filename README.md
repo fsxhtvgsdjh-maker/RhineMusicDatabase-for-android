@@ -3,7 +3,7 @@
 **基于莱茵生命终端的音乐面板（Android 竖屏 · 纯 Kotlin + Jetpack Compose 重写版）**
 
 > [!NOTE]
-> **移植与上游来源声明**：本项目基于上游 **[MikeQu223/Rhine-Music-Database](https://github.com/MikeQu223/Rhine-Music-Database)**（`v1.3.25`）针对 **Android 手机竖屏场景**重写与增强。当前已发布版本为 **`RMDKOTLIN V2.3`（versionCode 133）**，仓库内开发线为 **`V2.5`（versionCode 135）**，源码在 [`android-kotlin/`](android-kotlin/)，包名 `com.rmdkotlin.app`。仓库完整保留原项目 [MIT License](LICENSE) 及相关参考项目版权声明；Windows / macOS / Linux / iOS 原版发布请前往上游仓库获取。
+> **移植与上游来源声明**：本项目基于上游 **[MikeQu223/Rhine-Music-Database](https://github.com/MikeQu223/Rhine-Music-Database)**（`v1.3.25`）针对 **Android 手机竖屏场景**重写与增强。当前发布版本与开发线均为 **`RMDKOTLIN V3.0`（versionCode 142）**，源码在 [`android-kotlin/`](android-kotlin/)，包名 `com.rmdkotlin.app`。仓库完整保留原项目 [MIT License](LICENSE) 及相关参考项目版权声明；Windows / macOS / Linux / iOS 原版发布请前往上游仓库获取。
 >
 > 仓库同时保留上游 Qt 6 / QML / C++ 实现（`Qt/`、`CMakeLists.txt`、`scripts/build-android.cjs`，历史发布线 `RMD4A.V1.3.33`）作为对照与资源来源；**当前 Android 正式包由 Kotlin 工程产出**。
 >
@@ -19,7 +19,16 @@
 
 ## Android 分支改动说明
 
-### `V2.5`（当前开发线）
+### `V3.0`（当前发布版）
+
+- **喜欢（红心）在所有平台都能用，且与「喜欢的歌曲」栏一致**：酷狗红心写入账号官方「我喜欢」云歌单（`is_def=2`），取消按歌单内 `fileid` 删除；QQ 读系统歌单 `dirId=201`、波点读 `service/playlist/fond`，两者与各自的写接口同源；塞壬唱片 / 本地音乐按本地红心清单过滤。网易云不再用热歌顶替「喜欢的歌曲」。
+- **QQ 音乐检索修复**：登录态下原先固定走 `search_type=0`，实测该分支恒返回空；现统一用 `7`，登录 / 未登录都能出结果。
+- **详情页与正在播放的曲目对齐**：从播放条进详情页时会把资料库切回播放所在的那一栏，标题、序号、CD 盒贴纸不再自相矛盾；喜欢提示条下移，避开挖孔摄像头。
+- **发现页一致性**：网易云首标签「推荐歌单」恢复为个性化推荐（登录后不再被账号歌单顶替）；从发现页载入歌单同样有「已载入歌单」横幅；QQ / 酷狗 / 波点不再显示与「排行榜」内容完全重复的「雷达歌单」标签。
+- **检索行的心形对所有平台开放**（与详情页 / 歌词页一致），「加入歌单」仍只对有账号的平台开放；波点没有歌单收藏写接口，因此不再显示点了必然失败的收藏心形。
+- 设置页二级操作重新有可见反馈；单测 154 项。
+
+### `V2.5`
 
 - **酷狗「搜索结果 → 歌单」取不到曲目修复**：酷狗搜索接口返回的条目里约有一成 `specialid=0`（无效值），此前解析器把它当有效值去请求歌单接口，必然拿不到曲目（提示「暂无可播曲目」）。现在这类歌单改按 `global_collection_id` 走公开歌单接口取轨，`specialid` 有效但取空时同样自动回退。
 - **载入歌单回到资料库落在「我的歌单」**：默认配置下第 2 栏是「每日推荐」，此前载入歌单后仍停在「每日推荐」。现在进入歌单语境时第 2 栏按「我的歌单」呈现并高亮（上游第 2 栏本就是「每日推荐 / 我的歌单」二选一），离开歌单语境后自动恢复你原本的设置，不会改写已保存的偏好。搜索载入与「从我的歌单选择」两条路径一致生效，酷狗 / QQ / 网易云均已实测。
@@ -102,7 +111,7 @@
 
 ## 下载与安装
 
-请前往本仓库 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载 `RMDKOTLIN.V2.3-android-arm64-v8a-signed.apk` 侧载安装。
+请前往本仓库 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载 `RMDKOTLIN.V3.0-android-arm64-v8a-signed.apk` 侧载安装。
 
 - **系统要求**：Android 9.0（API 28）及以上、`arm64-v8a` 架构、支持 OpenGL ES 3.0+。
 - **音频后端**：Media3 / ExoPlayer 输出，`RhineMediaService` 前台媒体服务维护通知栏卡片、锁屏元数据与音频焦点调度。

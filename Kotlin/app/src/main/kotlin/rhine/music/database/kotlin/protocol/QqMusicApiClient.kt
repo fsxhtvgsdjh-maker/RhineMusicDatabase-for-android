@@ -321,6 +321,32 @@ class QqMusicApiClient(
         out
     }
 
+    /**
+     * 「我喜欢」曲目。QQ 的「我喜欢」是系统歌单 `dirId = 201`，在 `PlaylistBaseRead/GetPlaylistByUin`
+     * 的 `v_playlist` 行里带着 tid（实测 tid=2845240044），拿到 tid 就能走 [fetchPlaylistTracks]
+     * （`uniform_get_Dissinfo`）读曲目，不用另造协议。
+     */
+    suspend fun fetchLikedTracks(): Result<List<MusicTrack>> = withContext(Dispatchers.IO) {
+        if (!hasCredential()) return@withContext Result.failure(IllegalStateException("请先登录 QQ 音乐"))
+        val tid = runCatching { favoriteTid() }.getOrNull()
+            ?: return@withContext Result.failure(IllegalStateException("未找到 QQ 音乐「我喜欢」歌单"))
+        runCatching { fetchPlaylistTracks(tid.toString()) }
+    }
+
+    private suspend fun favoriteTid(): Long? {
+        val arr = callMusicuWeb(
+            "music.musicasset.PlaylistBaseRead",
+            "GetPlaylistByUin",
+            JSONObject().put("uin", uin).put("bWithoutStatus", false),
+        ).optJSONArray("v_playlist") ?: return null
+        val rows = ArrayList<Pair<Long, Int>>(arr.length())
+        for (i in 0 until arr.length()) {
+            val row = arr.optJSONObject(i) ?: continue
+            rows += row.optLong("tid", 0L) to row.optInt("dirId", 0)
+        }
+        return pickFavoriteTid(rows)
+    }
+
     /** 用户自己的歌单：自建 + 收藏（「我的歌单」页用）。 */
     suspend fun fetchMyPlaylists(): List<MusicPlaylistSummary> =
         (fetchCreatedPlaylists() + fetchFavedPlaylists()).distinctBy { it.id }
@@ -550,7 +576,9 @@ class QqMusicApiClient(
     private suspend fun searchSongsInternal(keyword: String, limit: Int, page: Int): List<MusicTrack> {
         val q = keyword.trim()
         if (q.isEmpty()) return emptyList()
-        val searchType = if (hasCredential()) 0 else 7
+        // 实测（2026-12-13，登录态 QQ 929904317）：同一关键词 search_type=0 返回 item_song=0，
+        // search_type=7 返回 item_song=30。原先「登录走 0」的分支就是检索为空的根因（V2.7 §7 D8）。
+        val searchType = 7
         val data = runCatching {
             callMusicu(
                 module = "music.search.SearchCgiService",
@@ -905,12 +933,20 @@ class QqMusicApiClient(
     }
 
     companion object {
+        /**
+         * 从自建歌单行（tid, dirId）里挑出系统「我喜欢」（dirId=201）的 tid。
+         * `v_playlist` 把系统歌单与自建歌单混在同一个列表里，所以要按 dirId 认，不能按名字。
+         * 纯逻辑，供单测锁定。
+         */
+        internal fun pickFavoriteTid(rows: List<Pair<Long, Int>>): Long? =
+            rows.firstOrNull { it.first > 0L && it.second == FAV_DIR_ID }?.first
+
         private const val FAV_WRITE_MODULE = "music.musicasset.PlaylistDetailWrite"
         private const val WEB_USER_AGENT =
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
         /** "我喜欢"在 QQ 音乐里是系统歌单 201（202–206 是其它系统歌单）。 */
-        private const val FAV_DIR_ID = 201
+        internal const val FAV_DIR_ID = 201
         private const val PTLOGIN_HOST = "https://ssl.ptlogin2.qq.com"
         private const val CONNECT_CLIENT_ID = "100497308"
         private const val PTLOGIN_APP_ID = "716027609"

@@ -111,6 +111,15 @@ class BodianApiClient(
         return id
     }
 
+    /**
+     * 「我喜欢」曲目：红心写的就是 `service/playlist/fond` 这份歌单，读回同一条链路即可，
+     * 所以服务端红心与资料库「喜欢的歌曲」栏必然一致。
+     */
+    suspend fun fetchLikedTracks(): Result<List<MusicTrack>> = withContext(Dispatchers.IO) {
+        if (!hasCredential()) return@withContext Result.failure(IllegalStateException("请先登录波点音乐"))
+        runCatching { fetchPlaylistTracks(ensureFondPlaylistId()) }
+    }
+
     suspend fun fetchCharts(): List<MusicPlaylistSummary> = listOf(
         MusicPlaylistSummary("16", "波点热歌榜", "官方榜单 · 热门金曲", "", 30, MusicPlatform.BODIAN, isChart = true),
         MusicPlaylistSummary("17", "波点新歌榜", "官方榜单 · 每日速递", "", 30, MusicPlatform.BODIAN, isChart = true),

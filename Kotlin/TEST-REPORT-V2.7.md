@@ -192,13 +192,13 @@
 | 编号 | 缺陷 | 证据 | 影响 |
 |---|---|---|---|
 | D1 | 酷狗红心只落本地（**V2.8 已修复**，见 `TEST-REPORT-V2.8.md`） | `KugouApiClient` 未实现 `LikeCapable`；`MainActivity.kt:1424` `toggleLike` 命中 `source !is LikeCapable` 分支直接 `applyLocal()`；而 `supportsLibraryActions`（MainActivity.kt:554）对酷狗返回 `hasCredential()`，所以登录后**照常显示红心** | 用户以为红心已同步到酷狗云端，实际只存在本机；且该红心在「喜欢的歌曲」栏永远看不到 |
-| D2 | 5 个平台的「喜欢的歌曲」栏都显示热歌兜底（**酷狗部分 V2.8 已修复**，其余 4 个平台未动） | `tracksForTab` 里只有 `MusicPlatform.NETEASE` 有 `"liked" -> neteaseLikedTracks` 分支，QQ/酷狗/波点/塞壬 全部落到 `else -> base`（热歌） | 收藏的歌在资料库第一栏看不到；`setAlbumSubscribed` / `setArtistSubscribed` 全工程无调用点（空壳） |
-| D3 | QQ / 波点实现了 `LikeCapable` 但 UI 不给红心入口 | `supportsLibraryActions` 只认网易云与酷狗，`LikeCapable` 的实现者是网易云 / QQ / 波点，两者集合错位 | 有能力却不可用 |
-| D4 | 波点歌单收藏心形必然失败（空壳入口） | 波点 `fetchFavedPlaylists` 返回空 | 点了必然失败 |
+| D2 | 5 个平台的「喜欢的歌曲」栏都显示热歌兜底（**酷狗 V2.8、其余 4 个平台 V3.0 已修复**，见 `TEST-REPORT-V2.8.md` / `TEST-REPORT-V3.0.md`） | 原 `tracksForTab` 只有 `MusicPlatform.NETEASE`（还带 `ifEmpty { base }`）与酷狗有 `"liked"` 分支，QQ / 波点 / 塞壬 / 本地全部落到 `else -> base`。V3.0：QQ 读系统歌单 `dirId=201`、波点读 `service/playlist/fond`、塞壬 / 本地按本地红心过滤、网易云去掉热歌兜底 | 收藏的歌在资料库第一栏看不到 |
+| D3 | QQ / 波点实现了 `LikeCapable` 但 UI 不给红心入口（**V3.0 已修复**） | 检索行把心形与「加入歌单」一起放在 `if (supportsLibraryActions)` 里，而该开关只认网易云 / 酷狗；但详情页（`canLikeTrack = true`）与歌词页（`canLike = true`）一直有心形。V3.0 把心形从该分支独立出来，只留「加入歌单」受它约束 | 有能力却不可用、同一动作两套规则 |
+| D4 | 波点歌单收藏心形必然失败（空壳入口）（**V3.0 已修复**） | `PlaylistFavorite.bind()` 不绑波点，也没有收藏写接口；V3.0 按「没有数据源就不留入口」新增 `PlaylistFavorite.supportsToggle(platform)`，波点不再渲染心形 | 点了必然失败 |
 | D5 | 发现页「雷达歌单」与「排行榜」在 QQ / 酷狗 / 波点内容完全重复（**V2.11 已修复**，见 `TEST-REPORT-V2.11.md`） | `fetchRadarEntries` 对这三个平台直接复用榜单接口，而三家都没有私人雷达 / 个性化推荐接口（酷狗的每日推荐已有独立标签页）。用户 2026-12-13 拍板「没有就删掉」，发现页对这三家删除该标签，网易云保留；资料库第 3 栏 `ArchiveLane3Mode.RADAR` 是另一套语义，未动 | 两张标签页内容一样 |
 | D6 | 网易云发现页首标签登录后由「推荐歌单」变「我的歌单」（**V2.10 已修复**，见 `TEST-REPORT-V2.10.md`） | 原 `discoverPlaylists` 对网易云取 `myPlaylists.ifEmpty { neteasePlaylists }`，而 `myPlaylists` 是「自建 ∪ 收藏」的并集（`fetchUserPlaylists` 的 `subscribed` 默认 `null` = 不过滤）。**本题原证据路径记错**：`fetchRemotePage` 里没有 `"playlists"` 分支，真实取数点是 `MainActivity.kt:3222` | 标签名与内容不符 |
 | D7 | 发现页载入歌单没有「已载入歌单」横幅（搜索路径有）（**V2.10 已修复**，见 `TEST-REPORT-V2.10.md`） | 横幅原先只在 `openPlaylist`（搜索页 / 歌单管理页）里赋值；发现页走 `openInArchive → onOpenCustomColumn → openCustomColumn`，而 `openCustomColumn` 从不写 `settingsBanner` | 轻微体验不一致 |
-| D8 | QQ 音乐检索在当前网络/IP 下返回空 | `body.item_song=[]`；`search_type = if (hasCredential()) 0 else 7`，未登录与登录走不同分支，**成因未定**，需在登录态复测以区分风控与分支差异 | 复测条件不足 |
+| D8 | QQ 音乐检索在当前网络/IP 下返回空（**V3.0 已修复**） | 实测（登录态 929904317）同一关键词 `search_type=0 → item_song=0`、`search_type=7 → item_song=30`，而 `searchSongsInternal` 写的是 `if (hasCredential()) 0 else 7`——登录后恰好走了恒空的 0。V3.0 定死 7 | 复测条件不足 |
 
 ## 8. 仍未覆盖 / 需要人工的部分
 

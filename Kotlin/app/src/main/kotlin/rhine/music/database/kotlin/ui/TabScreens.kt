@@ -1225,21 +1225,23 @@ fun SearchScreen(
                                             SearchCacheIcon(color = tint, cached = cached, size = 15.dp)
                                         }
                                     }
+                                    // 心形对所有平台开放：塞壬 / 本地没有账号体系，红心只落本地清单，
+                                    // 与详情页 / 歌词页的心形一致；下面的「加入歌单」仍只对有账号的平台开放。
+                                    SearchRowIconAction(
+                                        label = if (liked) "取消喜欢" else "喜欢",
+                                        active = liked,
+                                        colors = colors,
+                                        onClick = { onToggleLike(track) },
+                                    ) { tint ->
+                                        // 与发现页 / 歌词页 / 详情页同一套心形路径。
+                                        DiscoverHeartIcon(
+                                            color = tint,
+                                            filled = liked,
+                                            size = 15.dp,
+                                            strokeWidth = 1.4.dp,
+                                        )
+                                    }
                                     if (supportsLibraryActions) {
-                                        SearchRowIconAction(
-                                            label = if (liked) "取消喜欢" else "喜欢",
-                                            active = liked,
-                                            colors = colors,
-                                            onClick = { onToggleLike(track) },
-                                        ) { tint ->
-                                            // 与发现页 / 歌词页 / 详情页同一套心形路径。
-                                            DiscoverHeartIcon(
-                                                color = tint,
-                                                filled = liked,
-                                                size = 15.dp,
-                                                strokeWidth = 1.4.dp,
-                                            )
-                                        }
                                         SearchRowIconAction(
                                             label = "加入歌单",
                                             active = false,

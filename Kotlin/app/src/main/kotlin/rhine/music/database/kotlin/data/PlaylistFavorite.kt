@@ -76,6 +76,14 @@ object PlaylistFavorite {
         _queueSource.value = null
     }
 
+    /**
+     * 是否给这个平台显示「收藏歌单」入口。
+     *
+     * 波点没有歌单收藏的写接口（[bind] 不绑它、写接口也不存在），心形点了必然失败，
+     * 属于纯空壳入口，所以直接不给（V2.7 §7 D4；与「没有数据源就删入口」同一口径）。
+     */
+    fun supportsToggle(platform: MusicPlatform): Boolean = platform != MusicPlatform.BODIAN
+
     /** 拉取当前平台已收藏的歌单 id。 */
     fun refresh(platform: MusicPlatform, neteaseUid: Long) {
         val neteaseClient = netease ?: return

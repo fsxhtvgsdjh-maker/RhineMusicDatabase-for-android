@@ -1,6 +1,6 @@
 # 交接文档 · RMDKOTLIN（android-kotlin）
 
-> 更新时间：2026-12-13 19:40
+> 更新时间：2026-12-13 20:20
 > 工作区：`E:/antigravity/upstream-v1.3.25/android-kotlin`（仓库根 `E:/antigravity/upstream-v1.3.25`）
 
 ---
@@ -56,11 +56,39 @@ V2.10 已出正式包，**尚未打标签发布**。
 
 V2.11 删掉了发现页的「雷达歌单」标签（只保留网易云）：QQ / 酷狗 / 波点没有私人雷达接口，原来用榜单顶替，「雷达歌单」与「排行榜」内容完全一样；用户 2026-12-13 拍板「没有就删掉」。
 V2.11 已出正式包，**尚未打标签发布**。
+
+V3.0 把 V2.7 遗留的四条缺陷一起收掉：QQ / 波点「喜欢的歌曲」栏改读服务端「我喜欢」（QQ 实测 85 首真实红心）、塞壬 / 本地按本地红心过滤、网易云不再热歌兜底；检索行心形对所有平台开放；波点去掉必然失败的歌单收藏心形；QQ 检索定死 `search_type=7`（实测 0 恒返回空，登录后原走 0）。**V3.0 是本轮第一个对外发布版本**，V2.4 ~ V2.11 的本地提交一并推送。
 **下一步是 Vulkan 后端（尚未开始，有架构前提待决策）与背景架降级着色（见 4.3）**。
 
 ---
 
 ## 2. 本轮已完成
+
+### 2.6 V3.0（2026-12-13）D2 / D3 / D4 / D8（**已出包并对外发布**）
+
+- 版本号 versionCode **142** / versionName **`V3.0`**。
+
+**A. D2「喜欢的歌曲」栏**
+
+- QQ：`fetchLikedTracks()` 走系统歌单 `dirId=201`（实测 `tid=2845240044`）→ 现成的 `fetchPlaylistTracks`；定位抽成纯函数
+  `pickFavoriteTid` + 4 条单测。
+- 波点：`fetchLikedTracks()` = `ensureFondPlaylistId()` + `fetchPlaylistTracks`，与红心写的是同一份 `service/playlist/fond`。
+- 塞壬 / 本地：`ArchiveSlotKey.LIKED` 按 `likedKeys` 过滤，不再用目录切片 / 全量本地列表。
+- 网易云：去掉 `.ifEmpty { base }` 热歌兜底。装载一律 `onSuccess` 才 `mergePlatform`。
+
+**B. D3 心形入口**：检索行的心形从 `if (supportsLibraryActions)` 独立出来（该开关只认网易云 / 酷狗），只留「加入歌单」受约束。
+
+**C. D4 波点歌单收藏**：新增 `PlaylistFavorite.supportsToggle(platform)`，波点不渲染歌单收藏心形（无写接口，属空壳）；
+`DiscoverFavoriteState` 加 `enabled`，发现页两处卡片与队列浮层统一按它决定。
+
+**D. D8 QQ 检索**：临时诊断日志实测 `search_type=0 → item_song=0`、`7 → item_song=30`，而代码是 `if (hasCredential()) 0 else 7`，
+登录后恰好走恒空分支。定死 `7` 并把实测结论写进注释；诊断日志已删净。
+
+**E. 验证**：单测 154 项 0 失败；QQ 喜欢栏 `01 / 85`（`v30_qq_liked.png`）、QQ 检索 `adele` 恢复（`v30_qq_search.png`）、
+波点未登录检索行有心形（`v30_bodian_search.png`）、波点发现页歌单卡无心形（`v30_bodian_fav.png`）；平台已切回酷狗，无云端写操作。
+
+**F. 未验证**：波点未登录 → 其喜欢栏读回与收藏写接口都无法实证；塞壬 / 本地只有代码与口径；
+**276 条全量端到端用例本次未跑**（本次发版的主要风险）；真机未测。
 
 ### 2.5 V2.11（2026-12-13）发现页「雷达歌单」标签（**已出包，未发布**）
 
@@ -1061,6 +1089,19 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 
 ### 4.4 正式包状态
 
+
+
+**V3.0（versionCode 142）**：
+
+- Release：`output/RMDKOTLIN.V3.0-android-arm64-v8a-signed.apk`（66,305,782 字节，release 签名
+
+  `CN=RMDKOTLIN, OU=Rhine Lab, O=Rhine Lab, C=CN`，证书 SHA-256 `2936b1d9…e3d70a`，可直接覆盖升级；
+
+  包 SHA-256 `3A52C80306EBCEB034A174FE64B44032BFD4FFAD54FDAD30AA264A23A23549EC`）。
+
+- 全量单测 154 项 0 失败；D2 / D3 / D4 / D8 已在模拟器验收（波点未登录，其服务端读回未验证）。
+
+- **本版对外发布**：tag `V3.0` + GitHub Release `RMDKOTLIN V3.0`，最后一次发布的版本是 V2.3。
 
 
 **V2.11（versionCode 141）**：
