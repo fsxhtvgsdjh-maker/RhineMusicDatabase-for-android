@@ -782,6 +782,41 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     }
     val columnSpecs = sceneColumns.map { SceneColumnSpec(it.key, it.title, it.tracks.size) }
 
+    /**
+     * 让资料库栏对齐「正在播放」的曲目（从播放条进详情页时调用）。
+     *
+     * 切过栏、或会话恢复后又换了栏时，当前栏里可能没有这首曲目；此时详情页的标题属于播放曲目，
+     * 而序号与 3D 唱片仍停在栏内选中行，看起来就是「歌和详情页不匹配」。
+     * 这里先在当前栏定位，找不到就切回包含它的播放队列列，让三者重新指向同一首。
+     */
+    fun alignArchiveToPlaying() {
+        val playing = currentPlayingTrack ?: return
+        val inColumn = archiveTracks.indexOfFirst { it.cacheKey == playing.cacheKey }
+        if (inColumn >= 0) {
+            selectedIdx = inColumn
+            controller.selectTrack(inColumn)
+            return
+        }
+        // 播放队列列：搜索结果 / 载入的歌单 / 会话恢复播的曲目都落在这里。
+        val inQueue = customPlaylistTracks.indexOfFirst { it.cacheKey == playing.cacheKey }
+        if (inQueue >= 0 && activeArchiveTab.key != ArchiveSlotKey.SEARCH) {
+            customColumnActive = true
+            selectedIdx = inQueue
+            controller.selectTrack(inQueue)
+            return
+        }
+        // 再退一步：资料库其它栏里有它就切回那一栏并选中，避免详情页显示别人的唱片。
+        val ownerTab = visibleArchiveTabs.firstOrNull { tab ->
+            tab.dataSource != "current_playlist" && tracksForTab(tab).any { it.cacheKey == playing.cacheKey }
+        } ?: return
+        selectArchiveTab(ownerTab)
+        val idx = tracksForTab(ownerTab).indexOfFirst { it.cacheKey == playing.cacheKey }
+        if (idx >= 0) {
+            selectedIdx = idx
+            controller.selectTrack(idx)
+        }
+    }
+
     val discoverPlaylists = remember(
         settings.platform,
         neteasePlaylists,
@@ -2417,9 +2452,11 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         selectedTrack ?: currentPlayingTrack
     }
     val detailIsPlayingTrack = detailTrack != null && detailTrack.cacheKey == currentTrackKey
+    // 详情曲目不在当前栏时给 -1，而不是借用 selectedIdx：
+    // 借用会把序号指到另一首曲目上（从播放条打开跨栏曲目时就变成「歌和详情页不匹配」）。
     val detailIdx = detailTrack?.let { dt ->
-        archiveTracks.indexOfFirst { it.cacheKey == dt.cacheKey }.takeIf { it >= 0 }
-    } ?: selectedIdx
+        archiveTracks.indexOfFirst { it.cacheKey == dt.cacheKey }
+    } ?: -1
 
     // 详情页与歌词页按 Qt 安卓端做全屏沉浸：打开期间隐藏系统栏，关闭后恢复。
     val immersivePage = isDetail || showLyricsPage
@@ -2639,9 +2676,9 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
 
                 BottomPlayerHost(
                     colors = colors, fonts = fonts, currentTrackTitle = currentTrackTitle, currentTrackSubtitle = currentTrackSubtitle, currentCoverBmp = currentCoverBmp,
-                    isPlaying = isPlaying, activeNavTab = activeNavTab, archiveTracks = archiveTracks, currentPlayingTrack = currentPlayingTrack,
-                    selectedIdx = selectedIdx, controller = controller, audioPlayer = audioPlayer, durationMs = durationMs, onSelectedIdx = { idx -> selectedIdx = idx },
-                    onDetailTargetPlaying = { value -> detailTargetPlaying = value }, onIsDetail = { value -> isDetail = value }, onShowQueue = { showQueue = true },
+                    isPlaying = isPlaying, activeNavTab = activeNavTab,
+                    selectedIdx = selectedIdx, controller = controller, audioPlayer = audioPlayer, durationMs = durationMs,
+                    onDetailTargetPlaying = { value -> detailTargetPlaying = value }, onAlignArchiveToPlaying = { alignArchiveToPlaying() }, onIsDetail = { value -> isDetail = value }, onShowQueue = { showQueue = true },
                     onActiveNavTab = { tab -> activeNavTab = tab }, onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) },
                     onStepPlayback = { delta -> stepPlayback(delta) },
                 )
@@ -2924,12 +2961,12 @@ private fun DetailHudHost(
             controller.targetDetailMode = false
         },
         onTogglePlay = {
-            if (detailTrack != null && !detailIsPlayingTrack) {
+            if (detailIdx >= 0 && detailTrack != null && !detailIsPlayingTrack) {
                 onLoadAndPlayTrackIn(detailIdx, true, archiveTracks)
             } else if (audioPlayer.isPlaying) {
                 audioPlayer.togglePlayPause()
             } else if (currentTrackTitle == "等待音轨" || durationMs == 0L) {
-                onLoadAndPlayTrack(detailIdx, true)
+                onLoadAndPlayTrack(detailIdx.coerceAtLeast(0), true)
             } else {
                 audioPlayer.togglePlayPause()
             }
@@ -3801,14 +3838,12 @@ private fun BottomPlayerHost(
     currentCoverBmp: Bitmap?,
     isPlaying: Boolean,
     activeNavTab: MainNavTab,
-    archiveTracks: List<MusicTrack>,
-    currentPlayingTrack: MusicTrack?,
     selectedIdx: Int,
     controller: OpticalSceneController,
     audioPlayer: RhineAudioPlayer,
     durationMs: Long,
-    onSelectedIdx: (Int) -> Unit,
     onDetailTargetPlaying: (Boolean) -> Unit,
+    onAlignArchiveToPlaying: () -> Unit,
     onIsDetail: (Boolean) -> Unit,
     onShowQueue: () -> Unit,
     onActiveNavTab: (MainNavTab) -> Unit,
@@ -3825,13 +3860,8 @@ private fun BottomPlayerHost(
         activeNavTab = activeNavTab,
         onOpenDetail = {
             onDetailTargetPlaying(true)
-            currentPlayingTrack?.let { playing ->
-                val idx = archiveTracks.indexOfFirst { it.cacheKey == playing.cacheKey }
-                if (idx >= 0) {
-                    onSelectedIdx(idx)
-                    controller.selectTrack(idx)
-                }
-            }
+            // 对齐当前栏到正在播放的曲目；对不上就切回它的播放队列，避免序号 / 3D 唱片指向别的歌。
+            onAlignArchiveToPlaying()
             onIsDetail(true)
             controller.targetDetailMode = true
         },
@@ -3912,7 +3942,7 @@ private fun LyricsPageHost(
             if (audioPlayer.isPlaying) {
                 audioPlayer.togglePlayPause()
             } else if (currentTrackTitle == "等待音轨" || durationMs == 0L) {
-                onLoadAndPlayTrack(detailIdx, true)
+                onLoadAndPlayTrack(detailIdx.coerceAtLeast(0), true)
             } else {
                 audioPlayer.togglePlayPause()
             }

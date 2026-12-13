@@ -47,12 +47,42 @@ V2.6 / V2.7 已出正式包，**均尚未打标签发布**。
 
 V2.8 修掉了复核确认的「酷狗红心只落本地」：`KugouApiClient` 实现 `LikeCapable`，红心写进账号里官方「我喜欢」云歌单（`is_def=2`，本账号实测 `listid=3`），取消红心按歌单内 `fileid` 删除；资料库「喜欢的歌曲」栏改成读这份云端歌单、不再用热歌兜底。
 V2.8 已出正式包，**尚未打标签发布**。
+
+V2.9 修掉「歌和详情页不匹配」（详情页文字取播放曲目、序号与 3D 唱片却跟着栏内选中行，切过栏就自相矛盾）与喜欢提示被挖孔摄像头挡住的问题。
+V2.9 已出正式包，**尚未打标签发布**。
 **下一步是 Vulkan 后端（尚未开始，有架构前提待决策）与背景架降级着色（见 4.3）**。
 
 ---
 
 ## 2. 本轮已完成
 
+### 2.2 V2.9（2026-12-13）详情页曲目错位 + 提示条避开挖孔摄像头（**已出包，未发布**）
+
+- 版本号 versionCode **139** / versionName **`V2.9`**。来自用户录屏（17.7s）：列表高亮第 02 行「驪雨の狭間」，播放条与详情页标题却是「Find Me」，详情页序号仍是 `02 / 50`。
+
+**A. 根因**
+
+- 详情页文字层取 `detailTrack`（播放语境下 = `currentPlayingTrack`），序号取 `detailIdx`，而 3D 唱片 / CD 盒贴纸恒跟随 `selectedIdx`；
+- `detailIdx` 原本在「播放曲目不在当前栏」时回落成 `selectedIdx`，序号就指到了别的曲目上；
+- 从播放条进详情页的入口只做「找得到才对齐」，找不到直接静默跳过——两者叠加即录屏里的自相矛盾。
+- 提示条用 `statusBarsPadding()`；详情 / 歌词页隐藏系统栏后该内边距归零，提示贴到屏幕顶端被挖孔摄像头压住。
+
+**B. 修复**
+
+- 新增 `alignArchiveToPlaying()`：当前栏 → 播放队列列 → 其它资料库栏 三级对齐，从播放条进详情页前调用；
+- `detailIdx` 不再回落 `selectedIdx`（不在本栏给 -1），`DetailSheet` 序号在 -1 时显示 `—`；
+- `onTogglePlay` 用 `detailIdx` 播歌的两处加守卫；
+- `LikeToast` 顶部内边距改用 `WindowInsets.safeDrawing`（系统栏 ∪ 摄像头挖孔）。
+
+**C. 验证（模拟器）**
+
+- 每日推荐播「白日梦醒」→ 切「收藏歌单」→ 点播放条进详情：标题 / 序号 / 贴纸一致（白日梦醒 + `02 / 30`），资料库同时切回「每日推荐」；
+- 红心复测 `addSongs` / `deleteSongs` 均 `status=1 code=0`，重启 `count=0`（账号复原）；单测 142 项 0 失败；
+- 证据：`Kotlin/test-e2e/evidence/shots/v29_detail_aligned.png`、`v29_toast.png`；详见 `TEST-REPORT-V2.9.md`。
+
+**D. 未做**：挖孔屏本身未在真机验证（MuMu 无挖孔）；`—` 分支只在代码路径覆盖；276 条全量用例仍未重跑。
+
+---
 ### 2.1 V2.8（2026-12-13）酷狗云端红心（**已出包，未发布**）
 
 - 版本号 versionCode **138** / versionName **`V2.8`**。修掉 V2.7 报告 §7 的 **D1**（酷狗红心只落本地）与 **D2 的酷狗部分**（喜欢栏热歌兜底）。
@@ -962,6 +992,19 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 
 ### 4.4 正式包状态
 
+
+
+**V2.9（versionCode 139）**：
+
+- Release：`output/RMDKOTLIN.V2.9-android-arm64-v8a-signed.apk`（66,289,394 字节，release 签名
+
+  `CN=RMDKOTLIN, OU=Rhine Lab, O=Rhine Lab, C=CN`，证书 SHA-256 `2936b1d9…e3d70a`，可直接覆盖升级；
+
+  包 SHA-256 `7509F1709F820C2FE367715F667C9208D3E03E500DAAB2E42D6DDDD14D546479`）。
+
+- 全量单测 142 项 0 失败；详情页曲目错位与提示条位置已在模拟器验收，证据见 `Kotlin/test-e2e/evidence/shots/v29_*.png`。
+
+- **尚未上传 GitHub Release**（V2.4 ~ V2.9 均只在本地提交）。
 
 
 **V2.8（versionCode 138）**：
