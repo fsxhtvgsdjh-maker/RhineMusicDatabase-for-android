@@ -3,7 +3,7 @@
 **基于莱茵生命终端的音乐面板（Android 竖屏 · 纯 Kotlin + Jetpack Compose 重写版）**
 
 > [!NOTE]
-> **移植与上游来源声明**：本项目基于上游 **[MikeQu223/Rhine-Music-Database](https://github.com/MikeQu223/Rhine-Music-Database)**（`v1.3.25`）针对 **Android 手机竖屏场景**重写与增强。当前已发布版本为 **`RMDKOTLIN V2.3`（versionCode 133）**，仓库内开发线为 **`V2.4`（versionCode 134）**，源码在 [`android-kotlin/`](android-kotlin/)，包名 `com.rmdkotlin.app`。仓库完整保留原项目 [MIT License](LICENSE) 及相关参考项目版权声明；Windows / macOS / Linux / iOS 原版发布请前往上游仓库获取。
+> **移植与上游来源声明**：本项目基于上游 **[MikeQu223/Rhine-Music-Database](https://github.com/MikeQu223/Rhine-Music-Database)**（`v1.3.25`）针对 **Android 手机竖屏场景**重写与增强。当前已发布版本为 **`RMDKOTLIN V2.3`（versionCode 133）**，仓库内开发线为 **`V2.5`（versionCode 135）**，源码在 [`android-kotlin/`](android-kotlin/)，包名 `com.rmdkotlin.app`。仓库完整保留原项目 [MIT License](LICENSE) 及相关参考项目版权声明；Windows / macOS / Linux / iOS 原版发布请前往上游仓库获取。
 >
 > 仓库同时保留上游 Qt 6 / QML / C++ 实现（`Qt/`、`CMakeLists.txt`、`scripts/build-android.cjs`，历史发布线 `RMD4A.V1.3.33`）作为对照与资源来源；**当前 Android 正式包由 Kotlin 工程产出**。
 >
@@ -19,7 +19,12 @@
 
 ## Android 分支改动说明
 
-### `V2.4`（当前开发线）
+### `V2.5`（当前开发线）
+
+- **酷狗「搜索结果 → 歌单」取不到曲目修复**：酷狗搜索接口返回的条目里约有一成 `specialid=0`（无效值），此前解析器把它当有效值去请求歌单接口，必然拿不到曲目（提示「暂无可播曲目」）。现在这类歌单改按 `global_collection_id` 走公开歌单接口取轨，`specialid` 有效但取空时同样自动回退。
+- **载入歌单回到资料库落在「我的歌单」**：默认配置下第 2 栏是「每日推荐」，此前载入歌单后仍停在「每日推荐」。现在进入歌单语境时第 2 栏按「我的歌单」呈现并高亮（上游第 2 栏本就是「每日推荐 / 我的歌单」二选一），离开歌单语境后自动恢复你原本的设置，不会改写已保存的偏好。搜索载入与「从我的歌单选择」两条路径一致生效，酷狗 / QQ / 网易云均已实测。
+
+### `V2.4`
 
 - **载入歌单后回到资料库，停在「我的歌单」栏并高亮它**：此前载入歌单只会把资料库留在原栏（甚至被「搜索结果」栏顶掉），现在统一落到「我的歌单」——该栏在「设置 → 04 资料库显示 → 第 2 栏」选「我的歌单」时可见；没有这一栏时才会避开会被歌单顶掉的搜索结果栏。网易云 / QQ / 酷狗 / 波点四个平台均已实测通过。
 - **发现页版式对齐上游 iOS / 窄屏实现**（上游 `Qt/src/ResponsiveHudPages.cpp`）：页眉换成终端页眉（`RHINE LAB` / `AUDIO TERMINAL` / `RL–004` + 琥珀编号块 + `DISCOVER / 音乐观察` + 通栏细线）并固定不随内容滚走；精选卡按上游重排（80×80 封面右置、标题宽 162、纯墨字「▶ 全部」）；双列网格改为 144 封面 + 封面右侧序号条 + 行距 196；工具 chip 补上选中态；标签行随内容滚动。Android 独有的收藏心形、加载更多与分类选择器全部保留。
@@ -68,7 +73,7 @@
 
 ## 界面预览
 
-以下为 Android 端竖屏实机截图（V2.4 开发线，均取自 MuMu 模拟器 1216×2688 实跑）：
+以下为 Android 端竖屏实机截图（V2.5 开发线，均取自 MuMu 模拟器 1216×2688 实跑）：
 
 <table>
   <tr>

@@ -43,6 +43,8 @@ data class RhineAppSettings(
     val keepListOnSwitch: Boolean = false,
     val showLikedTab: Boolean = true,
     val lane2Mode: ArchiveLane2Mode = ArchiveLane2Mode.DAILY,
+    /** 歌单语境：载入歌单后第 2 栏按「我的歌单」呈现（只在内存生效，不写回设置）。 */
+    val playlistContext: Boolean = false,
     val lane3Mode: ArchiveLane3Mode = ArchiveLane3Mode.RADAR,
     val showAlbumsTab: Boolean = true,
     /** 搜索栏内容：搜索结果 / 当前歌单 / 隐藏。 */

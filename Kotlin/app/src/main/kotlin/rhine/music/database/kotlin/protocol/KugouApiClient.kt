@@ -478,7 +478,7 @@ class KugouApiClient(
         // 收藏副本在云端只是引用，get_list_all_file_v3 对它永远返回 count=0，
         // 必须回到原歌单的 global_collection_id 走公开歌单接口。
         if (row?.collected == true) {
-            return@withContext fetchCollectedPlaylistTracks(row.originId)
+            return@withContext fetchPubsongsTracks(row.originId)
         }
         val out = ArrayList<MusicTrack>()
         val seen = HashSet<String>()
@@ -523,13 +523,15 @@ class KugouApiClient(
     }
 
     /**
-     * 收藏歌单取轨：走原歌单的 `/pubsongs/v2/get_other_list_file_nofilt`（global_collection_id）。
+     * 公开歌单取轨：走 `/pubsongs/v2/get_other_list_file_nofilt`（global_collection_id）。
      *
-     * 云歌单接口对收藏副本返回空，这里按 begin_idx 翻页取全。
+     * 云歌单接口对收藏副本返回空，这里按 begin_idx 翻页取全；
+     * 搜索结果里 specialid 失效的歌单同样走这条接口。
      */
-    suspend fun fetchCollectedPlaylistTracks(globalId: String): List<MusicTrack> = withContext(Dispatchers.IO) {
+    suspend fun fetchPubsongsTracks(globalId: String): List<MusicTrack> = withContext(Dispatchers.IO) {
         val id = globalId.trim()
         if (id.isEmpty()) return@withContext emptyList()
+        ensureDeviceId()
         val out = ArrayList<MusicTrack>()
         val seen = HashSet<String>()
         var begin = 0
@@ -550,14 +552,14 @@ class KugouApiClient(
                     ),
                 )
             }.getOrElse {
-                Log.i("RhineKugou", "collectedTracks EX=${it.javaClass.simpleName}: ${it.message}")
+                Log.i("RhineKugou", "pubsongsTracks EX=${it.javaClass.simpleName}: ${it.message}")
                 break
             }
             val data = resp.optJSONObject("data")
             val arr = data?.optJSONArray("info") ?: data?.optJSONArray("songs") ?: data?.optJSONArray("lists")
             Log.i(
                 "RhineKugou",
-                "collectedTracks id=$id begin=$begin status=${resp.optInt("status", -1)} code=${resp.optInt("error_code", 0)} rows=${arr?.length() ?: 0}",
+                "pubsongsTracks id=$id begin=$begin status=${resp.optInt("status", -1)} code=${resp.optInt("error_code", 0)} rows=${arr?.length() ?: 0}",
             )
             if (arr == null || arr.length() == 0) break
             val rows = parseCloudTrackRows(arr).ifEmpty { parseMobileCdnDetailSongs(arr) }
@@ -1312,13 +1314,28 @@ class KugouApiClient(
     override suspend fun fetchPlaylistTracks(playlistId: String): List<MusicTrack> =
         fetchPublicPlaylistTracks(playlistId, "")
 
-    /** 公开歌单取轨：id 可能是 global_collection_id，取轨要回到 specialid。 */
+    /**
+     * 公开歌单取轨：id 是 global_collection_id，取轨要先换回 specialid。
+     *
+     * 搜索结果里有一部分歌单的 specialid 是 0（无效值），这类歌单只能退回
+     * pubsongs 接口按 global_collection_id 取；specialid 有效但取空时同样回退。
+     */
     suspend fun fetchPublicPlaylistTracks(globalId: String, specialId: String): List<MusicTrack> =
         withContext(Dispatchers.IO) {
-            val id = specialId.trim().ifBlank { globalId.trim() }
-            if (id.isEmpty()) return@withContext emptyList()
-            val json = mobileCdnGet("/api/v3/special/song", mapOf("specialid" to id, "page" to "1", "pagesize" to "100"))
-            parseMobileCdnDetailSongs(json.optJSONObject("data")?.optJSONArray("info"))
+            val gid = globalId.trim()
+            val special = specialId.trim()
+            // specialid = 0 是无效值，请求它必然返回空，直接改走 pubsongs。
+            val specialInvalid = special.isNotEmpty() && special.toIntOrNull()?.let { it <= 0 } == true
+            if (!specialInvalid) {
+                val id = special.ifBlank { gid }
+                if (id.isNotEmpty()) {
+                    val json = mobileCdnGet("/api/v3/special/song", mapOf("specialid" to id, "page" to "1", "pagesize" to "100"))
+                    val tracks = parseMobileCdnDetailSongs(json.optJSONObject("data")?.optJSONArray("info"))
+                    if (tracks.isNotEmpty()) return@withContext tracks
+                }
+            }
+            if (gid.isEmpty()) return@withContext emptyList()
+            fetchPubsongsTracks(gid)
         }
 
     /**

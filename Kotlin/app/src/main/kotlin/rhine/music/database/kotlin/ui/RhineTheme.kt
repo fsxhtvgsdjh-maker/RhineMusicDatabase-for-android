@@ -113,7 +113,12 @@ fun buildArchiveTabs(settings: RhineAppSettings): List<ArchiveTabSlot> {
         list += ArchiveTabSlot(ArchiveSlotKey.LIKED, "喜欢的歌曲", "liked")
     }
     when (settings.lane2Mode) {
-        ArchiveLane2Mode.DAILY -> list += ArchiveTabSlot(ArchiveSlotKey.LANE2, "每日推荐", "daily")
+        // 歌单语境下第 2 栏按「我的歌单」呈现（上游第 2 栏本就是每日推荐 / 我的歌单二选一）。
+        ArchiveLane2Mode.DAILY -> list += if (settings.playlistContext) {
+            ArchiveTabSlot(ArchiveSlotKey.LANE2, "我的歌单", "my_playlists")
+        } else {
+            ArchiveTabSlot(ArchiveSlotKey.LANE2, "每日推荐", "daily")
+        }
         ArchiveLane2Mode.PLAYLISTS -> list += ArchiveTabSlot(ArchiveSlotKey.LANE2, "我的歌单", "my_playlists")
         ArchiveLane2Mode.OFF -> Unit
     }

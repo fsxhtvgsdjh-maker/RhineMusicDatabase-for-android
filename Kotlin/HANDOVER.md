@@ -1,6 +1,6 @@
 # 交接文档 · RMDKOTLIN（android-kotlin）
 
-> 更新时间：2026-12-13 01:20
+> 更新时间：2026-12-13 10:30
 > 工作区：`E:/antigravity/upstream-v1.3.25/android-kotlin`（仓库根 `E:/antigravity/upstream-v1.3.25`）
 
 ---
@@ -31,11 +31,46 @@ V2.0 修掉酷狗云歌单「拉不到歌单 / 无法收藏 / 新建后不刷新
 V2.3 新增 USB DAC 直通输出（按设备自报能力协商采样率，切换输出格式热重建播放器并续播）与歌单曲目编辑修复；
 V2.4 修掉「载入歌单后回到资料库不落在『我的歌单』栏」的问题，并把发现页版式对齐上游 iOS / 窄屏实现
 （终端页眉、精选档案卡、双列封面网格、工具 chip 选中态）。V2.4 已出正式包，**尚未打标签发布**。
+V2.5 修掉酷狗「搜索结果里的歌单取不到曲目」（`specialid=0` 的歌单改走 pubsongs 的 global_collection_id），
+并把载入歌单后的落点改成「歌单语境」：第 2 栏按「我的歌单」呈现并高亮，离开歌单语境自动恢复每日推荐。
+V2.5 已出正式包，**尚未打标签发布**。
 **下一步是 Vulkan 后端（尚未开始，有架构前提待决策）与背景架降级着色（见 4.3）**。
 
 ---
 
 ## 2. 本轮已完成
+
+### 2.0 V2.5（2026-12-13）酷狗搜索歌单取轨回退 + 资料库落点二次修复（**已出包，未发布**）
+
+- 版本号提升到 versionCode **135** / versionName **`V2.5`**。
+- **酷狗「搜索结果 → 歌单」取不到曲目**（用户提出的 BUG）：
+  - 复现（MuMu 1216×2688，酷狗）：搜索「周杰伦」→ 歌单 → 点开「周杰伦十三张专辑 零碎单曲全收录」
+    「陪伴青春的周杰伦歌曲精选。」，提示「暂无可播曲目」。
+  - 根因：`mobilecdn /api/v3/search/special` 返回的条目里约有一成 `specialid=0`（无效值），
+    解析器把它当有效值存进 `MusicPlaylistSummary.specialId`，取轨时 `specialId.ifBlank { globalId }`
+    于是拿 `specialid=0` 请求 `/api/v3/special/song`，必然返回空列表。
+  - 修复：`protocol/KugouApiClient.kt` 的 `fetchPublicPlaylistTracks` 把 `specialid <= 0` 判为无效，
+    直接改走 `/pubsongs/v2/get_other_list_file_nofilt`（Android 签名 + `global_collection_id`）；
+    `specialid` 有效但取空时同样回退。收藏副本取轨的 `fetchCollectedPlaylistTracks` 顺势改名
+    `fetchPubsongsTracks`（两条路径共用一套实现），并补 `ensureDeviceId()`（匿名态也需要真实 dfid）。
+  - 实测：`pubsongsTracks id=collection_3_509004661_18_0 … code=0 rows=50`，歌单载入 39 首并正常播放。
+- **载入歌单回到资料库仍停在「每日推荐」**（V2.4 的遗留问题）：
+  - 复现：默认配置（第 2 栏 = 每日推荐）载入歌单后，回到资料库仍停在「每日推荐」。
+  - 根因：V2.4 的落点规则只在「我的歌单」栏可见时落在它，而该栏仅在「设置 → 第 2 栏」选「我的歌单」时
+    才会出现，默认配置下这一栏根本不存在。
+  - 修复：新增运行时「歌单语境」标记 `RhineAppSettings.playlistContext`（**只在内存生效，不写回设置**）：
+    歌单载入时第 2 栏按「我的歌单」呈现并高亮（上游第 2 栏本就是「每日推荐 / 我的歌单」二选一，
+    见 `Qt/src/MusicLibrary.cpp:565`、`Qt/src/SettingsSchema.cpp:113`）；离开歌单语境（切到别的栏 / 关闭歌单）
+    自动恢复用户原本的第 2 栏设置。
+  - 落点规则简化为 `archiveSlotAfterPlaylistLoad()` → `ArchiveSlotKey.LANE2`；页签切换抽成根里的局部函数
+    `selectArchiveTab`，根方法 `RhineDatabaseApp` **零增长**。
+  - 实测：酷狗（搜索 → 歌单）、QQ（发现 → 我的歌单）、网易云（搜索 → 歌单）三条路径回到资料库
+    均停在并高亮「我的歌单」；切到别的栏后「每日推荐」自动回来。
+- 单测 **137 项 0 失败**（`ArchiveSlotRoutingTest` 改为覆盖「每日推荐 → 我的歌单」的切换）；正式包
+  `output/RMDKOTLIN.V2.5-android-arm64-v8a-signed.apk`（66,289,394 字节，
+  SHA-256 `0f3cd16e39683bfb0f642b5817402ded052f7cc2478999b6ba304e7543100222`，签名 `CN=RMDKOTLIN`，
+  证书 SHA-256 `2936b1d9…e3d70a`）。
+- **未发布**：等用户确认后再打标签、建 GitHub Release 并推送。
 
 ### 2.0 V2.4（2026-12-13）资料库落点修复 + 发现页对齐上游 iOS 版式（**已出包，未发布**）
 

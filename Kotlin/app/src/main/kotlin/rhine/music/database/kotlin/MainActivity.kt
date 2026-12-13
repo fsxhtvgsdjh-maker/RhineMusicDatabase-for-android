@@ -386,6 +386,11 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
 
     fun newCustomColumnKey(): String = "custom:" + settings.platform.id + ":" + customColumnSeq++
 
+    /** 歌单语境标记：载入歌单后资料库第 2 栏按「我的歌单」呈现（只在内存生效，不写回设置）。 */
+    fun setPlaylistContext(active: Boolean) {
+        if (settings.playlistContext != active) settings = settings.copy(playlistContext = active)
+    }
+
     /** 以指定 key 打开一个自定义歌单栏（同一歌单复用同一栏）。 */
     fun openCustomColumn(
         tracks: List<MusicTrack>,
@@ -400,7 +405,9 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         customColumnActive = true
         // 队列顶部的「收藏来源歌单」：只有从歌单打开的栏（custom:<平台>:pl:<id>）才有来源。
         val parts = key.split(":")
-        if (parts.size >= 4 && parts[0] == "custom" && parts[2] == "pl") {
+        val fromPlaylist = parts.size >= 4 && parts[0] == "custom" && parts[2] == "pl"
+        setPlaylistContext(fromPlaylist)
+        if (fromPlaylist) {
             PlaylistFavorite.setQueueSource(MusicPlatform.fromId(parts[1]), parts[3], title, accountPlaylist)
             PlaylistCatalog.setCurrentKeys(tracks.map { it.cacheKey }.toSet())
         } else {
@@ -428,6 +435,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         customColumnTitle = ""
         customColumnAccount = false
         customColumnActive = false
+        setPlaylistContext(false)
         PlaylistFavorite.clearQueueSource()
         PlaylistCatalog.setCurrentKeys(emptySet())
     }
@@ -435,6 +443,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     /** 停用自定义栏但保留内容：浏览其它资料库选项时「当前歌单」栏仍能看到正在播放的歌单。 */
     fun parkCustomColumn() {
         customColumnActive = false
+        setPlaylistContext(false)
     }
 
     /** 拖到另一栏时切换到该栏对应的歌单来源。 */
@@ -462,6 +471,22 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     var showPlatformPicker by remember { mutableStateOf(false) }
     var showLoginOverlay by remember { mutableStateOf(false) }
     var isSearchingOnline by remember { mutableStateOf(false) }
+
+    /** 切换资料库页签：歌单语境下第 2 栏就是「我的歌单」，点它继续看已载入的歌单。 */
+    fun selectArchiveTab(tab: ArchiveTabSlot) {
+        activeArchiveKey = tab.key
+        when {
+            // 「当前歌单」栏直接显示正在播放的歌单，选中它不能动队列。
+            tab.dataSource == "current_playlist" -> Unit
+            // 歌单语境下第 2 栏呈现「我的歌单」，继续看已载入的歌单，不动自定义栏。
+            tab.dataSource == "my_playlists" && settings.playlistContext -> Unit
+            // 搜索栏换成「当前歌单」后，浏览其它选项只停用自定义栏，内容留给「当前歌单」栏。
+            searchSlotIsResults -> closeCustomColumn()
+            else -> parkCustomColumn()
+        }
+        selectedIdx = 0
+        controller.selectTrack(0)
+    }
 
     var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var qrSessionKey by remember { mutableStateOf("") }
@@ -1309,7 +1334,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     playlist.accountPlaylist,
                 )
                 // 载入歌单后回到资料库：停在「我的歌单」栏并高亮它。
-                activeArchiveKey = archiveSlotAfterPlaylistLoad(visibleArchiveTabs, activeArchiveKey, searchSlotIsResults)
+                activeArchiveKey = archiveSlotAfterPlaylistLoad()
                 selectedIdx = 0
                 controller.selectTrack(0)
                 activeNavTab = MainNavTab.ARCHIVE
@@ -2521,18 +2546,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                                 ArchiveTabHost(
                                     colors = colors, fonts = fonts, visibleArchiveTabs = visibleArchiveTabs, activeArchiveTab = activeArchiveTab, archiveTracks = archiveTracks,
                                     selectedIdx = selectedIdx, trackListState = trackListState, settings = settings, controller = controller, currentTrackKey = currentTrackKey,
-                                    onSelectTab = { tab ->
-                                        activeArchiveKey = tab.key
-                                        when {
-                                            // 「当前歌单」栏直接显示正在播放的歌单，选中它不能动队列。
-                                            tab.dataSource == "current_playlist" -> Unit
-                                            // 搜索栏换成「当前歌单」后，浏览其它选项只停用自定义栏，内容留给「当前歌单」栏。
-                                            searchSlotIsResults -> closeCustomColumn()
-                                            else -> parkCustomColumn()
-                                        }
-                                        selectedIdx = 0
-                                        controller.selectTrack(0)
-                                    }, onSelectedIdx = { idx -> selectedIdx = idx },
+                                    onSelectTab = { tab -> selectArchiveTab(tab) }, onSelectedIdx = { idx -> selectedIdx = idx },
                                     onDetailTargetPlaying = { value -> detailTargetPlaying = value }, onIsDetail = { value -> isDetail = value },
                                     onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) },
                                     onCacheAll = { cacheTracks(archiveTracks) },
@@ -3026,8 +3040,6 @@ private fun DiscoverTabHost(
     val coverCache = remember { LruCache<String, Bitmap>(48) }
     val loadCover: suspend (String) -> Bitmap? = { url -> downloadCoverBitmap(coverHttp, url, 256) }
     val tabs = remember(platform) { discoverTabsFor(platform) }
-    /** 资料库栏位表：与根 composable 同源，用于确定载入歌单后资料库停在哪个栏。 */
-    val archiveTabs = remember(settings) { buildArchiveTabs(settings) }
     var selectedTab by remember(platform) { mutableStateOf(tabs.first().id) }
     var categoryPicker by remember(platform) { mutableStateOf(false) }
     var category by remember(platform) { mutableStateOf("全部") }
@@ -3189,14 +3201,8 @@ private fun DiscoverTabHost(
     ) {
         if (tracks.isEmpty()) return
         onOpenCustomColumn(tracks, key, columnTitle, accountPlaylist)
-        // 载入歌单后回到资料库：停在「我的歌单」栏并高亮它；没有这一栏时才避开搜索结果栏。
-        onActiveArchiveKey(
-            archiveSlotAfterPlaylistLoad(
-                archiveTabs,
-                activeArchiveKey,
-                settings.searchSlotMode == ArchiveSearchSlotMode.SEARCH,
-            ),
-        )
+        // 载入歌单后回到资料库：停在「我的歌单」栏并高亮它。
+        onActiveArchiveKey(archiveSlotAfterPlaylistLoad())
         onSelectedIdx(0)
         controller.selectTrack(0)
         onActiveNavTab(MainNavTab.ARCHIVE)
