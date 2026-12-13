@@ -1255,12 +1255,37 @@ cp app/build/outputs/apk/release/app-release.apk \
 | `../Assets/previews/android_*.png` | V2.4 实机截图（资料库 / 发现 / 详情 / 歌词 / 设置） |
 | `../Assets/previews/rmdkotlin-promo.mp4` | **新增**：V2.4 介绍视频 |
 
+### 7.19 本轮（V2.5 / V2.6）改动文件清单
+
+| 文件 | 改动 |
+| --- | --- |
+| `app/src/main/kotlin/rhine/music/database/kotlin/protocol/KugouApiClient.kt` | 酷狗公开歌单取轨：`specialid <= 0` 判为无效并回退 pubsongs 接口；收藏副本取轨改名 `fetchPubsongsTracks` 并补 `ensureDeviceId()` |
+| `app/src/main/kotlin/rhine/music/database/kotlin/data/RhineSettingsStore.kt` | 新增 `playlistContext`（只在内存生效，不写回设置） |
+| `app/src/main/kotlin/rhine/music/database/kotlin/ui/RhineTheme.kt` | 歌单语境下第 2 栏按「我的歌单」呈现 |
+| `app/src/main/kotlin/rhine/music/database/kotlin/ui/ArchiveSlotRouting.kt` | **新增**：载入歌单后的落点规则（LANE2） |
+| `app/src/main/kotlin/rhine/music/database/kotlin/MainActivity.kt` | 落点改用规则；`setPlaylistContext` / `selectArchiveTab` 局部函数；根 composable 零增长 |
+| `app/src/main/kotlin/rhine/music/database/kotlin/ui/TabScreens.kt` | **V2.6 修复**：横幅块从「01 音乐平台」分支移到所有分区通用位置 |
+| `app/src/test/kotlin/rhine/music/database/kotlin/ArchiveSlotRoutingTest.kt` | **新增**：落点规则单测 3 项 |
+| `app/build.gradle.kts` | versionCode 135 → 136，versionName `V2.5` → `V2.6` |
+| `HANDOVER.md` | 进度更新到 V2.6 |
+| `TEST-REPORT-V2.6.md` | **新增**：全功能测试报告（158 条用例） |
+
+### 7.20 V2.6 修复：设置二级页操作没有任何可见反馈
+
+- **现象**：设置 → 08 存储与缓存 → 「清除音频缓存」等操作点击后画面完全不变，用户无法确认是否生效。
+- **根因**：全局横幅在 `activeNavTab == SETTINGS` 时被显式置空（`MainActivity.kt:2724`），
+  而 `SettingsScreen` 里的 `statusBanner` 横幅块只写在 `if (section == "access")` 分支内，
+  其余分区（存储 / 播放 / 终端偏好 / 渲染设置…）没有横幅可渲染。
+- **修复**：把横幅块移到所有分区通用的位置（设置页头部下方），其余逻辑不动。
+- **验证**：V2.5 / V2.6 双版本 A/B 截图对照 —— V2.5 点击清除后无任何提示，V2.6 显示琥珀色「已清除音频缓存」。
+
 ## 8. 手机上的当前状态
 
-- **模拟器（MuMu，`127.0.0.1:16384`，1216×2688）**：`com.rmdkotlin.app` = **V2.4（versionCode 134）**，
-  音质 = 无损 SQ，抗锯齿 = 关闭，渲染分辨率 = 85%。本轮测试期间把资料库第 2 栏改成了「我的歌单」
-  （用来复现落点问题），收尾已改回「每日推荐」；切回「我的歌单」的位置：设置 → 04 资料库显示 → 第 2 栏。
-  登录态：酷狗（酷狗用户 2642578334，账号内 0 个歌单）。
+- **模拟器（MuMu，`127.0.0.1:16384`，1216×2688）**：`com.rmdkotlin.app` = **V2.6（versionCode 136）**，
+  平台 = 酷狗音乐（已登录 酷狗用户 2642578334，账号内 0 个歌单），音质 = 无损 SQ，输出格式 = 跟随系统（推荐），
+  音频缓存上限 = 2048 MiB，手动缓存上限 = 1024 MiB，抗锯齿 = 关闭，渲染分辨率 = 85%。
+  资料库第 3 栏 = 收藏歌单、搜索栏 = 当前歌单（用户既有偏好，本轮未改动）。
+  本轮全功能测试期间清过音频缓存（现 0.0 MiB）与手动缓存，手动缓存现为 49 首 / 1000.2 MiB。
 - **真机（MI 5s Plus，`ccb073de`）**：当前 **不在线**（adb 设备列表里没有）。最近一次记录是
   `com.rmdkotlin.app` = V1.1.8（versionCode 118）、平台 = QQ 音乐（已登录 929904317）、无损 SQ、
   抗锯齿关闭、渲染分辨率 85%、手动缓存上限 1024 MiB；V1.1.8 之后的版本都还没在真机上跑过。
