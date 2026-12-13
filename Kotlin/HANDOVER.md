@@ -44,12 +44,45 @@ V2.7 是本轮「按源码的全流程测试 + 三路独立顾问复核」的产
 发现页区块标题恒为「音乐档案」），新增 46 条补测用例并把 272 条用例合并成单一权威清单，全量重跑且把结果与证据归档进仓库。
 
 V2.6 / V2.7 已出正式包，**均尚未打标签发布**。
+
+V2.8 修掉了复核确认的「酷狗红心只落本地」：`KugouApiClient` 实现 `LikeCapable`，红心写进账号里官方「我喜欢」云歌单（`is_def=2`，本账号实测 `listid=3`），取消红心按歌单内 `fileid` 删除；资料库「喜欢的歌曲」栏改成读这份云端歌单、不再用热歌兜底。
+V2.8 已出正式包，**尚未打标签发布**。
 **下一步是 Vulkan 后端（尚未开始，有架构前提待决策）与背景架降级着色（见 4.3）**。
 
 ---
 
 ## 2. 本轮已完成
 
+### 2.1 V2.8（2026-12-13）酷狗云端红心（**已出包，未发布**）
+
+- 版本号 versionCode **138** / versionName **`V2.8`**。修掉 V2.7 报告 §7 的 **D1**（酷狗红心只落本地）与 **D2 的酷狗部分**（喜欢栏热歌兜底）。
+
+**A. 实现**
+
+- `KugouApiClient` 实现 `LikeCapable`：红心走 `addCloudPlaylistTracks`（`/cloudlist.service/v6/add_song`）；
+  取消红心先按 hash 找到歌单内 `fileid`，再走 `deleteCloudPlaylistTracks`（`/v4/delete_songs`），云端查不到该曲目时按幂等成功处理。
+- 目标歌单由 `resolveFavoriteListId()` 三级定位：官方 `is_def=2`「我喜欢」→ 同名自建 → 新建；纯函数 `pickFavoriteListId` 有 5 条单测。
+- 新增 `fetchLikedTracks(): Result<List<MusicTrack>>`（区分「读到 0 首」与「没读到」）；`tracksForTab` 的 KUGOU 分支加 `"liked" -> kugouLikedTracks`，**去掉热歌兜底**。
+- `parseCloudPlaylists` 增加逐行 `cloudRow` 诊断日志（listid / type / is_def / 名称 / 数量）。
+
+**B. 实测得出的接口语义**
+
+- `is_def=1` = 「默认收藏」；`is_def=2` = 「我喜欢」（本账号 `listid=3`）；`type=1` = 收藏的公开歌单副本。
+- 此前 `is_def=2` 只有代码注释作为依据，本轮用真实账号的逐行日志坐实。
+
+**C. 验证（模拟器 + 真实账号，可逆）**
+
+- 红心 → `addSongs status=1 code=0`；重启 → `listid=3 count=1`、`cloudTracks rows=1 noFileId=0`；
+  取消 → `deleteSongs status=1 code=0`；重启 → `count=0`，**账号已复原到验证前状态**。
+- 全量单测 **142 项 0 失败**（新增 5 项）；截图 `Kotlin/test-e2e/evidence/shots/kugou_liked_{detail,lane,empty}.png`，详见 `TEST-REPORT-V2.8.md`。
+
+**D. 未做**
+
+- V2.7 的 276 条全量用例本轮未重跑（发版前补跑）；D2 其余 4 个平台、D4–D8 未动。
+- D3 刻意保持关闭：给 QQ / 波点打开红心入口会立刻复现「写进服务端但喜欢栏看不到」的不一致。
+- 真机 `ccb073de` 离线，V2.8 只在 MuMu 模拟器验证。
+
+---
 ### 2.0 V2.7（2026-12-13）三路顾问复核 + 执行器重写 + 3 处修复（**已出包，未发布**）
 
 - 版本号提升到 versionCode **137** / versionName **`V2.7`**。本轮由「按页面随手点」升级为「对着源码的全流程测试」。
@@ -926,6 +959,21 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 
 ### 4.4 正式包状态
 
+
+
+**V2.8（versionCode 138）**：
+
+- Release：`output/RMDKOTLIN.V2.8-android-arm64-v8a-signed.apk`（66,289,394 字节，release 签名
+
+  `CN=RMDKOTLIN, OU=Rhine Lab, O=Rhine Lab, C=CN`，证书 SHA-256 `2936b1d9…e3d70a`，可直接覆盖升级；
+
+  包 SHA-256 `27CAB0505CD038B1277BC02028F04269800971A7A7706F2A708637542DD3C69B`）。
+
+- 全量单测 142 项 0 失败；酷狗红心写入 / 取消已在真实账号完成可逆验证（`addSongs` / `deleteSongs` 均 `status=1 code=0`，验证后账号已复原），
+
+  证据见 `Kotlin/test-e2e/evidence/shots/kugou_liked_*.png` 与 `TEST-REPORT-V2.8.md`。
+
+- **尚未上传 GitHub Release**（V2.4 ~ V2.8 均只在本地提交，不推送 / 不打标签）。
 
 
 **V2.7（versionCode 137）**：

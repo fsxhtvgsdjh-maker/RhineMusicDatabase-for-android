@@ -191,8 +191,8 @@
 
 | 编号 | 缺陷 | 证据 | 影响 |
 |---|---|---|---|
-| D1 | 酷狗红心只落本地 | `KugouApiClient` 未实现 `LikeCapable`；`MainActivity.kt:1424` `toggleLike` 命中 `source !is LikeCapable` 分支直接 `applyLocal()`；而 `supportsLibraryActions`（MainActivity.kt:554）对酷狗返回 `hasCredential()`，所以登录后**照常显示红心** | 用户以为红心已同步到酷狗云端，实际只存在本机；且该红心在「喜欢的歌曲」栏永远看不到 |
-| D2 | 5 个平台的「喜欢的歌曲」栏都显示热歌兜底 | `tracksForTab` 里只有 `MusicPlatform.NETEASE` 有 `"liked" -> neteaseLikedTracks` 分支，QQ/酷狗/波点/塞壬 全部落到 `else -> base`（热歌） | 收藏的歌在资料库第一栏看不到；`setAlbumSubscribed` / `setArtistSubscribed` 全工程无调用点（空壳） |
+| D1 | 酷狗红心只落本地（**V2.8 已修复**，见 `TEST-REPORT-V2.8.md`） | `KugouApiClient` 未实现 `LikeCapable`；`MainActivity.kt:1424` `toggleLike` 命中 `source !is LikeCapable` 分支直接 `applyLocal()`；而 `supportsLibraryActions`（MainActivity.kt:554）对酷狗返回 `hasCredential()`，所以登录后**照常显示红心** | 用户以为红心已同步到酷狗云端，实际只存在本机；且该红心在「喜欢的歌曲」栏永远看不到 |
+| D2 | 5 个平台的「喜欢的歌曲」栏都显示热歌兜底（**酷狗部分 V2.8 已修复**，其余 4 个平台未动） | `tracksForTab` 里只有 `MusicPlatform.NETEASE` 有 `"liked" -> neteaseLikedTracks` 分支，QQ/酷狗/波点/塞壬 全部落到 `else -> base`（热歌） | 收藏的歌在资料库第一栏看不到；`setAlbumSubscribed` / `setArtistSubscribed` 全工程无调用点（空壳） |
 | D3 | QQ / 波点实现了 `LikeCapable` 但 UI 不给红心入口 | `supportsLibraryActions` 只认网易云与酷狗，`LikeCapable` 的实现者是网易云 / QQ / 波点，两者集合错位 | 有能力却不可用 |
 | D4 | 波点歌单收藏心形必然失败（空壳入口） | 波点 `fetchFavedPlaylists` 返回空 | 点了必然失败 |
 | D5 | 发现页「雷达歌单」与「排行榜」在 QQ / 酷狗 / 波点内容完全重复 | `fetchRadarEntries` 对这三个平台直接复用榜单接口 | 两张标签页内容一样 |

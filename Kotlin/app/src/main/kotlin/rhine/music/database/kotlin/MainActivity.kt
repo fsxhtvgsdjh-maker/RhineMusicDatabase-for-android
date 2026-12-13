@@ -357,6 +357,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     var kugouHotTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
     var kugouSurgeTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
     var kugouPlaylists by remember { mutableStateOf<List<MusicPlaylistSummary>>(emptyList()) }
+    /** 酷狗账号「我喜欢」云歌单的曲目（资料库第 1 栏）：与 App 内红心同一份数据。 */
+    var kugouLikedTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
 
     var bodianHotTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
     var bodianNewTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
@@ -716,6 +718,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 MusicPlatform.KUGOU -> {
                     val base = kugouHotTracks
                     when (tab.dataSource) {
+                        "liked" -> kugouLikedTracks
                         "radar", "sub_playlists" -> kugouSurgeTracks.ifEmpty { base }
                         "search" -> onlineSearchResults.ifEmpty { base }
                         else -> base
@@ -1425,6 +1428,14 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             if (track.platform == MusicPlatform.NETEASE) {
                 neteaseLikedIds = if (liked) neteaseLikedIds - track.id else neteaseLikedIds + track.id
             }
+            if (track.platform == MusicPlatform.KUGOU) {
+                // 云端写入成功后立刻反馈到「喜欢」栏，省掉一次整单重取。
+                kugouLikedTracks = if (liked) {
+                    kugouLikedTracks.filterNot { it.cacheKey == track.cacheKey }
+                } else {
+                    kugouLikedTracks + track
+                }
+            }
             LikeToastEvents.emit(liked = !liked, title = track.title, subtitle = track.artist)
         }
         if (source !is LikeCapable) {
@@ -1964,6 +1975,9 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 val surgeId = charts.pickChartId("飙升") ?: "6666"
                 runCatching { kugouHotTracks = kugouClient.fetchRankTracks(hotId, 30) }
                 runCatching { kugouSurgeTracks = kugouClient.fetchRankTracks(surgeId, 30) }
+                // 「喜欢」栏以云端「我喜欢」歌单为准：读到就直接用服务端 id 覆盖本地红心，重装后图标也能填满。
+                kugouLikedTracks = kugouClient.fetchLikedTracks().getOrElse { kugouLikedTracks }
+                likedKeys = likedStore.mergePlatform(MusicPlatform.KUGOU.id, kugouLikedTracks.map { it.id })
             }
 
             MusicPlatform.BODIAN -> scope.launch {

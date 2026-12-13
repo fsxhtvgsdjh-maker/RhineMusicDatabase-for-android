@@ -36,7 +36,7 @@ class KugouApiClient(
         .readTimeout(15, TimeUnit.SECONDS)
         .build(),
     context: Context? = null,
-) : MusicSource {
+) : MusicSource, LikeCapable {
     override val platform: MusicPlatform = MusicPlatform.KUGOU
 
     private val gatewayOrigin = "https://gateway.kugou.com"
@@ -853,6 +853,62 @@ class KugouApiClient(
         }
 
     /**
+     * 红心 / 取消红心：写入账号云歌单里的「我喜欢」。
+     *
+     * 目标列表由 [resolveFavoriteListId] 定位：官方 `is_def=2` 列表优先（与酷狗 App 内的红心是同一份数据），
+     * 没有才回落到同名自建歌单，再没有就新建一条，因此不需要用户手工建歌单。
+     * 取消红心按歌单内的 `fileid` 删除：`/v4/delete_songs` 不认 hash；云端查不到该曲目时按幂等成功处理，
+     * 否则本地红心会卡在「已收藏」状态里无法回落。
+     */
+    override suspend fun setSongLiked(track: MusicTrack, liked: Boolean): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            if (!hasCredential()) return@withContext Result.failure(IllegalStateException("请先登录酷狗音乐"))
+            if (track.id.isBlank()) return@withContext Result.failure(IllegalArgumentException("缺少歌曲 ID"))
+            val listId = resolveFavoriteListId().getOrElse { return@withContext Result.failure(it) }
+            if (liked) return@withContext addCloudPlaylistTracks(listId, listOf(track))
+            val fileId = fetchCloudPlaylistTracks(listId)
+                .firstOrNull { it.id.equals(track.id, ignoreCase = true) }
+                ?.fileId
+                .orEmpty()
+            if (fileId.isBlank()) {
+                Log.i("RhineKugou", "likeOff list=$listId miss hash=${track.id}")
+                return@withContext Result.success(Unit)
+            }
+            deleteCloudPlaylistTracks(listId, listOf(fileId))
+        }
+
+    /**
+     * 「我喜欢」云歌单里的曲目（资料库第 1 栏）。
+     *
+     * 用 Result 区分「读到 0 首」与「没读到」：前者说明用户确实没有喜欢的歌，
+     * 调用方应把该栏显示为空，而不是拿热歌兜底；后者才允许保留旧数据。
+     */
+    suspend fun fetchLikedTracks(): Result<List<MusicTrack>> = withContext(Dispatchers.IO) {
+        if (!hasCredential()) return@withContext Result.failure(IllegalStateException("请先登录酷狗音乐"))
+        val listId = resolveFavoriteListId().getOrElse {
+            Log.i("RhineKugou", "likedTracks EX=${it.message}")
+            return@withContext Result.failure(it)
+        }
+        Result.success(fetchCloudPlaylistTracks(listId))
+    }
+
+    /**
+     * 定位「我喜欢」云歌单：官方 `is_def=2` 列表 → 同名自建歌单 → 新建一条。
+     *
+     * 新建成功却不回 listid 时重新拉列表按名字再定位一次，避免把红心写进空 id。
+     */
+    private suspend fun resolveFavoriteListId(): Result<String> {
+        if (cloudRowsById.isEmpty()) fetchCloudPlaylists()
+        pickFavoriteListId(cloudRowsById.values.toList())?.let { return Result.success(it) }
+        val created = createCloudPlaylist(FAVORITE_LIST_NAME).getOrElse { return Result.failure(it) }
+        if (created.isNotBlank() && created != "0") return Result.success(created)
+        fetchCloudPlaylists()
+        return pickFavoriteListId(cloudRowsById.values.toList())
+            ?.let { Result.success(it) }
+            ?: Result.failure(IllegalStateException("未找到「我喜欢」歌单"))
+    }
+
+    /**
      * 注册设备拿真实 dfid：`userservice.kugou.com/risk/v3/r_register_dev`。
      *
      * 云歌单接口（用户歌单 / 歌单曲目）对 dfid 敏感，一直用占位 "-" 会被判参数错误（30227），
@@ -1140,6 +1196,7 @@ class KugouApiClient(
             val listId = firstNonBlank(item.optString("listid"), item.optString("list_id"))
             if (listId.isBlank()) continue
             val type = item.optInt("type", 0)
+            Log.i("RhineKugou", "cloudRow listid=$listId type=$type isDef=${item.optInt("is_def", 0)} name=${firstNonBlank(item.optString("specialname"), item.optString("listname"), item.optString("list_name"), item.optString("name"))} count=${firstPositive(item.optInt("count", 0), item.optInt("songcount", 0), item.optInt("song_count", 0))}")
             out += CloudPlaylist(
                 listId = listId,
                 name = firstNonBlank(
@@ -2294,6 +2351,19 @@ class KugouApiClient(
     }
 
     companion object {
+
+        /** 账号里没有官方「我喜欢」列表时，合成歌单用的名字。 */
+        internal const val FAVORITE_LIST_NAME = "我喜欢"
+
+        /**
+         * 从账号云歌单里挑出「我喜欢」：
+         * 1. is_def=2 的官方列表（App 红心的同一份数据，服务端不允许删除）；
+         * 2. 名字完全等于 [FAVORITE_LIST_NAME] 的自建歌单（官方列表缺失时的合成目标）；
+         * 3. 都没有返回 null，由调用方新建。
+         */
+        internal fun pickFavoriteListId(rows: List<CloudPlaylist>): String? =
+            rows.firstOrNull { it.favorite && it.listId.isNotBlank() }?.listId
+                ?: rows.firstOrNull { it.name.trim() == FAVORITE_LIST_NAME && it.listId.isNotBlank() }?.listId
         /**
          * 解析 mobilecdn 专辑检索结果。
          */
