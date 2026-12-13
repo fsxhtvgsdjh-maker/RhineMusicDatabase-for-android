@@ -388,17 +388,25 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
 
     fun newCustomColumnKey(): String = "custom:" + settings.platform.id + ":" + customColumnSeq++
 
+    /** 全局临时状态行：3.2 秒后自动清空（见文件末尾同名的 LaunchedEffect），载入歌单等动作在这里提示。 */
+    var settingsBanner by remember { mutableStateOf("") }
+
     /** 歌单语境标记：载入歌单后资料库第 2 栏按「我的歌单」呈现（只在内存生效，不写回设置）。 */
     fun setPlaylistContext(active: Boolean) {
         if (settings.playlistContext != active) settings = settings.copy(playlistContext = active)
     }
 
-    /** 以指定 key 打开一个自定义歌单栏（同一歌单复用同一栏）。 */
+    /**
+     * 以指定 key 打开一个自定义歌单栏（同一歌单复用同一栏）。
+     * [announce] 为真时在全局状态行播报「已载入歌单」：用户主动载入歌单（搜索页 / 发现页 / 歌单管理页）
+     * 都走这里，所以横幅不再只存在于搜索路径；切换到既有歌单栏属于浏览动作，用 announce = false 不播报。
+     */
     fun openCustomColumn(
         tracks: List<MusicTrack>,
         key: String,
         title: String,
         accountPlaylist: Boolean = false,
+        announce: Boolean = true,
     ) {
         customPlaylistTracks = tracks
         customColumnKey = key
@@ -412,6 +420,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         if (fromPlaylist) {
             PlaylistFavorite.setQueueSource(MusicPlatform.fromId(parts[1]), parts[3], title, accountPlaylist)
             PlaylistCatalog.setCurrentKeys(tracks.map { it.cacheKey }.toSet())
+            if (announce) settingsBanner = "已载入歌单「" + title + "」"
         } else {
             PlaylistFavorite.clearQueueSource()
             PlaylistCatalog.setCurrentKeys(emptySet())
@@ -460,7 +469,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             }
             activeArchiveKey = column.tabKey
         } else {
-            openCustomColumn(column.tracks, column.key, column.title, column.accountPlaylist)
+            openCustomColumn(column.tracks, column.key, column.title, column.accountPlaylist, announce = false)
         }
     }
 
@@ -505,7 +514,6 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     var renderHeight by remember { mutableIntStateOf(0) }
     var heroCdCount by remember { mutableIntStateOf(1) }
     var rackCdCount by remember { mutableIntStateOf(0) }
-    var settingsBanner by remember { mutableStateOf("") }
     var showInitOverlay by remember { mutableStateOf(settings.startupAnimation) }
     /** GL 上下文重建清空封面纹理后的代数：变化时把可见封面重新预取一遍。 */
     var coverGeneration by remember { mutableIntStateOf(0) }
@@ -825,13 +833,14 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         kugouPlaylists,
         bodianPlaylists,
     ) {
-        when (settings.platform) {
-            MusicPlatform.NETEASE -> myPlaylists.ifEmpty { neteasePlaylists }
-            MusicPlatform.QQ -> qqPlaylists
-            MusicPlatform.KUGOU -> kugouPlaylists
-            MusicPlatform.BODIAN -> bodianPlaylists
-            else -> emptyList()
-        }
+        discoverPlaylistsFor(
+            settings.platform,
+            neteasePlaylists,
+            myPlaylists,
+            qqPlaylists,
+            kugouPlaylists,
+            bodianPlaylists,
+        )
     }
 
     val activeAccountLabel = remember(settings) {
@@ -1377,7 +1386,6 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 controller.selectTrack(0)
                 activeNavTab = MainNavTab.ARCHIVE
                 loadAndPlayTrack(0, autoPlay = true, overrideList = tracks)
-                settingsBanner = "已载入歌单「${playlist.title}」"
                 if (!settings.keepListOnSwitch) {
                     detailTargetPlaying = true
                     isDetail = true
@@ -3376,6 +3384,29 @@ private fun DiscoverTabHost(
  * 各平台的发现页标签：网易云九标签；QQ / 酷狗 / 波点给排行榜、雷达（榜单顶替）、我的歌单、收藏歌单与历史；
  * 塞壬与本地不需要登录，保持「全部档案 + 历史」。
  */
+/**
+ * 发现页首标签的数据源。
+ *
+ * 网易云的首标签名为「推荐歌单」，展示的必须是个性化推荐（[recommended]，`fetchPersonalizedPlaylists`，
+ * 未登录也能取）；登录后的自建 / 收藏歌单分别有「我的歌单」「收藏歌单」两个标签页，不再顶替首标签
+ * —— 那是 V2.7 记录的 D6「标签名与内容不符」。推荐为空时才回落账号歌单，避免整页空白。
+ * 酷狗 / QQ / 波点的首标签是「排行榜」，直接用各自的榜单列表。
+ */
+internal fun discoverPlaylistsFor(
+    platform: MusicPlatform,
+    recommended: List<MusicPlaylistSummary>,
+    accountPlaylists: List<MusicPlaylistSummary>,
+    qqPlaylists: List<MusicPlaylistSummary>,
+    kugouPlaylists: List<MusicPlaylistSummary>,
+    bodianPlaylists: List<MusicPlaylistSummary>,
+): List<MusicPlaylistSummary> = when (platform) {
+    MusicPlatform.NETEASE -> recommended.ifEmpty { accountPlaylists }
+    MusicPlatform.QQ -> qqPlaylists
+    MusicPlatform.KUGOU -> kugouPlaylists
+    MusicPlatform.BODIAN -> bodianPlaylists
+    else -> emptyList()
+}
+
 private fun discoverTabsFor(platform: MusicPlatform): List<DiscoverTab> = when (platform) {
     MusicPlatform.NETEASE -> listOf(
         DiscoverTab("playlists", "推荐歌单"),

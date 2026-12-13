@@ -1,6 +1,6 @@
 # 交接文档 · RMDKOTLIN（android-kotlin）
 
-> 更新时间：2026-12-13 14:30
+> 更新时间：2026-12-13 18:50
 > 工作区：`E:/antigravity/upstream-v1.3.25/android-kotlin`（仓库根 `E:/antigravity/upstream-v1.3.25`）
 
 ---
@@ -50,11 +50,46 @@ V2.8 已出正式包，**尚未打标签发布**。
 
 V2.9 修掉「歌和详情页不匹配」（详情页文字取播放曲目、序号与 3D 唱片却跟着栏内选中行，切过栏就自相矛盾）与喜欢提示被挖孔摄像头挡住的问题。
 V2.9 已出正式包，**尚未打标签发布**。
+
+V2.10 修掉 V2.7 报告 §7 的 D6（网易云发现页首标签名为「推荐歌单」、内容却是账号歌单）与 D7（发现页载入歌单没有「已载入歌单」横幅）：首标签取数提成 `discoverPlaylistsFor()` 并改成推荐优先，载入歌单横幅统一放进 `openCustomColumn`。
+V2.10 已出正式包，**尚未打标签发布**。
 **下一步是 Vulkan 后端（尚未开始，有架构前提待决策）与背景架降级着色（见 4.3）**。
 
 ---
 
 ## 2. 本轮已完成
+
+### 2.4 V2.10（2026-12-13）发现页首标签数据源 + 载入歌单横幅（**已出包，未发布**）
+
+- 版本号 versionCode **140** / versionName **`V2.10`**。修掉 V2.7 报告 §7 的 **D6**、**D7**。
+
+**A. 根因**
+
+- D6：`discoverPlaylists` 对网易云写的是 `myPlaylists.ifEmpty { neteasePlaylists }`，而 `myPlaylists` 由 `fetchUserPlaylists(uid)` 填充、
+  `subscribed` 默认 `null`（不过滤），是「自建 ∪ 收藏」的并集。于是登录后首标签「推荐歌单」装的是账号歌单，真正的推荐歌单被挤掉。
+  （V2.7 §7 把取数点记成 `fetchRemotePage("playlists")`，该分支并不存在，已就地更正为 `MainActivity.kt:3222`。）
+- D7：「已载入歌单「X」」原先只在 `openPlaylist()`（搜索页 / 歌单管理页）里赋值；发现页走
+  `openInArchive → onOpenCustomColumn → openCustomColumn`，而 `openCustomColumn` 从不写横幅。
+
+**B. 修复**
+
+- `discoverPlaylists` 的 `when` 提成 `internal fun discoverPlaylistsFor(...)`（放在 `discoverTabsFor` 之前），网易云改
+  `recommended.ifEmpty { accountPlaylists }`，QQ / 酷狗 / 波点仍取各自榜单；顺带把这段逻辑挪出根 composable，根方法不再增长。
+- `openCustomColumn` 加 `announce: Boolean = true`，在 `fromPlaylist` 分支写横幅；`switchToColumn` 传 `announce = false`
+  （切到已有歌单栏属浏览动作，不播报）；删掉 `openPlaylist` 里重复的那行。
+- `var settingsBanner` 声明上移到 `setPlaylistContext` 之前（Kotlin 局部函数只能引用已声明的局部变量）。
+- 新增 `DiscoverPlaylistsTest`（4 条）。
+
+**C. 验证（模拟器）**
+
+- 单测 20 个 XML、**146 项 0 失败**。
+- D7：发现页「排行榜」→ 点「内地榜」→ 资料库顶部出现「已载入歌单「内地榜」」（`v210_loaded_banner.png`）。
+- D6：网易云登录态（5 个自建歌单）下首标签「推荐歌单」= `SELECTED / 18` 精选推荐；「我的歌单」仍是那 5 个 → 无歌单丢失
+  （`v210_ne_recommend.png`）。
+- 平台已切回酷狗 2642578334；本轮无任何云端写操作。
+
+**D. 未做**：276 条全量用例仍未重跑；D6 只在网易云验证；挖孔提示位置仍需真机（静态依据：`enableEdgeToEdge()` 使
+`safeDrawing` 顶部带 displayCutout 值）；D2 / D3 / D4 / D5 / D8 仍开着（D5 需产品决策：删雷达标签页还是换数据源）。
 
 ### 2.2 V2.9（2026-12-13）详情页曲目错位 + 提示条避开挖孔摄像头（**已出包，未发布**）
 
@@ -993,6 +1028,19 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 
 ### 4.4 正式包状态
 
+
+
+**V2.10（versionCode 140）**：
+
+- Release：`output/RMDKOTLIN.V2.10-android-arm64-v8a-signed.apk`（66,289,398 字节，release 签名
+
+  `CN=RMDKOTLIN, OU=Rhine Lab, O=Rhine Lab, C=CN`，证书 SHA-256 `2936b1d9…e3d70a`，可直接覆盖升级；
+
+  包 SHA-256 `6E01DF59BCBCABE0AE0587C7948BFD08851875F352709005DCAC46F935937417`）。
+
+- 全量单测 146 项 0 失败；D6 / D7 已在模拟器验收，证据见 `Kotlin/test-e2e/evidence/shots/v210_*.png`。
+
+- **尚未上传 GitHub Release**（V2.4 ~ V2.10 均只在本地提交）。
 
 
 **V2.9（versionCode 139）**：
