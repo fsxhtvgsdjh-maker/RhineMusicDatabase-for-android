@@ -2453,9 +2453,11 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     BackHandler(
         enabled = showCachedPage || showLoginOverlay || showPlatformPicker || showQueue || showComments ||
             playlistPickerTrack != null || showPlaylistManager || artistOverlay != null ||
-            albumOverlay != null || showLyricsPage || isDetail || activeNavTab != MainNavTab.ARCHIVE,
+            albumOverlay != null || showInitOverlay || showLyricsPage || isDetail || activeNavTab != MainNavTab.ARCHIVE,
     ) {
         when {
+            // 启动动画重播层是最顶层的整屏浮层，先于其它状态处理。
+            showInitOverlay -> showInitOverlay = false
             showCachedPage -> {
                 showCachedPage = false
                 uiSounds.playSurfaceClose()
@@ -2715,6 +2717,10 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                                     },
                                     onOpenCachedSongs = { showCachedPage = true },
                                     onClearSongCache = { clearAllCached() },
+                                    // 这些浮层都在根层渲染、由本文件的 BackHandler 关闭；
+                                    // 开着时必须先关浮层，而不是把被盖住的二级设置页退掉。
+                                    thirdLevelOpen = showCachedPage || showPlaylistManager || showPlatformPicker ||
+                                        showLoginOverlay || showInitOverlay,
                                 )
                             }
                         }
@@ -3656,6 +3662,7 @@ private fun SettingsTabHost(
     onSelectSongCacheLimit: (Int) -> Unit,
     onOpenCachedSongs: () -> Unit,
     onClearSongCache: () -> Unit,
+    thirdLevelOpen: Boolean,
 ) {
     val renderScaleSteps = listOf(50, 60, 75, 85, 90, 100)
     val versionName = runCatching {
@@ -3691,6 +3698,7 @@ private fun SettingsTabHost(
         loadedTrackCount = archiveTracks.size,
         versionLabel = versionName,
         statusBanner = settingsBanner,
+        thirdLevelOpen = thirdLevelOpen,
         callbacks = SettingsCallbacks(
             onOpenPlatformPicker = { onShowPlatformPicker() },
             onOpenLogin = {

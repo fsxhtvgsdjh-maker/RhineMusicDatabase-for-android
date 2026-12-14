@@ -1502,13 +1502,17 @@ fun SettingsScreen(
     loadedTrackCount: Int,
     versionLabel: String,
     statusBanner: String,
+    /** 设置里打开的三级浮层（缓存目录 / 管理歌单 / 切换平台 / 登录 / 重播启动动画）是否还在最上面。 */
+    thirdLevelOpen: Boolean = false,
     callbacks: SettingsCallbacks,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     var settingsSection by remember { mutableStateOf<String?>(null) }
     // 二级菜单里按系统返回先回分类列表；本页 BackHandler 比宿主的后注册，会先拿到事件。
-    BackHandler(enabled = settingsSection != null) { settingsSection = null }
+    // 三级浮层在根层渲染、由宿主处理返回：它开着时本页必须让路，否则返回键只会
+    // 悄悄关掉被浮层盖住的二级页，浮层自己退不出去。
+    BackHandler(enabled = settingsSection != null && !thirdLevelOpen) { settingsSection = null }
     fun openExternalUrl(url: String) {
         runCatching {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
