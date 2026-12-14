@@ -1,5 +1,7 @@
-name: Publish Versioned Release
+name: Publish Versioned Release (Qt desktop, archived)
 
+# 发布的是 Qt 桌面版，已收进 legacy-qt/；依赖的 desktop.yml 路径尚未迁移。
+# 安卓（Kotlin）正式版目前由本地 gradlew :app:assembleRelease 出包后手动上传 Release。
 on:
   workflow_dispatch:
     inputs:

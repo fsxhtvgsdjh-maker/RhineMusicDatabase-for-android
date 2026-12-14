@@ -1,7 +1,0 @@
-U01|输入|酷狗中文检索|restart;plat:酷狗音乐;s:3500;nav:search;s:1500;search:0;s:5000|周杰伦|输入框内容
-U02|输入|酷狗歌单类型结果|restart;plat:酷狗音乐;s:3500;nav:search;s:1500;search:0;s:5000;t:744,992;s:3000|~|歌单结果
-U03|落点|酷狗搜索歌单载入落点我的歌单|restart;plat:酷狗音乐;s:3500;nav:search;s:1500;search:0;s:5000;t:744,992;s:3000;row:0;s:6000|~我的歌单;MUSIC ARCHIVE / 音乐资料库|落点
-U04|落点|网易云发现页歌单载入落点|restart;plat:网易云音乐;s:3500;nav:discover;s:2500;tt:▶ 全部;s:6000|~我的歌单;MUSIC ARCHIVE / 音乐资料库|落点
-U05|缺陷|平台切换后搜索结果残留上平台占位|restart;plat:本地音乐;s:3500;nav:archive;s:1500;restart;plat:酷狗音乐;s=3500;s:3500;nav:search;s:1500;search:0;s:5000|!未发现本地音频文件|不应出现本地占位
-U06|缺陷|本地平台资料库占位|restart;plat:本地音乐;s:3500;nav:archive;s:2000|~未发现本地音频文件;~请确认已授予音频读取权限|本地占位存在
-U07|缺陷|酷狗搜索结果是否含本地占位|restart;plat:酷狗音乐;s:3500;nav:search;s:1500;search:0;s:5000|!未发现本地音频文件|直接进酷狗不应有本地占位

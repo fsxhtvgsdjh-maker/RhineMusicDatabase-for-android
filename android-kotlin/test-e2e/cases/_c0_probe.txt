@@ -1,5 +1,0 @@
-P01|探测|酷狗发现页条目|restart;plat:酷狗音乐;s:3500;nav:discover;s:2500|-|酷狗发现页条目盘点
-P02|探测|酷狗搜索页历史|restart;plat:酷狗音乐;s:3500;nav:search;s:2000|-|酷狗搜索历史盘点
-P03|探测|网易云发现页条目|restart;plat:网易云音乐;s:3500;nav:discover;s:2500|-|网易云发现页条目盘点
-P04|探测|本地资料库内容|restart;plat:本地音乐;s:3500;nav:archive;s:2500|-|本地资料库内容盘点
-P05|探测|塞壬搜索页|restart;plat:塞壬唱片 MSR;s:3500;nav:search;s:2000|-|塞壬搜索页盘点

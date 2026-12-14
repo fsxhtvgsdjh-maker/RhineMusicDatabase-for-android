@@ -4,7 +4,7 @@ node_modules/
 /output/
 /build/
 /build-*/
-/vendor/node-*/
+/legacy-qt/vendor/node-*/
 account.dpapi
 /data/
 *.app/
@@ -48,7 +48,7 @@ Thumbs.db
 [Rr][Ee][Aa][Dd][Aa][Bb][Ii][Ll][Ii][Tt][Yy]-[Pp][Ll][Aa][Nn].[Mm][Dd]
 /docs/PLUGIN/
 # 本地插件包：先在工作树验证，后续拆到独立仓库
-/MusicBridge/local-plugins/
+/legacy-qt/MusicBridge/local-plugins/
 # /docs/
 /verification/
 /prototypes/
@@ -62,22 +62,20 @@ Thumbs.db
 
 # FSR 着色器预编译产物：只保留 .h 头文件（供无 dxc/glslang 的环境直接构建），
 # 依赖文件 .d 与临时编译脚本 .cmake 每次构建都会重写，不入库。
-/generated/**/*.d
-/generated/**/*.cmake
+/legacy-qt/generated/**/*.d
+/legacy-qt/generated/**/*.cmake
 # 从源码构建的 dxc 产物（Windows 首次构建会写到这里）。
-/generated/dxc/
+/legacy-qt/generated/dxc/
 # 本地临时补丁快照
 .uncommitted.diff
 
-# Kotlin 原生版构建与本地环境产物
-/android-kotlin/.gradle/
-/android-kotlin/.workbuddy/
-/android-kotlin/.cxx/
-/android-kotlin/local.properties
-/android-kotlin/**/build/
-
-/Kotlin/.gradle/
-/Kotlin/.cxx/
-/Kotlin/local.properties
-/Kotlin/**/build/
+# Kotlin 原生版构建与本地环境产物（工程已位于仓库根）
+/.gradle/
+/.kotlin/
+/.workbuddy/
+/.cxx/
+/local.properties
+/app/build/
+/legacy-qt/build/
+/legacy-qt/build-*/
 

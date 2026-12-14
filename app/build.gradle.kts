@@ -34,7 +34,8 @@ abstract class SyncRhineAssetsTask : DefaultTask() {
     }
 }
 
-val repoRoot = rootProject.projectDir.parentFile
+// Kotlin 工程已提到仓库根：共享资源与签名密钥就在 rootProject 目录本身。
+val repoRoot = rootProject.projectDir
 val sharedResourcesDir = File(repoRoot, "output/android-resources")
 
 val syncRhineAssets = tasks.register<SyncRhineAssetsTask>("syncRhineAssets") {
@@ -77,8 +78,8 @@ android {
         applicationId = "com.rmdkotlin.app"
         minSdk = 28
         targetSdk = 36
-        versionCode = 143
-        versionName = "V3.1"
+        versionCode = 144
+        versionName = "V3.2"
         ndk {
             abiFilters += "arm64-v8a"
         }

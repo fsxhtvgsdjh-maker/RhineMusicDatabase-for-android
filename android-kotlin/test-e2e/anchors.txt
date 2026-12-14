@@ -1,3 +1,0 @@
-nav=ARCHIVE
-platformRow=音乐平台
-switchLink=切换平台 ↗

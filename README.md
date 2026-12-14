@@ -3,11 +3,11 @@
 **基于莱茵生命终端的音乐面板（Android 竖屏 · 纯 Kotlin + Jetpack Compose 重写版）**
 
 > [!NOTE]
-> **移植与上游来源声明**：本项目基于上游 **[MikeQu223/Rhine-Music-Database](https://github.com/MikeQu223/Rhine-Music-Database)**（`v1.3.25`）针对 **Android 手机竖屏场景**重写与增强。当前发布版本与开发线均为 **`RMDKOTLIN V3.0`（versionCode 142）**，源码在 [`android-kotlin/`](android-kotlin/)，包名 `com.rmdkotlin.app`。仓库完整保留原项目 [MIT License](LICENSE) 及相关参考项目版权声明；Windows / macOS / Linux / iOS 原版发布请前往上游仓库获取。
+> **移植与上游来源声明**：本项目基于上游 **[MikeQu223/Rhine-Music-Database](https://github.com/MikeQu223/Rhine-Music-Database)**（`v1.3.25`）针对 **Android 手机竖屏场景**重写与增强。当前开发线为 **`RMDKOTLIN V3.2`（versionCode 144）**，最近发布版为 `V3.1`。**Kotlin 工程已位于仓库根**（`app/`、`build.gradle.kts`、`settings.gradle.kts`），包名 `com.rmdkotlin.app`。仓库完整保留原项目 [MIT License](LICENSE) 及相关参考项目版权声明；Windows / macOS / Linux / iOS 原版发布请前往上游仓库获取。
 >
-> 仓库同时保留上游 Qt 6 / QML / C++ 实现（`Qt/`、`CMakeLists.txt`、`scripts/build-android.cjs`，历史发布线 `RMD4A.V1.3.33`）作为对照与资源来源；**当前 Android 正式包由 Kotlin 工程产出**。
+> 上游 Qt 6 / QML / C++ 实现已整体收进 [`legacy-qt/`](legacy-qt/)（含 `Qt/`、`CMakeLists.txt`、`cmake/`、`MusicBridge/`、`third_party/`、`vendor/`、`generated/` 等，历史发布线 `RMD4A.V1.3.33`），仅作对照与资源来源，不再参与构建；**仓库根即 Kotlin 安卓工程，正式包由它产出**。
 >
-> 本 Git 源码仓库**不包含**第三方音源插件目录（`MusicBridge/local-plugins/`）；Releases 发布面向 **Android（`arm64-v8a`）** 编译并实测的正式签名 APK。
+> 本 Git 源码仓库**不包含**第三方音源插件目录（`legacy-qt/MusicBridge/local-plugins/`）；Releases 发布面向 **Android（`arm64-v8a`）** 编译并实测的正式签名 APK。
 
 本项目是对《明日方舟》特别映像「莱茵生命：访问」终端界面的非官方复刻。Kotlin 发布线运行在 **Android 9 及以上（`arm64-v8a`，`minSdk 28`）**，界面为 Jetpack Compose，3D 档案为 OpenGL ES 3.0，音频走 Media3 / ExoPlayer。
 
@@ -19,7 +19,19 @@
 
 ## Android 分支改动说明
 
-### `V3.0`（当前发布版）
+### `V3.2`（当前开发线）
+
+- **仓库重组**：Kotlin 工程从 `android-kotlin/` 提到**仓库根**，上游 Qt 实现整体收进 `legacy-qt/`，重复的 `Kotlin/` 源码树删除。Gradle 的 `repoRoot` 随之改为 `rootProject.projectDir`（签名密钥与 `output/android-resources/` 仍按仓库根定位）；Qt 的两个 CI 工作流改为仅手动触发。
+- **修长视频打断后不自动恢复播放**：原状态机有 30 分钟硬上限，超时后既不轮询也不清状态。改为前 5 分钟 600ms、之后 5s 轮询且永不停止；焦点重试 5×1s 放宽到 12×2.5s，重试耗尽不再永久放弃，改为等下一次「外部出声→安静」窗口或切回前台。**长视频场景仍需真机 + B 站验证。**
+- **性能**：删掉音频线程上无人读取的 RMS 累加；淡变稳态（增益 1.0）改整块拷贝，不再逐样本乘 1；删掉只写不读的 `currentIsCached` 及其每 250ms 抢 SimpleCache 锁的轮询；`fps` 等 HUD 专用状态与 `positionMs` 按实际消费方门控，消除无 HUD 时每秒 4 次的全体重组。
+- 载入歌单落点改为「当前歌单」栏；播放方式持久化；发现页状态行常驻。
+- 单测 157 项 0 失败。
+
+### `V3.1`
+
+- 修长视频打断恢复的状态机上限（见上）；两棵源码树同步；V2.4~V3.0 的改动一并入库。已发布。
+
+### `V3.0`
 
 - **喜欢（红心）在所有平台都能用，且与「喜欢的歌曲」栏一致**：酷狗红心写入账号官方「我喜欢」云歌单（`is_def=2`），取消按歌单内 `fileid` 删除；QQ 读系统歌单 `dirId=201`、波点读 `service/playlist/fond`，两者与各自的写接口同源；塞壬唱片 / 本地音乐按本地红心清单过滤。网易云不再用热歌顶替「喜欢的歌曲」。
 - **QQ 音乐检索修复**：登录态下原先固定走 `search_type=0`，实测该分支恒返回空；现统一用 `7`，登录 / 未登录都能出结果。
@@ -36,7 +48,7 @@
 ### `V2.4`
 
 - **载入歌单后回到资料库，停在「我的歌单」栏并高亮它**：此前载入歌单只会把资料库留在原栏（甚至被「搜索结果」栏顶掉），现在统一落到「我的歌单」——该栏在「设置 → 04 资料库显示 → 第 2 栏」选「我的歌单」时可见；没有这一栏时才会避开会被歌单顶掉的搜索结果栏。网易云 / QQ / 酷狗 / 波点四个平台均已实测通过。
-- **发现页版式对齐上游 iOS / 窄屏实现**（上游 `Qt/src/ResponsiveHudPages.cpp`）：页眉换成终端页眉（`RHINE LAB` / `AUDIO TERMINAL` / `RL–004` + 琥珀编号块 + `DISCOVER / 音乐观察` + 通栏细线）并固定不随内容滚走；精选卡按上游重排（80×80 封面右置、标题宽 162、纯墨字「▶ 全部」）；双列网格改为 144 封面 + 封面右侧序号条 + 行距 196；工具 chip 补上选中态；标签行随内容滚动。Android 独有的收藏心形、加载更多与分类选择器全部保留。
+- **发现页版式对齐上游 iOS / 窄屏实现**（上游 `legacy-qt/Qt/src/ResponsiveHudPages.cpp`）：页眉换成终端页眉（`RHINE LAB` / `AUDIO TERMINAL` / `RL–004` + 琥珀编号块 + `DISCOVER / 音乐观察` + 通栏细线）并固定不随内容滚走；精选卡按上游重排（80×80 封面右置、标题宽 162、纯墨字「▶ 全部」）；双列网格改为 144 封面 + 封面右侧序号条 + 行距 196；工具 chip 补上选中态；标签行随内容滚动。Android 独有的收藏心形、加载更多与分类选择器全部保留。
 
 ### `V2.3`
 
@@ -72,7 +84,7 @@
 
 ### `V1.9` 及更早
 
-四平台接口对照插件逐项修正、长歌单名压红心修复、资料库顶部黑块根因修复（清屏色=雾色）、网络中断后重播续位、导出已缓存音乐、界面音效改走媒体流等。逐版细节见 [android-kotlin/HANDOVER.md](android-kotlin/HANDOVER.md)。
+四平台接口对照插件逐项修正、长歌单名压红心修复、资料库顶部黑块根因修复（清屏色=雾色）、网络中断后重播续位、导出已缓存音乐、界面音效改走媒体流等。逐版细节见 [HANDOVER.md](HANDOVER.md)。
 
 ### Qt 历史发布线（`RMD4A.V1.3.33`）
 
@@ -198,7 +210,7 @@
 
 ```bash
 git clone https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android.git
-cd RhineMusicDatabase-for-android/android-kotlin
+cd RhineMusicDatabase-for-android
 
 export JAVA_HOME="<你的 JDK 21 路径>"
 ./gradlew :app:testDebugUnitTest      # 单元测试
@@ -208,11 +220,15 @@ export JAVA_HOME="<你的 JDK 21 路径>"
 - 产物：`app/build/outputs/apk/release/app-release.apk`。
 - 签名：仓库根存在 `RMDKOTLIN-release.key` 与 `RMDKOTLIN-release.key.password.key` 时自动启用发布签名，否则回落调试签名。
 - 3D 资源来自 `output/android-resources/`，由 `scripts/bake-archive-lighting.py` 离线烘焙；设 `RHINE_BAKE_ATLAS_HI=1` 另出 2048² 高分辨率表面图集。
-- 逐版改动、已知问题与验证记录见 [android-kotlin/HANDOVER.md](android-kotlin/HANDOVER.md)。
+- 逐版改动、已知问题与验证记录见 [HANDOVER.md](HANDOVER.md)。
 
-### Qt 历史线
+### Qt 历史线（已归档，不再维护）
 
-完整构建原理与环境变量见 [docs/ANDROID.md](docs/ANDROID.md)，需要 Qt 6.12 Android kit、NDK r27+、CMake / Ninja / Node.js：
+Qt 实现已收进 `legacy-qt/`，**当前仓库布局下无法直接构建**：`CMakeLists.txt`、`cmake/`、
+`third_party/` 等仍按旧的仓库根布局互相引用，`.github/workflows/desktop.yml` 与
+`publish.yml` 也已改为仅手动触发。要恢复桌面构建，需先把这些路径迁到 `legacy-qt/` 下。
+
+以下为归档前的原始步骤，仅作参考。完整构建原理与环境变量见 [docs/ANDROID.md](docs/ANDROID.md)，需要 Qt 6.12 Android kit、NDK r27+、CMake / Ninja / Node.js：
 
 ```powershell
 npm ci
@@ -240,7 +256,7 @@ npm run build:android
 - **[NeteaseCloudMusicApiEnhanced / api-enhanced](https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced)**：网易云播放状态中继与 NCBL 听歌日志格式参考。
 - **[LBEILC / RhineLabUI](https://github.com/LBEILC/RhineLabUI)**：原界面、3D 模型与视觉场景作者，版权声明随项目保留。
 - **[LyricsX](https://github.com/MxIris-LyricsX-Project/LyricsX)**：歌词获取、解析与显示分层参考。
-- **[LyricsKit](https://github.com/MxIris-LyricsX-Project/LyricsKit)**：LRC、YRC、KRC 格式解析移植（`MusicBridge/lyrics-format.cjs` 保留 MPL-2.0）。
+- **[LyricsKit](https://github.com/MxIris-LyricsX-Project/LyricsKit)**：LRC、YRC、KRC 格式解析移植（`legacy-qt/MusicBridge/lyrics-format.cjs` 保留 MPL-2.0）。
 - **[Lyrimuse](https://github.com/Yudaotor/lyrimuse)**：统一时间轴、歌词同步与录音匹配思路参考。
 
 ## 声明与许可

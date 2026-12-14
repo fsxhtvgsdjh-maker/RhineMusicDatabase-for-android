@@ -1,2 +1,0 @@
-Z5|对照|V2.5存储页清除音频后截图|restart;nav:settings;s:800;sw:608,1800,608,900,400;s=1000;tt:存储与缓存;s=1500;tt:清除音频;s=400;shot:v25_banner_storage|-|
-Z6|对照|V2.5音乐平台页清除音频后截图|restart;nav:settings;s=800;sw:608,1800,608,900,400;s=1000;tt:存储与缓存;s=1500;tt:清除音频;s=400;shot:v25_banner_storage2|-|

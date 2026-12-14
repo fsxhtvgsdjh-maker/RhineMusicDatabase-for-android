@@ -1,8 +1,10 @@
-name: Platform build
+name: Platform build (Qt desktop, archived)
 
+# Qt 桌面版已收进 legacy-qt/，仓库根现在是 Kotlin 安卓工程。
+# 本工作流的 cmake / third_party / scripts 路径仍指向旧布局，直接跑会失败，
+# 因此去掉 push / pull_request 自动触发，只保留手动与被调用入口。
+# 要恢复桌面构建：先把这些路径改到 legacy-qt/ 下并重新验证。
 on:
-  push:
-  pull_request:
   workflow_dispatch:
     inputs:
       plugins_repository:

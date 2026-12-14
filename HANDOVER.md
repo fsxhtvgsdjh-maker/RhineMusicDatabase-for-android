@@ -1,7 +1,7 @@
-# 交接文档 · RMDKOTLIN（android-kotlin）
+# 交接文档 · RMDKOTLIN（仓库根即 Kotlin 工程）
 
-> 更新时间：2026-12-13 20:20
-> 工作区：`E:/antigravity/upstream-v1.3.25/android-kotlin`（仓库根 `E:/antigravity/upstream-v1.3.25`）
+> 更新时间：2026-12-14 22:30
+> 工作区 / 仓库根：`E:/antigravity/upstream-v1.3.25`（V3.2 起 Kotlin 工程已提到仓库根；上游 Qt 实现收进 `legacy-qt/`，重复的 `Kotlin/` 树已删除）
 
 ---
 
@@ -1295,7 +1295,7 @@ ADB="$SDK/platform-tools/adb.exe"
 export MSYS_NO_PATHCONV=1
 
 # 构建正式版并出包
-cd E:/antigravity/upstream-v1.3.25/android-kotlin
+cd E:/antigravity/upstream-v1.3.25
 ./gradlew :app:assembleRelease
 cp app/build/outputs/apk/release/app-release.apk \
    "E:/antigravity/upstream-v1.3.25/output/RMDKOTLIN.V1.1.8-android-arm64-v8a-signed.apk"
