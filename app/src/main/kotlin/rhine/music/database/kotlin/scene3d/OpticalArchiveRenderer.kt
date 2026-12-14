@@ -723,6 +723,8 @@ class OpticalArchiveRenderer(
         val useGlass = glassTheme && glass != null && glassProgram != 0
         uploadGlobals(snap, projection, useGlass)
         val unjitteredViewProj = snap.projection * snap.view
+        // 深度缓冲由抖动投影渲染：TAA 重建世界坐标必须用抖动后的逆矩阵。
+        val jitteredViewProj = projection * snap.view
         val prof = profilingEnabled
         var tp = if (prof) System.nanoTime() else 0L
         if (prof) tp = profileMark(0, tp)
@@ -786,7 +788,7 @@ class OpticalArchiveRenderer(
             drawFullscreenQuad()
 
             // 2b. 时域累积（TAA）或边缘自适应放大 + 锐化（FSR）。
-            val aaTex = if (useTaa) resolveTaa(unjitteredViewProj) else resolveFsr()
+            val aaTex = if (useTaa) resolveTaa(unjitteredViewProj, jitteredViewProj) else resolveFsr()
 
             // 2c. 呈现：主色取 AA 结果，底部亚克力过渡仍然采 HDR 场景。
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
@@ -798,7 +800,9 @@ class OpticalArchiveRenderer(
             GLES30.glUniform1f(GLES30.glGetUniformLocation(finalProgram, "useAa"), 1f)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(finalProgram, "skipAcrylic"), 0f)
             drawFullscreenQuad()
-            prevViewProj = unjitteredViewProj
+            // FSR 不用 TAA 历史：清掉有效标记，之后切回 TAA 时从当前帧重新起积累。
+            prevViewProj = if (useTaa) unjitteredViewProj else null
+            taaHistoryValid = useTaa
         } else {
             // 关闭 / FXAA / SSAA：单次全屏 pass 直接合成到屏幕。
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
@@ -2043,8 +2047,10 @@ class OpticalArchiveRenderer(
     }
 
     private fun nextJitter(): Pair<Float, Float> {
-        val index = (jitterPhase % 8) + 1
-        jitterPhase = (jitterPhase + 1) % 8
+        // 16 个相位：比 ~10 帧的历史累积窗口长，相位序列不会短期重复，
+        // 慢速运动时的周期性残影（抖动感）更弱。
+        val index = (jitterPhase % 16) + 1
+        jitterPhase = (jitterPhase + 1) % 16
         return (halton(index, 2) - 0.5f) to (halton(index, 3) - 0.5f)
     }
 
@@ -2158,8 +2164,11 @@ class OpticalArchiveRenderer(
      * TAA 解析：当前帧 LDR + 上一帧历史 → 新历史，返回新历史的纹理。
      * 历史按相机运动重投影（深度 + 上一帧 viewProj），再用当前帧 3×3 邻域夹紧。
      */
-    private fun resolveTaa(unjitteredViewProj: Mat4): Int {
+    private fun resolveTaa(unjitteredViewProj: Mat4, jitteredViewProj: Mat4): Int {
         taaHistory.forEach { ensureColorTarget(it, fboWidth, fboHeight) }
+        // 深度拷贝目标必须在这里按渲染尺寸建好：没有它 valid 恒为 false，
+        // 历史永远不参与混合，TAA 就退化成「每帧直接输出抖动帧」，画面全程在晃。
+        ensureDepthCopyTarget(fboWidth, fboHeight)
         val previous = prevViewProj
         val valid = taaHistoryValid && previous != null && depthCopyFbo != 0
 
@@ -2182,11 +2191,20 @@ class OpticalArchiveRenderer(
         bindTexture(GLES30.GL_TEXTURE2, GLES30.GL_TEXTURE_2D, ldrTarget.tex)
         bindTexture(GLES30.GL_TEXTURE3, GLES30.GL_TEXTURE_2D, taaHistory[taaIndex].tex)
         bindTexture(GLES30.GL_TEXTURE4, GLES30.GL_TEXTURE_2D, if (depthCopyTex != 0) depthCopyTex else whiteTex)
+        // 深度是带抖动投影渲染的：先用抖动后的逆矩阵还原像素真正采到的世界点，
+        // 再分别用当前 / 上一帧的未抖动 viewProj 求屏幕位移（与上游 Qt 的 velocity 同口径）。
         GLES30.glUniformMatrix4fv(
             GLES30.glGetUniformLocation(taaProgram, "uCurInvViewProj"),
             1,
             false,
-            unjitteredViewProj.inverse().m,
+            jitteredViewProj.inverse().m,
+            0,
+        )
+        GLES30.glUniformMatrix4fv(
+            GLES30.glGetUniformLocation(taaProgram, "uCurViewProj"),
+            1,
+            false,
+            unjitteredViewProj.m,
             0,
         )
         GLES30.glUniformMatrix4fv(

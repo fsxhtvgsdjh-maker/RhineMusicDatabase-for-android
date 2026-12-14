@@ -945,7 +945,8 @@ void main() {
      * 用当前帧 3×3 邻域夹紧后按 0.9 权重混合——抖动 + 累积相当于每个像素内多次采样。
      *
      * 与桌面版的差异：桌面版用独立的 velocity 几何通道输出运动矢量；手机端省掉这一遍
-     * 几何绘制（这台机器本来就吃紧），改用深度缓冲 + 上一帧 viewProj 做**相机**重投影。
+     * 几何绘制（这台机器本来就吃紧），改用深度缓冲 + 当前 / 上一帧未抖动 viewProj 做**相机**
+     * 重投影（与上游 velocity 同口径：抖动只算采样相位，不算几何运动）。
      * 物体自身运动（CD 旋转、滑位）没有速度信息，靠邻域夹紧压制鬼影。
      */
     const val TAA_FRAG = """#version 300 es
@@ -954,7 +955,8 @@ precision highp sampler2D;
 uniform sampler2D currentColor; // 本帧色调映射结果（抖动过）
 uniform sampler2D historyColor; // 上一帧的 TAA 结果
 uniform sampler2D depthTex;     // 本帧深度
-uniform mat4 uCurInvViewProj;   // 当前帧未抖动 viewProj 的逆
+uniform mat4 uCurInvViewProj;   // 当前帧带抖动 viewProj 的逆（深度由抖动投影渲染）
+uniform mat4 uCurViewProj;      // 当前帧未抖动 viewProj
 uniform mat4 uPrevViewProj;     // 上一帧未抖动 viewProj
 uniform float uHistoryValid;    // 0 = 无可用历史，直接输出当前帧
 in vec2 v_uv;
@@ -965,7 +967,10 @@ vec2 rtUV(vec2 uv) {
     return vec2(uv.x, 1.0 - uv.y);
 }
 
-// 历史权重取 0.9，约等于 10 帧累积；抖动按 8 个相位循环，略长于一个周期。
+// 历史权重取 0.9，约等于 10 帧累积（与上游 Qt 版一致；鬼影只靠 3×3 邻域夹紧压制）。
+// 不要再按色差自适应降权重：高频贴图边缘每帧抖动采样差异很大，会让权重随相位反复
+// 摆动，历史永远收敛不到稳定均值，画面反而持续闪烁。
+// 抖动按 16 个相位循环（长于累积窗口），相位序列不会短期重复，慢速移动时残影更弱。
 const float HISTORY_WEIGHT = 0.9;
 
 void main() {
@@ -974,13 +979,22 @@ void main() {
     if (uHistoryValid > 0.5) {
         float depth = texture(depthTex, rtUV(v_uv)).r;
         vec4 ndc = vec4(v_uv.x * 2.0 - 1.0, 1.0 - 2.0 * v_uv.y, depth * 2.0 - 1.0, 1.0);
+        // 深度是带抖动投影渲染的，必须用抖动后的逆矩阵还原该像素真正采到的世界点。
         vec4 world = uCurInvViewProj * ndc;
         if (abs(world.w) > 1e-6) {
             world /= world.w;
+            vec4 curClip = uCurViewProj * world;
             vec4 prevClip = uPrevViewProj * world;
-            if (prevClip.w > 1e-6) {
+            if (curClip.w > 1e-6 && prevClip.w > 1e-6) {
+                vec2 curNdc = curClip.xy / curClip.w;
                 vec2 prevNdc = prevClip.xy / prevClip.w;
-                vec2 historyUV = vec2(prevNdc.x * 0.5 + 0.5, (1.0 - prevNdc.y) * 0.5);
+                // 重投影落在「像素网格」上：当前像素 UV + 未抖动屏幕位移（y 向下取反）。
+                // 抖动只决定当前帧的亚像素采样位置，不是几何运动——不扣掉它的话
+                // historyUV 会随每帧抖动相位来回漂移最多半像素，静止相机下画面持续晃动。
+                vec2 historyUV = vec2(
+                    v_uv.x + (prevNdc.x - curNdc.x) * 0.5,
+                    v_uv.y - (prevNdc.y - curNdc.y) * 0.5
+                );
                 // 位移把历史 UV 推出屏幕时没有可用历史（新露出的区域），保持当前帧。
                 if (all(greaterThanEqual(historyUV, vec2(0.0))) && all(lessThanEqual(historyUV, vec2(1.0)))) {
                     vec2 texel = 1.0 / vec2(textureSize(currentColor, 0));

@@ -52,7 +52,7 @@ Android 竖屏实机截图（`Assets/previews/`）：
 
 ## 下载与安装
 
-前往 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载最新的 `RMDKOTLIN.V3.3-android-arm64-v8a-signed.apk` 侧载安装。
+前往 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载最新的 `RMDKOTLIN.V3.4-android-arm64-v8a-signed.apk` 侧载安装。
 
 - **系统要求**：Android 9.0（API 28）及以上、`arm64-v8a`、OpenGL ES 3.0+。
 - **音频后端**：Media3 / ExoPlayer 1.5.1；`RhineMediaService` 前台媒体服务维护通知栏、锁屏元数据与音频焦点调度。
@@ -168,7 +168,13 @@ Qt 实现收在 `legacy-qt/`，**当前布局下无法直接构建**：`CMakeLis
 
 完整逐版记录见 [HANDOVER.md](HANDOVER.md)。近期：
 
-### `V3.3`（当前发布版）
+### `V3.4`（当前发布版）
+
+- **应用体积压缩约 55%**：正式包 66.3 MB → 30.0 MB。根因是打包配置把 `.bin` 也列入不压缩，58 MB 图集资源被原样存储；`.bin` 图集全部走 `assets.open().readBytes()` 流式读入，放开压缩后 `archive-baked-surface-hi.bin` 从 21.33 MB 降到 0.64 MB；同时删掉全项目零引用的 `RhineMiSans-light.otf`（−6.48 MB）。字体（`createFromAsset`）与音效 wav（`openFd` + SoundPool）仍保持不压缩。
+- **修复 TAA 抗锯齿开启时 3D 场景持续抖动**：根因是深度拷贝 FBO 从未被创建，TAA 历史累积从未生效——每帧直接输出带 ±0.5 px 抖动的当前帧，画面一直在晃（静止停帧或切 SSAA 就不出现，与现象吻合）。补上创建后历史正常参与混合；同时修正重投影口径（用抖动投影的逆矩阵还原深度像素的世界点，再用当前 / 上一帧未抖动 viewProj 求屏幕位移，静止相机下历史落在自身像素）、历史权重固定 0.9 + 3×3 邻域夹紧、16 相位 Halton 抖动。高分辨贴图 + 渲染 100% + TAA 实测：静止 3D 区域相邻帧平均灰度差 1.86 → 0.66（p95 9 → 3）。
+- 兼容 V3.3 的全部内容（见下）。
+
+### `V3.3`
 
 - **修复设置三级菜单按返回键退不出去**：缓存目录 / 切换平台 / 登录 / 管理歌单 / 重放开屏动画这些三级浮层都在根层渲染、由宿主处理返回，但设置页自己的 `BackHandler` 后注册会抢先消费返回键——结果只悄悄关掉了被浮层盖住的二级页。现在三级浮层打开时设置页的 `BackHandler` 让路；`showInitOverlay` 也补进了宿主的返回处理。
 - 兼容 V3.2 的全部内容（见下）。

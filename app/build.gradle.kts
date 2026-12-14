@@ -55,7 +55,7 @@ val syncRhineAssets = tasks.register<SyncRhineAssetsTask>("syncRhineAssets") {
                 "glass/glass-surface.png",
                 "slots.json",
                 "boot-lettering-art.json",
-                "RhineMiSans-light.otf",
+                // light 字重全项目零引用（RhineFonts 只用 regular/demibold/bold），不再打包。
                 "RhineMiSans-regular.otf",
                 "RhineMiSans-demibold.otf",
                 "RhineMiSans-bold.otf",
@@ -78,8 +78,8 @@ android {
         applicationId = "com.rmdkotlin.app"
         minSdk = 28
         targetSdk = 36
-        versionCode = 145
-        versionName = "V3.3"
+        versionCode = 146
+        versionName = "V3.4"
         ndk {
             abiFilters += "arm64-v8a"
         }
@@ -130,7 +130,12 @@ android {
     }
 
     androidResources {
-        noCompress += listOf("bin", "otf", "wav")
+        // 只保留必须原样存储的格式：
+        //  - wav：UiSoundFeedback 走 AssetManager.openFd + SoundPool，要求未压缩；
+        //  - otf：Typeface.createFromAsset 对压缩字体不保证可用。
+        // .bin 图集全部经 assets.open().readBytes() 流式读入，可安全压缩——它们几乎全是
+        // 重复/平滑数据，zlib 后只有原大小的 1~2%（surface-hi 21.3MB → 0.32MB）。
+        noCompress += listOf("otf", "wav")
     }
 }
 
