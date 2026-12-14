@@ -8,10 +8,9 @@ import java.nio.ByteBuffer
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.min
-import kotlin.math.sqrt
 
 /**
- * 基于 Media3 BaseAudioProcessor 的纯 Kotlin PCM 淡入淡出与实时响度采集器。
+ * 基于 Media3 BaseAudioProcessor 的纯 Kotlin PCM 淡入淡出。
  * 替代原 QtMultimedia 软件音量定时轮询（m_fadeTimer），对 PCM 样本施加平滑余弦包络。
  *
  * 支持 16-bit / 24-bit / 32-bit 整数 PCM 与 32-bit float PCM（均为小端），
@@ -19,10 +18,6 @@ import kotlin.math.sqrt
  */
 @UnstableApi
 class FadeAudioProcessor : BaseAudioProcessor() {
-    @Volatile
-    var currentRms: Float = 0f
-        private set
-
     private var gain = 1.0f
     private var startGain = 1.0f
     private var targetGain = 1.0f
@@ -64,63 +59,57 @@ class FadeAudioProcessor : BaseAudioProcessor() {
         if (remaining == 0) return
 
         val outBuffer = replaceOutputBuffer(remaining)
+        synchronized(lock) {
+            // 稳态（没有淡变在跑、目标增益 1.0）时逐样本乘 1 是恒等运算，
+            // 整块拷贝即可，省掉实时音频线程上的无用乘取钳。
+            if (rampSamplesDone >= rampSamplesTotal && targetGain == 1.0f) {
+                gain = 1.0f
+                outBuffer.put(inputBuffer)
+            } else {
+                applyGain(inputBuffer, outBuffer, remaining)
+            }
+        }
+        outBuffer.flip()
+    }
+
+    private fun applyGain(inputBuffer: ByteBuffer, outBuffer: ByteBuffer, remaining: Int) {
         val encoding = inputAudioFormat.encoding
         val channels = maxOf(1, inputAudioFormat.channelCount)
         val frameBytes = channels * bytesPerSample(encoding)
         val frameCount = remaining / frameBytes
-
-        var energySum = 0.0
-        var sampleCounter = 0
-
-        synchronized(lock) {
-            for (f in 0 until frameCount) {
-                val frameGain = nextFrameGain()
-                for (ch in 0 until channels) {
-                    var norm = 0.0
-                    when (encoding) {
-                        C.ENCODING_PCM_16BIT -> {
-                            val raw = readShortLe(inputBuffer)
-                            val scaled = (raw * frameGain).toInt().coerceIn(SHORT_MIN, SHORT_MAX)
-                            writeShortLe(outBuffer, scaled)
-                            norm = scaled / 32768.0
-                        }
-
-                        C.ENCODING_PCM_24BIT -> {
-                            val raw = readInt24Le(inputBuffer)
-                            val scaled = (raw.toDouble() * frameGain).toInt().coerceIn(INT24_MIN, INT24_MAX)
-                            writeInt24Le(outBuffer, scaled)
-                            norm = scaled / 8388608.0
-                        }
-
-                        C.ENCODING_PCM_32BIT -> {
-                            val raw = readIntLe(inputBuffer)
-                            val scaled = (raw.toDouble() * frameGain).toInt()
-                            writeIntLe(outBuffer, scaled)
-                            norm = scaled / 2147483648.0
-                        }
-
-                        C.ENCODING_PCM_FLOAT -> {
-                            val raw = Float.fromBits(readIntLe(inputBuffer))
-                            val scaled = raw * frameGain
-                            writeIntLe(outBuffer, scaled.toRawBits())
-                            norm = scaled.toDouble()
-                        }
-
-                        else -> {
-                            outBuffer.put(inputBuffer.get())
-                        }
+        for (f in 0 until frameCount) {
+            val frameGain = nextFrameGain()
+            for (ch in 0 until channels) {
+                when (encoding) {
+                    C.ENCODING_PCM_16BIT -> {
+                        val raw = readShortLe(inputBuffer)
+                        val scaled = (raw * frameGain).toInt().coerceIn(SHORT_MIN, SHORT_MAX)
+                        writeShortLe(outBuffer, scaled)
                     }
-                    energySum += norm * norm
-                    sampleCounter++
+
+                    C.ENCODING_PCM_24BIT -> {
+                        val raw = readInt24Le(inputBuffer)
+                        val scaled = (raw.toDouble() * frameGain).toInt().coerceIn(INT24_MIN, INT24_MAX)
+                        writeInt24Le(outBuffer, scaled)
+                    }
+
+                    C.ENCODING_PCM_32BIT -> {
+                        val raw = readIntLe(inputBuffer)
+                        val scaled = (raw.toDouble() * frameGain).toInt()
+                        writeIntLe(outBuffer, scaled)
+                    }
+
+                    C.ENCODING_PCM_FLOAT -> {
+                        val raw = Float.fromBits(readIntLe(inputBuffer))
+                        writeIntLe(outBuffer, (raw * frameGain).toRawBits())
+                    }
+
+                    else -> outBuffer.put(inputBuffer.get())
                 }
             }
-            while (inputBuffer.hasRemaining()) {
-                outBuffer.put(inputBuffer.get())
-            }
         }
-        outBuffer.flip()
-        if (sampleCounter > 0) {
-            currentRms = sqrt(energySum / sampleCounter).toFloat()
+        while (inputBuffer.hasRemaining()) {
+            outBuffer.put(inputBuffer.get())
         }
     }
 

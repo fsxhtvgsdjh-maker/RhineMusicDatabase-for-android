@@ -256,10 +256,6 @@ class RhineAudioPlayer(context: Context) {
     }
 
     /** 当前曲目是否已完整缓存。 */
-    fun isCurrentCached(): Boolean {
-        return runCatching { RhineMediaService.isCached(currentUrl, currentCacheKey) }.getOrDefault(false)
-    }
-
     fun release() {
         pendingPause?.let { mainHandler.removeCallbacks(it) }
         pendingPause = null

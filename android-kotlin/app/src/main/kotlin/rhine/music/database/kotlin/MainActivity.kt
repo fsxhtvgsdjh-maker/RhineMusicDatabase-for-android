@@ -602,7 +602,6 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     val lyricSeq = remember { java.util.concurrent.atomic.AtomicInteger(0) }
     /** 音源解析中（歌词页中央键显示「更多」图标）。 */
     var playbackLoading by remember { mutableStateOf(false) }
-    var currentIsCached by remember { mutableStateOf(false) }
     var currentCoverBmp by remember { mutableStateOf<Bitmap?>(null) }
     val displayLyrics = remember(currentLyricDoc, lyricOffsetMs) {
         if (lyricOffsetMs == 0L) currentLyricDoc else currentLyricDoc.withOffset(lyricOffsetMs)
@@ -1097,7 +1096,6 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             currentAlbumName = track.album.ifBlank { track.platform.displayName }
             currentLyricDoc = LyricDocument.EMPTY
             lyricMessage = null
-            currentIsCached = false
             playbackError = ""
         }
         if (autoPlay) playbackLoading = true
@@ -2433,14 +2431,18 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             // 后台不再轮询渲染器与播放进度，省掉无意义的唤醒。
             if (activity?.isUiResumed != false) {
                 val renderer = glViewRef?.renderer
-                fps = renderer?.currentFps ?: 0
-                renderWidth = renderer?.lastRenderWidth ?: 0
-                renderHeight = renderer?.lastRenderHeight ?: 0
-                heroCdCount = renderer?.lastHeroCount ?: 1
-                rackCdCount = renderer?.lastRackCount ?: 0
-                positionMs = audioPlayer.currentPositionMs
+                // 这五个只被性能 HUD 与设置页消费。fps 每次轮询都在变，无条件写会让
+                // 整个界面每秒重组 4 次 —— 哪怕 HUD 关着、人只是在资料库听歌。
+                if (settings.showPerformanceHud || activeNavTab == MainNavTab.SETTINGS) {
+                    fps = renderer?.currentFps ?: 0
+                    renderWidth = renderer?.lastRenderWidth ?: 0
+                    renderHeight = renderer?.lastRenderHeight ?: 0
+                    heroCdCount = renderer?.lastHeroCount ?: 1
+                    rackCdCount = renderer?.lastRackCount ?: 0
+                }
+                // 进度只有详情页 / 歌词页显示；迷你播放条只用 durationMs。
+                if (isDetail || showLyricsPage) positionMs = audioPlayer.currentPositionMs
                 durationMs = audioPlayer.durationMs
-                currentIsCached = audioPlayer.isCurrentCached()
                 // GL 上下文重建后封面纹理全部失效：让预取 effect 重跑一遍。
                 if (renderer?.consumeCoverTexturesLost() == true) coverGeneration++
             }
