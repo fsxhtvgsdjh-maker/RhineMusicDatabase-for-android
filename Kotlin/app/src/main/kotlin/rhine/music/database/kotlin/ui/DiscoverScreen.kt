@@ -241,7 +241,8 @@ fun DiscoverScreen(
                 }
 
                 item {
-                    if (entries.isEmpty() && !categoryPicker) {
+                    // 状态行常驻：歌单曲目取不到时在这里说明原因，而不是点了没反应。
+                    if (status.isNotBlank() && !categoryPicker) {
                         Spacer(Modifier.height(m.dp(15f)))
                         Text(
                             text = status,

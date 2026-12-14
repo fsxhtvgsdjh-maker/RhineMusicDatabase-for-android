@@ -1225,21 +1225,23 @@ fun SearchScreen(
                                             SearchCacheIcon(color = tint, cached = cached, size = 15.dp)
                                         }
                                     }
+                                    // 心形对所有平台开放：塞壬 / 本地没有账号体系，红心只落本地清单，
+                                    // 与详情页 / 歌词页的心形一致；下面的「加入歌单」仍只对有账号的平台开放。
+                                    SearchRowIconAction(
+                                        label = if (liked) "取消喜欢" else "喜欢",
+                                        active = liked,
+                                        colors = colors,
+                                        onClick = { onToggleLike(track) },
+                                    ) { tint ->
+                                        // 与发现页 / 歌词页 / 详情页同一套心形路径。
+                                        DiscoverHeartIcon(
+                                            color = tint,
+                                            filled = liked,
+                                            size = 15.dp,
+                                            strokeWidth = 1.4.dp,
+                                        )
+                                    }
                                     if (supportsLibraryActions) {
-                                        SearchRowIconAction(
-                                            label = if (liked) "取消喜欢" else "喜欢",
-                                            active = liked,
-                                            colors = colors,
-                                            onClick = { onToggleLike(track) },
-                                        ) { tint ->
-                                            // 与发现页 / 歌词页 / 详情页同一套心形路径。
-                                            DiscoverHeartIcon(
-                                                color = tint,
-                                                filled = liked,
-                                                size = 15.dp,
-                                                strokeWidth = 1.4.dp,
-                                            )
-                                        }
                                         SearchRowIconAction(
                                             label = "加入歌单",
                                             active = false,
@@ -1549,6 +1551,26 @@ fun SettingsScreen(
                     .padding(horizontal = 20.dp),
             ) {
                 Spacer(Modifier.height(14.dp))
+
+                // 横幅在所有设置分区通用：存储清理、缓存上限等操作都靠它给出反馈。
+                if (statusBanner.isNotBlank()) {
+                    Spacer(Modifier.height(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.amber.copy(alpha = 0.12f))
+                            .border(0.6.dp, colors.amber)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = statusBanner,
+                            color = colors.amber,
+                            fontFamily = fonts.regular,
+                            fontSize = 11.sp,
+                        )
+                    }
+                }
+
                 if (section == null) {
                     SettingsCategoryRow(colors, fonts, "01", "音乐平台", "ACCESS",
                         settings.platform.displayName + if (isPlatformLoggedIn) " · 已登录" else " · 未登录") { settingsSection = "access" }
@@ -1658,24 +1680,6 @@ fun SettingsScreen(
                                     )
                                 }
                             }
-                        }
-                    }
-
-                    if (statusBanner.isNotBlank()) {
-                        Spacer(Modifier.height(10.dp))
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(colors.amber.copy(alpha = 0.12f))
-                                .border(0.6.dp, colors.amber)
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                        ) {
-                            Text(
-                                text = statusBanner,
-                                color = colors.amber,
-                                fontFamily = fonts.regular,
-                                fontSize = 11.sp,
-                            )
                         }
                     }
 

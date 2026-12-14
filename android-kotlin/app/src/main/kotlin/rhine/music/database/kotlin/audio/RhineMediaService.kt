@@ -74,10 +74,17 @@ class RhineMediaService : MediaSessionService() {
         private const val CALL_MODE_RETRY_MS = 1500L
         /** 自身暂停后 AudioFlinger 混音尾部有残留，满该窗口才把 isMusicActive() 当成外部播放器所开。 */
         private const val AUDIO_TAIL_SETTLE_MS = 450L
-        private const val MAX_LOSS_WATCH_MS = 30L * 60L * 1000L
+        /**
+         * 外部一直出声时的轮询节奏：前 5 分钟密集，之后放慢但**不再停止**。
+         *
+         * 原来这里有个 30 分钟硬上限，超时后既不轮询也不清状态，长视频看到一半之后
+         * 外部停声就再也等不到恢复（事件回调被进程冻结或系统丢弃时尤其如此）。
+         */
+        private const val LOSS_WATCH_FAST_MS = 5L * 60L * 1000L
+        private const val LOSS_WATCH_SLOW_MS = 5000L
         /** 外部已安静但焦点申请被拒时的重试上限与间隔：打断方停声后释放焦点可能晚一拍。 */
-        private const val MAX_RESUME_ATTEMPTS = 5
-        private const val RESUME_RETRY_MS = 1000L
+        private const val MAX_RESUME_ATTEMPTS = 12
+        private const val RESUME_RETRY_MS = 2500L
         /** USB 插拔后等系统把设备枚举稳定下来再重建音频汇。 */
         private const val USB_SETTLE_MS = 600L
 
@@ -663,6 +670,19 @@ class RhineMediaService : MediaSessionService() {
             (pauseConfirmed && now >= musicActiveTrustAtMs && runCatching { am.isMusicActive }.getOrDefault(false))
     }
 
+    /**
+     * 外部还在出声时的下一次轮询间隔。长时间视频只会把节奏放慢，不会停止等待：
+     * 事件回调可能因进程冻结而丢失，轮询是唯一的兜底。
+     */
+    private fun nextWatchDelayMs(now: Long): Long {
+        if (isCallActive()) return CALL_MODE_RETRY_MS
+        val elapsed = now - lossStartedAtMs
+        if (elapsed in LOSS_WATCH_FAST_MS..(LOSS_WATCH_FAST_MS + LOSS_WATCH_SLOW_MS)) {
+            Log.i("RhineFocus", "interruption lasting ${elapsed / 60000}min; slowing watch to ${LOSS_WATCH_SLOW_MS}ms")
+        }
+        return if (elapsed < LOSS_WATCH_FAST_MS) LOSS_WATCH_INTERVAL_MS else LOSS_WATCH_SLOW_MS
+    }
+
     private fun cancelLossCheck() {
         pendingLossCheck?.let { mainHandler.removeCallbacks(it) }
         pendingLossCheck = null
@@ -746,14 +766,12 @@ class RhineMediaService : MediaSessionService() {
             sawExternalPlayback = true
             foregroundResumePending = false
             quietSinceMs = 0L
-            if (now - lossStartedAtMs < MAX_LOSS_WATCH_MS) {
-                scheduleLossCheck(if (isCallActive()) CALL_MODE_RETRY_MS else LOSS_WATCH_INTERVAL_MS)
-            }
+            scheduleLossCheck(nextWatchDelayMs(now))
             return false
         }
         if (!foregroundResumePending) {
             if (!sawExternalPlayback) {
-                if (now - lossStartedAtMs < MAX_LOSS_WATCH_MS) scheduleLossCheck(LOSS_WATCH_INTERVAL_MS)
+                scheduleLossCheck(nextWatchDelayMs(now))
                 return false
             }
             if (quietSinceMs == 0L) {
@@ -795,7 +813,9 @@ class RhineMediaService : MediaSessionService() {
                 Log.i("RhineFocus", "delayed focus granted on resume attempt; waiting AUDIOFOCUS_GAIN")
             }
             else -> {
-                // 外部已停声但焦点还没让出来：有限次重试，超过上限才放弃，避免永久挂着待恢复状态。
+                // 外部已停声但焦点还没让出来：先密集重试；重试耗尽不放弃待恢复状态，
+                // 退回慢速轮询等下一次外部安静窗口 —— 长时间视频结束后打断方可能迟迟不让焦点，
+                // 直接 clearInterruption() 会让「之后回来再听」永远等不到恢复。
                 if (resumeAttempts < MAX_RESUME_ATTEMPTS) {
                     resumeAttempts += 1
                     Log.i(
@@ -804,8 +824,14 @@ class RhineMediaService : MediaSessionService() {
                     )
                     scheduleLossCheck(RESUME_RETRY_MS)
                 } else {
-                    Log.i("RhineFocus", "focus re-acquire failed; cancelling auto-resume")
-                    clearInterruption()
+                    // 不 clearInterruption()：直接放弃会让「之后回来再听」永远等不到恢复。
+                    // 但也不盲目轮询抢焦点 —— 清掉 sawExternalPlayback，等下一次「外部出声→安静」
+                    // 的窗口，或用户切回前台（onAppForeground 会绕过这道门）再重新申请。
+                    Log.i("RhineFocus", "focus re-acquire exhausted; waiting for next quiet window or app foreground")
+                    resumeAttempts = 0
+                    quietSinceMs = 0L
+                    sawExternalPlayback = false
+                    scheduleLossCheck(LOSS_WATCH_SLOW_MS)
                 }
             }
         }

@@ -184,6 +184,7 @@ import rhine.music.database.kotlin.ui.SearchScreen
 import rhine.music.database.kotlin.ui.SettingsCallbacks
 import rhine.music.database.kotlin.ui.SettingsScreen
 import rhine.music.database.kotlin.ui.archiveSlotAfterPlaylistLoad
+import rhine.music.database.kotlin.ui.searchSlotModeOnPlaylistLoad
 import rhine.music.database.kotlin.ui.buildArchiveTabs
 import kotlin.math.roundToInt
 import kotlin.random.Random
@@ -382,7 +383,12 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     var sirenCatalog by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
     var localTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
 
-    val visibleArchiveTabs = remember(settings) { buildArchiveTabs(settings) }
+    /** 载入歌单后临时补出「当前歌单」栏：搜索栏被设为「隐藏此栏」时只在内存生效，不写回设置。 */
+    var revealPlaylistSlot by remember { mutableStateOf(false) }
+    // 载入过歌单就必须有一栏显示它，否则歌单没有任何可见的去处。
+    val visibleArchiveTabs = remember(settings, revealPlaylistSlot) {
+        buildArchiveTabs(settings, revealCurrentPlaylist = revealPlaylistSlot)
+    }
     var activeArchiveKey by remember { mutableStateOf(ArchiveSlotKey.LANE2) }
     val activeArchiveTab = remember(visibleArchiveTabs, activeArchiveKey) {
         visibleArchiveTabs.firstOrNull { it.key == activeArchiveKey } ?: visibleArchiveTabs.first()
@@ -422,6 +428,12 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         val fromPlaylist = parts.size >= 4 && parts[0] == "custom" && parts[2] == "pl"
         setPlaylistContext(fromPlaylist)
         if (fromPlaylist) {
+            // 播放歌单就落在「当前歌单」栏：搜索栏直接换成它，设为隐藏时临时补出这一栏。
+            revealPlaylistSlot = true
+            val nextSlotMode = searchSlotModeOnPlaylistLoad(settings.searchSlotMode)
+            if (nextSlotMode != settings.searchSlotMode) {
+                updateSettings { it.copy(searchSlotMode = nextSlotMode) }
+            }
             PlaylistFavorite.setQueueSource(MusicPlatform.fromId(parts[1]), parts[3], title, accountPlaylist)
             PlaylistCatalog.setCurrentKeys(tracks.map { it.cacheKey }.toSet())
             if (announce) settingsBanner = "已载入歌单「" + title + "」"
@@ -508,7 +520,6 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     var qrStatusText by remember { mutableStateOf("准备生成二维码...") }
 
     var isPlaying by remember { mutableStateOf(false) }
-    var playbackMode by remember { mutableStateOf(PlaybackMode.ORDER) }
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
 
@@ -759,7 +770,9 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     }
 
     // 当前列表所属的 3D 栏位：自定义歌单用 custom key，资料库各栏用「平台 + 栏位」
-    val isCustomColumn = customColumnActive && activeArchiveTab.key != ArchiveSlotKey.SEARCH
+    // 「当前歌单」栏在时，载入的歌单归那一栏：自定义栏不再覆盖用户停留的选项。
+    val hasCurrentPlaylistSlot = visibleArchiveTabs.any { it.dataSource == "current_playlist" }
+    val isCustomColumn = customColumnActive && !hasCurrentPlaylistSlot && activeArchiveTab.key != ArchiveSlotKey.SEARCH
     val currentColumnKey = if (isCustomColumn) {
         customColumnKey.ifBlank { "custom:pending" }
     } else {
@@ -820,8 +833,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         }
         // 播放队列列：搜索结果 / 载入的歌单 / 会话恢复播的曲目都落在这里。
         val inQueue = customPlaylistTracks.indexOfFirst { it.cacheKey == playing.cacheKey }
-        if (inQueue >= 0 && activeArchiveTab.key != ArchiveSlotKey.SEARCH) {
-            customColumnActive = true
+        if (inQueue >= 0 && hasCurrentPlaylistSlot && activeArchiveTab.key != ArchiveSlotKey.SEARCH) {
+            activeArchiveKey = ArchiveSlotKey.SEARCH
             selectedIdx = inQueue
             controller.selectTrack(inQueue)
             return
@@ -1210,7 +1223,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     fun stepPlayback(delta: Int, userInitiated: Boolean = true) {
         if (archiveTracks.isEmpty()) return
         if (userInitiated) PlaybackRetry.cancel()
-        val nextIndex = when (playbackMode) {
+        val nextIndex = when (settings.playbackMode) {
             PlaybackMode.SHUFFLE -> {
                 if (archiveTracks.size > 1) {
                     var candidate = Random.nextInt(archiveTracks.size)
@@ -2197,9 +2210,9 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     val latestOnTrackEnded by rememberUpdatedState<() -> Unit> {
         Log.i(
             "RhinePlayback",
-            "track ended mode=$playbackMode idx=$selectedIdx size=${liveArchiveTracks.size}",
+            "track ended mode=${settings.playbackMode} idx=$selectedIdx size=${liveArchiveTracks.size}",
         )
-        when (playbackMode) {
+        when (settings.playbackMode) {
             PlaybackMode.LOOP_ONE -> audioPlayer.replayCurrent()
             PlaybackMode.ORDER -> {
                 if (selectedIdx >= liveArchiveTracks.lastIndex) {
@@ -2567,10 +2580,10 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             currentTrackTitle = currentTrackTitle,
             displayLyrics = displayLyrics, lyricDocKey = currentLyricDoc, settings = settings, positionMs = positionMs, durationMs = durationMs, isPlaying = isPlaying,
             playbackLoading = playbackLoading, neteaseLikedKeys = neteaseLikedKeys, supportsLibraryActions = supportsLibraryActions,
-            currentQualityTag = currentQualityTag, playbackMode = playbackMode, lyricMessage = lyricMessage, lyricOffsetMs = lyricOffsetMs,
+            currentQualityTag = currentQualityTag, playbackMode = settings.playbackMode, lyricMessage = lyricMessage, lyricOffsetMs = lyricOffsetMs,
             audioPlayer = audioPlayer, detailIdx = detailIdx, uiSounds = uiSounds, onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) },
             onStepPlayback = { delta -> stepPlayback(delta) }, onPositionMs = { value -> positionMs = value }, onToggleLikeTrack = { track -> toggleLike(track) }, likeFailEvents = likeFailEvents,
-            onPlaybackMode = { value -> playbackMode = value }, onShowQueue = { showQueue = true }, onAdjustLyricOffset = { delta -> adjustLyricOffset(delta) },
+            onPlaybackMode = { value -> updateSettings { it.copy(playbackMode = value) } }, onShowQueue = { showQueue = true }, onAdjustLyricOffset = { delta -> adjustLyricOffset(delta) },
             onRefetchLyrics = { refetchLyrics() }, onShowLyricsPage = { value -> showLyricsPage = value },
         )
     }
@@ -2596,14 +2609,14 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 colors = colors, fonts = fonts, detailTrack = detailTrack, detailIdx = detailIdx, archiveTracks = archiveTracks, currentAlbumName = currentAlbumName,
                 currentTrackTitle = currentTrackTitle,
                 detailIsPlayingTrack = detailIsPlayingTrack, currentQualityTag = currentQualityTag, isPlaying = isPlaying, playbackLoading = playbackLoading,
-                positionMs = positionMs, durationMs = durationMs, playbackMode = playbackMode, neteaseLikedKeys = neteaseLikedKeys,
+                positionMs = positionMs, durationMs = durationMs, playbackMode = settings.playbackMode, neteaseLikedKeys = neteaseLikedKeys,
                 supportsLibraryActions = supportsLibraryActions, supportsComments = supportsComments, detailBody = detailBody, settings = settings,
                 controller = controller, audioPlayer = audioPlayer, uiSounds = uiSounds, onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) },
                 onLoadAndPlayTrackIn = { idx, autoPlay, list -> loadAndPlayTrack(idx, autoPlay, overrideList = list) },
                 onStepPlayback = { delta -> stepPlayback(delta) }, onToggleLikeTrack = { track -> toggleLike(track) }, likeFailEvents = likeFailEvents,
                 onRefreshUserPlaylists = { refreshUserPlaylists() }, onEnqueueTrack = { track, playNext -> enqueueTrack(track, playNext) },
                 onOpenArtistForTrack = { track -> openArtistForTrack(track) }, onOpenCommentsTrack = { track -> openComments(track) },
-                onIsDetail = { value -> isDetail = value }, onPlaybackMode = { value -> playbackMode = value }, onPositionMs = { value -> positionMs = value },
+                onIsDetail = { value -> isDetail = value }, onPlaybackMode = { value -> updateSettings { it.copy(playbackMode = value) } }, onPositionMs = { value -> positionMs = value },
                 onShowQueue = { showQueue = true }, onShowLyricsPage = { showLyricsPage = true }, onPlaylistPickerTrack = { track -> playlistPickerTrack = track },
                 canCache = detailCanCache, isCached = detailCacheEntry != null, cacheBusy = detailCacheBusy,
                 onToggleCache = { toggleDetailCache(detailTrack, detailCacheEntry) },
@@ -2721,8 +2734,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
 
         if (showQueue) {
             QueueOverlayHost(
-                colors = colors, fonts = fonts, archiveTracks = archiveTracks, selectedIdx = selectedIdx, playbackMode = playbackMode, controller = controller,
-                onPlaybackMode = { value -> playbackMode = value }, onSelectedIdx = { idx -> selectedIdx = idx },
+                colors = colors, fonts = fonts, archiveTracks = archiveTracks, selectedIdx = selectedIdx, playbackMode = settings.playbackMode, controller = controller,
+                onPlaybackMode = { value -> updateSettings { it.copy(playbackMode = value) } }, onSelectedIdx = { idx -> selectedIdx = idx },
                 onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) }, onShowQueue = { value -> showQueue = value },
                 onRemoveFromQueue = { idx -> removeFromQueue(idx) },
             )

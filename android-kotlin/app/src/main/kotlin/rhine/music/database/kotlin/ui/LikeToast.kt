@@ -15,7 +15,11 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
@@ -112,7 +116,9 @@ fun LikeToastHost(colors: RhineColors, fonts: RhineFonts, modifier: Modifier = M
     val accent = if (data.liked) colors.amber else colors.muted
     Box(
         modifier = modifier
-            .statusBarsPadding()
+            // 详情 / 歌词页会隐藏系统栏，statusBarsPadding 归零后提示会贴到屏幕顶端、被挖孔摄像头压住；
+            // 改用安全绘制区的顶部内边距（系统栏 ∪ 摄像头挖孔），两种状态下都不会挡。
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
             .padding(top = 12.dp)
             .widthIn(max = 300.dp)
             .graphicsLayer {

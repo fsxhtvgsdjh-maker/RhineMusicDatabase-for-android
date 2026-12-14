@@ -254,7 +254,8 @@ fun DetailSheet(
 
         // 2. 右上序号
         DetailText(
-            text = "%02d / %d".format(selectedIdx + 1, totalCount),
+            // selectedIdx < 0：详情曲目不在当前栏（跨栏播放），这里不猜序号。
+            text = if (selectedIdx in 0 until totalCount) "%02d / %d".format(selectedIdx + 1, totalCount) else "—",
             unit = unit,
             left = 256f,
             top = top + 2f,

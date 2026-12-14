@@ -19,6 +19,7 @@ import rhine.music.database.kotlin.protocol.PlaylistTrackOrder
 import rhine.music.database.kotlin.protocol.SinglePlayMode
 import rhine.music.database.kotlin.protocol.SoundQuality
 import rhine.music.database.kotlin.protocol.ThemeMode
+import rhine.music.database.kotlin.ui.PlaybackMode
 
 data class RhineAppSettings(
     val platform: MusicPlatform = MusicPlatform.NETEASE,
@@ -33,6 +34,8 @@ data class RhineAppSettings(
     /** 加载失败后的处理方式：自动重试约 20 秒仍失败时，是继续等待还是切到已缓存歌曲。 */
     val playbackFailurePolicy: PlaybackFailurePolicy = PlaybackFailurePolicy.USE_CACHED,
     val singlePlayMode: SinglePlayMode = SinglePlayMode.REPLACE,
+    /** 播放方式：顺序 / 列表循环 / 单曲循环 / 随机。持久化，重启后保持上次选择。 */
+    val playbackMode: PlaybackMode = PlaybackMode.ORDER,
     /** 打开歌单时曲目的排列方向。 */
     val playlistTrackOrder: PlaylistTrackOrder = PlaylistTrackOrder.ASC,
     /** 界面整体缩放（百分比，无级调节）。 */
@@ -43,6 +46,8 @@ data class RhineAppSettings(
     val keepListOnSwitch: Boolean = false,
     val showLikedTab: Boolean = true,
     val lane2Mode: ArchiveLane2Mode = ArchiveLane2Mode.DAILY,
+    /** 歌单语境：载入歌单后第 2 栏按「我的歌单」呈现（只在内存生效，不写回设置）。 */
+    val playlistContext: Boolean = false,
     val lane3Mode: ArchiveLane3Mode = ArchiveLane3Mode.RADAR,
     val showAlbumsTab: Boolean = true,
     /** 搜索栏内容：搜索结果 / 当前歌单 / 隐藏。 */
@@ -140,6 +145,7 @@ class RhineSettingsStore(context: Context) {
                 prefs.getString(KEY_PLAYBACK_FAILURE_POLICY, PlaybackFailurePolicy.USE_CACHED.id),
             ),
             singlePlayMode = SinglePlayMode.fromId(prefs.getString(KEY_SINGLE_PLAY_MODE, SinglePlayMode.REPLACE.id)),
+            playbackMode = PlaybackMode.fromId(prefs.getString(KEY_PLAYBACK_MODE, PlaybackMode.ORDER.id)),
             playlistTrackOrder = PlaylistTrackOrder.fromId(prefs.getString(KEY_PLAYLIST_TRACK_ORDER, PlaylistTrackOrder.ASC.id)),
             uiScalePercent = prefs.getInt(KEY_UI_SCALE, 100).coerceIn(70, 150),
             archiveAtlasHighRes = prefs.getBoolean(KEY_ARCHIVE_ATLAS_HI, false),
@@ -201,6 +207,7 @@ class RhineSettingsStore(context: Context) {
             .putBoolean(KEY_ALTERNATE_SOURCE, settings.alternateSource)
             .putString(KEY_PLAYBACK_FAILURE_POLICY, settings.playbackFailurePolicy.id)
             .putString(KEY_SINGLE_PLAY_MODE, settings.singlePlayMode.id)
+            .putString(KEY_PLAYBACK_MODE, settings.playbackMode.id)
             .putString(KEY_PLAYLIST_TRACK_ORDER, settings.playlistTrackOrder.id)
             .putInt(KEY_UI_SCALE, settings.uiScalePercent)
             .putBoolean(KEY_ARCHIVE_ATLAS_HI, settings.archiveAtlasHighRes)
@@ -253,6 +260,7 @@ class RhineSettingsStore(context: Context) {
         const val KEY_ALTERNATE_SOURCE = "alternate_source"
         const val KEY_PLAYBACK_FAILURE_POLICY = "playback_failure_policy"
         const val KEY_SINGLE_PLAY_MODE = "single_play_mode"
+        const val KEY_PLAYBACK_MODE = "playback_mode"
         const val KEY_PLAYLIST_TRACK_ORDER = "playlist_track_order"
         const val KEY_UI_SCALE = "ui_scale_percent"
         const val KEY_ARCHIVE_ATLAS_HI = "archive_atlas_high_res"

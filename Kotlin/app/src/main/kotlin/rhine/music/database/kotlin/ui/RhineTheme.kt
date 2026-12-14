@@ -107,7 +107,11 @@ data class ArchiveTabSlot(
     val dataSource: String,
 )
 
-fun buildArchiveTabs(settings: RhineAppSettings): List<ArchiveTabSlot> {
+/**
+ * 资料库页签。[revealCurrentPlaylist] 为真时，即使搜索栏被设为「隐藏此栏」也补出「当前歌单」栏：
+ * 载入歌单必须有一栏能显示它，但不改用户的选择（只在内存生效）。
+ */
+fun buildArchiveTabs(settings: RhineAppSettings, revealCurrentPlaylist: Boolean = false): List<ArchiveTabSlot> {
     val list = mutableListOf<ArchiveTabSlot>()
     if (settings.showLikedTab) {
         list += ArchiveTabSlot(ArchiveSlotKey.LIKED, "喜欢的歌曲", "liked")
@@ -133,7 +137,9 @@ fun buildArchiveTabs(settings: RhineAppSettings): List<ArchiveTabSlot> {
     when (settings.searchSlotMode) {
         ArchiveSearchSlotMode.SEARCH -> list += ArchiveTabSlot(ArchiveSlotKey.SEARCH, "搜索结果", "search")
         ArchiveSearchSlotMode.CURRENT_PLAYLIST -> list += ArchiveTabSlot(ArchiveSlotKey.SEARCH, "当前歌单", "current_playlist")
-        ArchiveSearchSlotMode.OFF -> Unit
+        ArchiveSearchSlotMode.OFF -> if (revealCurrentPlaylist) {
+            list += ArchiveTabSlot(ArchiveSlotKey.SEARCH, "当前歌单", "current_playlist")
+        }
     }
     return list.ifEmpty {
         listOf(ArchiveTabSlot(ArchiveSlotKey.LANE2, "每日推荐", "daily"))
@@ -155,6 +161,10 @@ enum class PlaybackMode(val id: String, val label: String) {
     ;
 
     fun next(): PlaybackMode = entries[(ordinal + 1) % entries.size]
+
+    companion object {
+        fun fromId(id: String?): PlaybackMode = entries.firstOrNull { it.id == id } ?: ORDER
+    }
 }
 
 @Composable

@@ -1,0 +1,2 @@
+Z3|修复|存储页清除音频后立即截图|restart;nav:settings;s:800;sw:608,1800,608,900,400;s=1000;tt:存储与缓存;s=1500;tt:清除音频;s=400;shot:v26_banner_storage|-|
+Z4|对照|资料库缓存本单立即截图|restart;nav:archive;s=1200;tt:⬇ 缓存本单;s=400;shot:v26_banner_archive|-|

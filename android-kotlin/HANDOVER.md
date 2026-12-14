@@ -1,6 +1,6 @@
 # 交接文档 · RMDKOTLIN（android-kotlin）
 
-> 更新时间：2026-12-11 12:25
+> 更新时间：2026-12-13 20:20
 > 工作区：`E:/antigravity/upstream-v1.3.25/android-kotlin`（仓库根 `E:/antigravity/upstream-v1.3.25`）
 
 ---
@@ -28,11 +28,342 @@ V2.0 修掉酷狗云歌单「拉不到歌单 / 无法收藏 / 新建后不刷新
 并补上酷狗歌单收藏 / 取消收藏的写接口（`/pubsongs/v2/get_other_list_file_nofilt` + `/cloudlist.service/v5/add_list` type=1，
 取消收藏删云歌单里的副本 listid）。已在 MuMu 模拟器验证：我的歌单 / 收藏歌单正常列出、新建歌单成功、
 取轨成功、公开歌单收藏成功。
+V2.3 新增 USB DAC 直通输出（按设备自报能力协商采样率，切换输出格式热重建播放器并续播）与歌单曲目编辑修复；
+V2.4 修掉「载入歌单后回到资料库不落在『我的歌单』栏」的问题，并把发现页版式对齐上游 iOS / 窄屏实现
+（终端页眉、精选档案卡、双列封面网格、工具 chip 选中态）。V2.4 已出正式包，**尚未打标签发布**。
+V2.5 修掉酷狗「搜索结果里的歌单取不到曲目」（`specialid=0` 的歌单改走 pubsongs 的 global_collection_id），
+并把载入歌单后的落点改成「歌单语境」：第 2 栏按「我的歌单」呈现并高亮，离开歌单语境自动恢复每日推荐。
+V2.5 已出正式包，**尚未打标签发布**。
+
+V2.6 修了「设置二级页操作没有任何可见反馈」（横幅块被关在 `if (section == "access")` 分支里），并做了 V2.5/V2.6 A/B 截图对照；
+
+V2.7 是本轮「按源码的全流程测试 + 三路独立顾问复核」的产物：执行器重写（`s=NNN` 被忽略、二级页无法导航、下拉无法选择、
+
+底栏判定浮层、详情页导航不可点、用例 ID 冲突、82 行旧用例导航写死），修了 3 处代码（设置页横幅位置、QQ 榜单硬编码「巅峰榜单」、
+
+发现页区块标题恒为「音乐档案」），新增 46 条补测用例并把 272 条用例合并成单一权威清单，全量重跑且把结果与证据归档进仓库。
+
+V2.6 / V2.7 已出正式包，**均尚未打标签发布**。
+
+V2.8 修掉了复核确认的「酷狗红心只落本地」：`KugouApiClient` 实现 `LikeCapable`，红心写进账号里官方「我喜欢」云歌单（`is_def=2`，本账号实测 `listid=3`），取消红心按歌单内 `fileid` 删除；资料库「喜欢的歌曲」栏改成读这份云端歌单、不再用热歌兜底。
+V2.8 已出正式包，**尚未打标签发布**。
+
+V2.9 修掉「歌和详情页不匹配」（详情页文字取播放曲目、序号与 3D 唱片却跟着栏内选中行，切过栏就自相矛盾）与喜欢提示被挖孔摄像头挡住的问题。
+V2.9 已出正式包，**尚未打标签发布**。
+
+V2.10 修掉 V2.7 报告 §7 的 D6（网易云发现页首标签名为「推荐歌单」、内容却是账号歌单）与 D7（发现页载入歌单没有「已载入歌单」横幅）：首标签取数提成 `discoverPlaylistsFor()` 并改成推荐优先，载入歌单横幅统一放进 `openCustomColumn`。
+V2.10 已出正式包，**尚未打标签发布**。
+
+V2.11 删掉了发现页的「雷达歌单」标签（只保留网易云）：QQ / 酷狗 / 波点没有私人雷达接口，原来用榜单顶替，「雷达歌单」与「排行榜」内容完全一样；用户 2026-12-13 拍板「没有就删掉」。
+V2.11 已出正式包，**尚未打标签发布**。
+
+V3.0 把 V2.7 遗留的四条缺陷一起收掉：QQ / 波点「喜欢的歌曲」栏改读服务端「我喜欢」（QQ 实测 85 首真实红心）、塞壬 / 本地按本地红心过滤、网易云不再热歌兜底；检索行心形对所有平台开放；波点去掉必然失败的歌单收藏心形；QQ 检索定死 `search_type=7`（实测 0 恒返回空，登录后原走 0）。**V3.0 是本轮第一个对外发布版本**，V2.4 ~ V2.11 的本地提交一并推送。
 **下一步是 Vulkan 后端（尚未开始，有架构前提待决策）与背景架降级着色（见 4.3）**。
 
 ---
 
 ## 2. 本轮已完成
+
+### 2.6 V3.0（2026-12-13）D2 / D3 / D4 / D8（**已出包并对外发布**）
+
+- 版本号 versionCode **142** / versionName **`V3.0`**。
+
+**A. D2「喜欢的歌曲」栏**
+
+- QQ：`fetchLikedTracks()` 走系统歌单 `dirId=201`（实测 `tid=2845240044`）→ 现成的 `fetchPlaylistTracks`；定位抽成纯函数
+  `pickFavoriteTid` + 4 条单测。
+- 波点：`fetchLikedTracks()` = `ensureFondPlaylistId()` + `fetchPlaylistTracks`，与红心写的是同一份 `service/playlist/fond`。
+- 塞壬 / 本地：`ArchiveSlotKey.LIKED` 按 `likedKeys` 过滤，不再用目录切片 / 全量本地列表。
+- 网易云：去掉 `.ifEmpty { base }` 热歌兜底。装载一律 `onSuccess` 才 `mergePlatform`。
+
+**B. D3 心形入口**：检索行的心形从 `if (supportsLibraryActions)` 独立出来（该开关只认网易云 / 酷狗），只留「加入歌单」受约束。
+
+**C. D4 波点歌单收藏**：新增 `PlaylistFavorite.supportsToggle(platform)`，波点不渲染歌单收藏心形（无写接口，属空壳）；
+`DiscoverFavoriteState` 加 `enabled`，发现页两处卡片与队列浮层统一按它决定。
+
+**D. D8 QQ 检索**：临时诊断日志实测 `search_type=0 → item_song=0`、`7 → item_song=30`，而代码是 `if (hasCredential()) 0 else 7`，
+登录后恰好走恒空分支。定死 `7` 并把实测结论写进注释；诊断日志已删净。
+
+**E. 验证**：单测 154 项 0 失败；QQ 喜欢栏 `01 / 85`（`v30_qq_liked.png`）、QQ 检索 `adele` 恢复（`v30_qq_search.png`）、
+波点未登录检索行有心形（`v30_bodian_search.png`）、波点发现页歌单卡无心形（`v30_bodian_fav.png`）；平台已切回酷狗，无云端写操作。
+
+**F. 未验证**：波点未登录 → 其喜欢栏读回与收藏写接口都无法实证；塞壬 / 本地只有代码与口径；
+**276 条全量端到端用例本次未跑**（本次发版的主要风险）；真机未测。
+
+### 2.5 V2.11（2026-12-13）发现页「雷达歌单」标签（**已出包，未发布**）
+
+- 版本号 versionCode **141** / versionName **`V2.11`**。修掉 V2.7 报告 §7 的 **D5**。
+
+**A. 决策**
+
+- 用户 2026-12-13 拍板「没有就把雷达歌单删掉吧」：这三家若没有独立数据源就删标签，不做同名空壳。
+- 接口实查：网易云 `fetchPersonalizedPlaylists` 是真推荐；酷狗只有 `fetchRankCharts` + `fetchDailyRecommend`
+  （已有独立「每日推荐」标签页）；QQ 只有 `fetchToplists` / `fetchToplistTracks`；波点只有 `fetchCharts` / `fetchChartTracks`。
+  三家都没有私人雷达 / 个性化推荐接口。
+
+**B. 修复**
+
+- `discoverTabsFor`：酷狗与 QQ / 波点的标签列表删掉 `DiscoverTab("radar", "雷达歌单")`，函数改 `internal` 供单测锁定。
+- `fetchRadarEntries`：删掉三家分支，只留网易云 + `else -> emptyList()`，不留死代码。
+- 网易云「雷达歌单」与酷狗「每日推荐」保留；**资料库第 3 栏 `ArchiveLane3Mode.RADAR` 未动，也不需要动**——`tracksForTab`
+  的 `"radar"` 分支对这三家取 `qqSurgeTracks` / `kugouSurgeTracks` / `bodianNewTracks`，与同界面第 2 栏「每日推荐」内容不同，
+  D5 的重复只发生在发现页两张标签页之间。
+- 新增 `DiscoverTabsTest`（4 条）。
+
+**C. 验证（模拟器）**
+
+- 单测 21 个 XML、**150 项 0 失败**。
+- 酷狗发现页 7 个标签：排行榜 / 每日推荐 / 新专辑 / 分类歌单 / 我的歌单 / 收藏歌单 / 历史（`v211_kugou_tabs.png`）。
+- 波点发现页 4 个标签：排行榜 / 我的歌单 / 收藏歌单 / 历史（`v211_bodian_tabs.png`）。
+- 平台已切回酷狗，资料库回到「每日推荐」栏；无云端写操作。
+
+**D. 未做**：276 条全量用例仍未重跑；QQ 未单独上台（与波点共用同一个标签列表字面量，另有单测锁定）；
+D2 / D3 / D4 / D8 仍开着。
+
+### 2.4 V2.10（2026-12-13）发现页首标签数据源 + 载入歌单横幅（**已出包，未发布**）
+
+- 版本号 versionCode **140** / versionName **`V2.10`**。修掉 V2.7 报告 §7 的 **D6**、**D7**。
+
+**A. 根因**
+
+- D6：`discoverPlaylists` 对网易云写的是 `myPlaylists.ifEmpty { neteasePlaylists }`，而 `myPlaylists` 由 `fetchUserPlaylists(uid)` 填充、
+  `subscribed` 默认 `null`（不过滤），是「自建 ∪ 收藏」的并集。于是登录后首标签「推荐歌单」装的是账号歌单，真正的推荐歌单被挤掉。
+  （V2.7 §7 把取数点记成 `fetchRemotePage("playlists")`，该分支并不存在，已就地更正为 `MainActivity.kt:3222`。）
+- D7：「已载入歌单「X」」原先只在 `openPlaylist()`（搜索页 / 歌单管理页）里赋值；发现页走
+  `openInArchive → onOpenCustomColumn → openCustomColumn`，而 `openCustomColumn` 从不写横幅。
+
+**B. 修复**
+
+- `discoverPlaylists` 的 `when` 提成 `internal fun discoverPlaylistsFor(...)`（放在 `discoverTabsFor` 之前），网易云改
+  `recommended.ifEmpty { accountPlaylists }`，QQ / 酷狗 / 波点仍取各自榜单；顺带把这段逻辑挪出根 composable，根方法不再增长。
+- `openCustomColumn` 加 `announce: Boolean = true`，在 `fromPlaylist` 分支写横幅；`switchToColumn` 传 `announce = false`
+  （切到已有歌单栏属浏览动作，不播报）；删掉 `openPlaylist` 里重复的那行。
+- `var settingsBanner` 声明上移到 `setPlaylistContext` 之前（Kotlin 局部函数只能引用已声明的局部变量）。
+- 新增 `DiscoverPlaylistsTest`（4 条）。
+
+**C. 验证（模拟器）**
+
+- 单测 20 个 XML、**146 项 0 失败**。
+- D7：发现页「排行榜」→ 点「内地榜」→ 资料库顶部出现「已载入歌单「内地榜」」（`v210_loaded_banner.png`）。
+- D6：网易云登录态（5 个自建歌单）下首标签「推荐歌单」= `SELECTED / 18` 精选推荐；「我的歌单」仍是那 5 个 → 无歌单丢失
+  （`v210_ne_recommend.png`）。
+- 平台已切回酷狗 2642578334；本轮无任何云端写操作。
+
+**D. 未做**：276 条全量用例仍未重跑；D6 只在网易云验证；挖孔提示位置仍需真机（静态依据：`enableEdgeToEdge()` 使
+`safeDrawing` 顶部带 displayCutout 值）；D2 / D3 / D4 / D5 / D8 仍开着（D5 需产品决策：删雷达标签页还是换数据源）。
+
+### 2.2 V2.9（2026-12-13）详情页曲目错位 + 提示条避开挖孔摄像头（**已出包，未发布**）
+
+- 版本号 versionCode **139** / versionName **`V2.9`**。来自用户录屏（17.7s）：列表高亮第 02 行「驪雨の狭間」，播放条与详情页标题却是「Find Me」，详情页序号仍是 `02 / 50`。
+
+**A. 根因**
+
+- 详情页文字层取 `detailTrack`（播放语境下 = `currentPlayingTrack`），序号取 `detailIdx`，而 3D 唱片 / CD 盒贴纸恒跟随 `selectedIdx`；
+- `detailIdx` 原本在「播放曲目不在当前栏」时回落成 `selectedIdx`，序号就指到了别的曲目上；
+- 从播放条进详情页的入口只做「找得到才对齐」，找不到直接静默跳过——两者叠加即录屏里的自相矛盾。
+- 提示条用 `statusBarsPadding()`；详情 / 歌词页隐藏系统栏后该内边距归零，提示贴到屏幕顶端被挖孔摄像头压住。
+
+**B. 修复**
+
+- 新增 `alignArchiveToPlaying()`：当前栏 → 播放队列列 → 其它资料库栏 三级对齐，从播放条进详情页前调用；
+  **行为经用户 2026-12-13 拍板保留**（一致性优先，不改回「只修序号、不动栏位」）；
+- `detailIdx` 不再回落 `selectedIdx`（不在本栏给 -1），`DetailSheet` 序号在 -1 时显示 `—`；
+- `onTogglePlay` 用 `detailIdx` 播歌的两处加守卫；
+- `LikeToast` 顶部内边距改用 `WindowInsets.safeDrawing`（系统栏 ∪ 摄像头挖孔）。
+
+**C. 验证（模拟器）**
+
+- 每日推荐播「白日梦醒」→ 切「收藏歌单」→ 点播放条进详情：标题 / 序号 / 贴纸一致（白日梦醒 + `02 / 30`），资料库同时切回「每日推荐」；
+- 红心复测 `addSongs` / `deleteSongs` 均 `status=1 code=0`，重启 `count=0`（账号复原）；单测 142 项 0 失败；
+- 证据：`Kotlin/test-e2e/evidence/shots/v29_detail_aligned.png`、`v29_toast.png`；详见 `TEST-REPORT-V2.9.md`。
+
+**D. 未做**：挖孔屏本身未在真机验证（MuMu 无挖孔）；`—` 分支只在代码路径覆盖；276 条全量用例仍未重跑。
+
+---
+### 2.1 V2.8（2026-12-13）酷狗云端红心（**已出包，未发布**）
+
+- 版本号 versionCode **138** / versionName **`V2.8`**。修掉 V2.7 报告 §7 的 **D1**（酷狗红心只落本地）与 **D2 的酷狗部分**（喜欢栏热歌兜底）。
+
+**A. 实现**
+
+- `KugouApiClient` 实现 `LikeCapable`：红心走 `addCloudPlaylistTracks`（`/cloudlist.service/v6/add_song`）；
+  取消红心先按 hash 找到歌单内 `fileid`，再走 `deleteCloudPlaylistTracks`（`/v4/delete_songs`），云端查不到该曲目时按幂等成功处理。
+- 目标歌单由 `resolveFavoriteListId()` 三级定位：官方 `is_def=2`「我喜欢」→ 同名自建 → 新建；纯函数 `pickFavoriteListId` 有 5 条单测。
+- 新增 `fetchLikedTracks(): Result<List<MusicTrack>>`（区分「读到 0 首」与「没读到」）；`tracksForTab` 的 KUGOU 分支加 `"liked" -> kugouLikedTracks`，**去掉热歌兜底**。
+- `parseCloudPlaylists` 增加逐行 `cloudRow` 诊断日志（listid / type / is_def / 名称 / 数量）。
+- 读失败不清空本地红心：`fetchLikedTracks()` 用 `Result` 表达失败，只在 `onSuccess` 里 `mergePlatform`（否则断网启动会拿空表覆盖本地红心）。
+
+**B. 实测得出的接口语义**
+
+- `is_def=1` = 「默认收藏」；`is_def=2` = 「我喜欢」（本账号 `listid=3`）；`type=1` = 收藏的公开歌单副本。
+- 此前 `is_def=2` 只有代码注释作为依据，本轮用真实账号的逐行日志坐实。
+
+**C. 验证（模拟器 + 真实账号，可逆）**
+
+- 红心 → `addSongs status=1 code=0`；重启 → `listid=3 count=1`、`cloudTracks rows=1 noFileId=0`；
+  取消 → `deleteSongs status=1 code=0`；重启 → `count=0`，**账号已复原到验证前状态**。
+- 另用检索结果曲目（`Lovesong` / Adele，音质标签 `KUGOU · 试听`）复测一遍：`addSongs status=1 code=0` → `deleteSongs status=1 code=0` → `count=0`，
+  说明写入不依赖曲目来源，`mixsongid` 缺失时服务端仍接受。
+- 全量单测 **142 项 0 失败**（新增 5 项）；截图 `Kotlin/test-e2e/evidence/shots/kugou_liked_{detail,lane,empty}.png`，详见 `TEST-REPORT-V2.8.md`。
+
+**D. 未做**
+
+- V2.7 的 276 条全量用例本轮未重跑（发版前补跑）；D2 其余 4 个平台、D4–D8 未动。
+- D3 刻意保持关闭：给 QQ / 波点打开红心入口会立刻复现「写进服务端但喜欢栏看不到」的不一致。
+- 真机 `ccb073de` 离线，V2.8 只在 MuMu 模拟器验证。
+
+---
+### 2.0 V2.7（2026-12-13）三路顾问复核 + 执行器重写 + 3 处修复（**已出包，未发布**）
+
+- 版本号提升到 versionCode **137** / versionName **`V2.7`**。本轮由「按页面随手点」升级为「对着源码的全流程测试」。
+- **用户要求**：①派独立顾问复核 V2.6 的全流程测试清单与 43 条 FAIL 归类；②补测可能遗漏的功能。
+
+**A. 三路独立复核（只读 verifier 子代理）**
+
+| 复核 | 对象 | 结论 |
+|---|---|---|
+| A | 43 条 FAIL 的归类 | 报告需实质性修正：约 14 条归类错误或理由不成立、7 条证据不足，且存在「§4 说已修好、§5 又把修复验证用例列为 FAIL」的自相矛盾 |
+| B | 覆盖度 | PARTIAL：22 项缺口（P0 8 项、P1 8 项、P2 5 项），并给出可直接粘贴的新用例行 |
+| C | 六平台矩阵与空壳入口 | PARTIAL：撤回报告 1 条源码误读；确认「酷狗红心只落本地」为真实缺陷且风险被低估；新挖 9 项 |
+
+**B. 按复核意见的 3 处代码修复**
+
+1. **设置页横幅位置（W13）**：V2.6 把 `statusBanner` 块放在 `if (section == null)` 的 12 行分类之后，
+   设置主页这一屏横幅落在滚动内容最底部（看不到），从二级页退回时还会看到一条飘在页尾的提示。
+   已把横幅块移到设置内容区**顶部**（`TabScreens.kt` 的 `SettingsScreen`），所有分区通用。不触碰根 composable。
+2. **QQ 榜单副标题硬编码「巅峰榜单」**：`QqMusicApiClient.kt:204` 对所有 QQ 榜单写死 creator，
+   导致「内地榜 / 飙升榜 / 热歌榜」全显示成「巅峰榜单」。改为「更新于 X」/「QQ 音乐榜单」。
+   （这同时纠正了 V2.6 报告 §6.1「发现页排行榜取网易云榜单」的源码误读——QQ 的排行榜本来取的就是 QQ 自己的榜单。）
+3. **发现页区块标题恒为「音乐档案」**：`DiscoverScreen.kt` 的区块标题写死，改为跟随当前标签。
+
+**C. 端到端执行器重写（工具链自身缺陷）**
+
+- `s=NNN`（等号写法）此前被静默忽略 → 步骤解析同时接受 `:` 与 `=`。
+- 设置二级页无法进入 → 新增 `sethome`（回设置主页）/ `srow`（按编号进二级页，内部自动滚动定位）。
+- 设置页下拉无法选择 → 新增 `dd`（打开下拉）/ `opt`（选下拉项，优先选弹出后才出现的节点，避免和值胶囊同名）。
+- `Close-Overlay` 用底栏文案判定浮层，底栏一直在 → 改为按页眉锚点判定当前页。
+- 详情页打开时底部导航不可点 → `Open-Detail` 改为 3 次重试 + 锚点校验。
+- 旧用例里 82 行把二级页导航写死成 `tt:存储与缓存` + 手工滚动 → 统一改写为 `sethome;srow:NN`。
+
+- `detail` 只会点列表首行（首行是本地占位曲时进不去详情）→ 改为优先点迷你播放条标题并校验 `TRACK RECORD /` 锚点。
+
+- `plat:` 点完就记成功、实际可能没切平台 → 改为切换后**校验页面上能看到该平台名**，不满足则重试一次。
+- 用例 ID 跨文件冲突（26 个 ID 重复）→ 合并为单一 `Kotlin/test-e2e/cases/corpus.txt`，272 条 ID 全局唯一。
+
+**D. 补测**
+
+- 新增 46 条用例（N01–N46）覆盖复核 B 的 P0 缺口：设置项「改后看效果」全族（第 1/2/3/4 栏 + 搜索栏改→看效果→复位）、
+  12 个二级页条目、歌词页「歌词操作」面板、队列面板、详情页与更多面板、歌单管理页只读、登录入口、设置持久化。
+- 全量 **276 条重跑**（226 历史 + 46 补测 + 4 取证/复位）：**PASS 180 / 取证 96 / FAIL 0**。
+
+  结果 CSV（含每条用例当时的完整界面文本）+ 18 张取证截图归档进 `Kotlin/test-e2e/evidence/`（此前结果不可复核是复核 A 的阻断项）。
+
+- 首轮跑出 91 条 FAIL，逐条拉「当时界面文本」定位后：**3 条是真实产品缺陷**（已修），其余 88 条是断言写法 / 用例写法 / 执行器自身缺陷；
+
+  处置后重跑 FAIL 清零。根因与处置见 `Kotlin/TEST-REPORT-V2.7.md` 第 5.2 节。
+
+**E. 本轮确认但未修的缺陷（需产品决策）**
+
+- **D1 酷狗红心只落本地**：`KugouApiClient` 未实现 `LikeCapable`，`MainActivity.kt:1424` 的 `toggleLike` 命中 `source !is LikeCapable` 分支只写本地；
+  而 `supportsLibraryActions`（MainActivity.kt:554）对酷狗返回 `hasCredential()`，登录后照常显示红心 → 用户以为已同步云端。
+- **D2 5 个平台的「喜欢的歌曲」栏都显示热歌兜底**：`tracksForTab` 只有网易云有 `"liked" -> neteaseLikedTracks` 分支；
+  `setAlbumSubscribed` / `setArtistSubscribed` 全工程无调用点（空壳）。
+- **D3** QQ / 波点实现了 `LikeCapable` 但 UI 不给红心入口（能力集合与门控集合错位）。
+- **D4** 波点歌单收藏心形必然失败（`fetchFavedPlaylists` 返回空）。
+- **D5** QQ / 酷狗 / 波点的「雷达歌单」与「排行榜」内容完全重复。
+- **D6** 网易云发现页首标签登录后由「推荐歌单」变「我的歌单」。
+- **D7** 发现页载入歌单没有「已载入歌单」横幅（搜索路径有）。
+- **D8** QQ 检索在当前网络/IP 返回空；`search_type = if (hasCredential()) 0 else 7`，登录态与未登录走不同分支，成因未定，需登录态复测。
+
+---
+
+### 2.0 V2.5（2026-12-13）酷狗搜索歌单取轨回退 + 资料库落点二次修复（**已出包，未发布**）
+
+- 版本号提升到 versionCode **135** / versionName **`V2.5`**。
+- **酷狗「搜索结果 → 歌单」取不到曲目**（用户提出的 BUG）：
+  - 复现（MuMu 1216×2688，酷狗）：搜索「周杰伦」→ 歌单 → 点开「周杰伦十三张专辑 零碎单曲全收录」
+    「陪伴青春的周杰伦歌曲精选。」，提示「暂无可播曲目」。
+  - 根因：`mobilecdn /api/v3/search/special` 返回的条目里约有一成 `specialid=0`（无效值），
+    解析器把它当有效值存进 `MusicPlaylistSummary.specialId`，取轨时 `specialId.ifBlank { globalId }`
+    于是拿 `specialid=0` 请求 `/api/v3/special/song`，必然返回空列表。
+  - 修复：`protocol/KugouApiClient.kt` 的 `fetchPublicPlaylistTracks` 把 `specialid <= 0` 判为无效，
+    直接改走 `/pubsongs/v2/get_other_list_file_nofilt`（Android 签名 + `global_collection_id`）；
+    `specialid` 有效但取空时同样回退。收藏副本取轨的 `fetchCollectedPlaylistTracks` 顺势改名
+    `fetchPubsongsTracks`（两条路径共用一套实现），并补 `ensureDeviceId()`（匿名态也需要真实 dfid）。
+  - 实测：`pubsongsTracks id=collection_3_509004661_18_0 … code=0 rows=50`，歌单载入 39 首并正常播放。
+- **载入歌单回到资料库仍停在「每日推荐」**（V2.4 的遗留问题）：
+  - 复现：默认配置（第 2 栏 = 每日推荐）载入歌单后，回到资料库仍停在「每日推荐」。
+  - 根因：V2.4 的落点规则只在「我的歌单」栏可见时落在它，而该栏仅在「设置 → 第 2 栏」选「我的歌单」时
+    才会出现，默认配置下这一栏根本不存在。
+  - 修复：新增运行时「歌单语境」标记 `RhineAppSettings.playlistContext`（**只在内存生效，不写回设置**）：
+    歌单载入时第 2 栏按「我的歌单」呈现并高亮（上游第 2 栏本就是「每日推荐 / 我的歌单」二选一，
+    见 `Qt/src/MusicLibrary.cpp:565`、`Qt/src/SettingsSchema.cpp:113`）；离开歌单语境（切到别的栏 / 关闭歌单）
+    自动恢复用户原本的第 2 栏设置。
+  - 落点规则简化为 `archiveSlotAfterPlaylistLoad()` → `ArchiveSlotKey.LANE2`；页签切换抽成根里的局部函数
+    `selectArchiveTab`，根方法 `RhineDatabaseApp` **零增长**。
+  - 实测：酷狗（搜索 → 歌单）、QQ（发现 → 我的歌单）、网易云（搜索 → 歌单）三条路径回到资料库
+    均停在并高亮「我的歌单」；切到别的栏后「每日推荐」自动回来。
+- 单测 **137 项 0 失败**（`ArchiveSlotRoutingTest` 改为覆盖「每日推荐 → 我的歌单」的切换）；正式包
+  `output/RMDKOTLIN.V2.5-android-arm64-v8a-signed.apk`（66,289,394 字节，
+  SHA-256 `0f3cd16e39683bfb0f642b5817402ded052f7cc2478999b6ba304e7543100222`，签名 `CN=RMDKOTLIN`，
+  证书 SHA-256 `2936b1d9…e3d70a`）。
+- **V2.5 全功能回归**（MuMu 1216×2688，覆盖网易云 / QQ / 酷狗 / 波点 / 塞壬 / 本地）：
+  - 通过：资料库五栏切换、发现页五个标签、搜索四种类型（网易云 / 酷狗）、歌曲详情页、
+    歌词页（逐行高亮）、播放队列页（共 30 首 / 移除 / 当前歌曲）、评论页（网易云 15 条 / 最热·最新）、
+    加入歌单弹层（列出网易云 5 个歌单 + 创建）、搜索行内四个按钮（缓存到本地 ✓ / 喜欢 ↔ 取消 /
+    加入歌单 / 查看评论）、设置主列表与二级页（04 资料库显示 / 02 音频 / 08 存储与缓存 /
+    09 性能与诊断）、3D 机架上下滑动浏览、播放模式四态循环（列表循环 → 单曲循环 → 随机播放 → 顺序播放）、
+    缓存本单与「清除音频缓存」（977.9 MiB → 0.0 MiB）、六个平台的资料库与发现页可达性。
+  - 环境限制（**不是代码问题**）：**QQ 搜索四种类型全部返回空**。直连 `DoSearchForQQMusicLite`
+    复核：`code=0`、`meta.estimate_sum=3269`，但 `body.item_song` 是空数组；应用解析路径
+    （`data.body.item_song`）与真实响应结构一致，属 QQ 侧风控，需换网络 / 换账号复测。
+  - 本轮回归只在 MuMu 模拟器上做，真机 `ccb073de` 当时离线。
+- **未发布**：2026-12-13 用户明确决定**暂不发布**。V2.4 / V2.5 都只留在本地提交里
+  （V2.4 = `370e9fa`，V2.5 = `89d5523`），没有推送、没有标签、没有 GitHub Release；
+  README 的下载链接仍指向已发布的 V2.3，等用户拍板后再打标签推送。
+- 环境备注：模拟器上的酷狗账号云歌单本来是空的（默认收藏 / 我喜欢都返回 0 条），
+  所以「从我的歌单选择」这条路径是在 QQ（6 个歌单）上验证的；真机 `ccb073de` 当时离线，
+  本轮只做了 MuMu 模拟器验证。
+
+### 2.0 V2.4（2026-12-13）资料库落点修复 + 发现页对齐上游 iOS 版式（**已出包，未发布**）
+
+- 版本号提升到 versionCode **134** / versionName **`V2.4`**。
+- **载入歌单后回到资料库，停在「我的歌单」栏并高亮它**（用户提出的问题）：
+  - 复现（MuMu 1216×2688）：资料库停在「收藏歌单」时，从发现页载入歌单，回到资料库仍停在「收藏歌单」；
+    搜索栏处于「搜索结果」模式时还会被歌单内容顶掉。
+  - 根因：`openPlaylist` 与发现页 `openInArchive` 只在「搜索栏 = 搜索结果」时把归档键设成 `ArchiveSlotKey.LANE2`，
+    而 LANE2 的标题随设置变化（第 2 栏 = 每日推荐 / 我的歌单 / 隐藏），所以载入歌单后既不落在「我的歌单」，
+    也没有稳定落点。
+  - 修复：新增 `ui/ArchiveSlotRouting.kt` → `archiveSlotAfterPlaylistLoad(tabs, current, searchSlotIsResults)`：
+    「我的歌单」栏（`dataSource == "my_playlists"`）可见时优先落在它；没有这一栏时，
+    只有「搜索结果」栏会被顶掉才换栏，其余情况留在原栏。搜索页 / 歌单管理 / 发现页三条载入路径统一走这条规则。
+  - 单测：`ArchiveSlotRoutingTest`（落在我的歌单 / 没有该栏时留在原栏 / 搜索栏两种模式）。
+  - 实测：酷狗、网易云、QQ、波点四个平台分别载入公开歌单，资料库均回到并高亮「我的歌单」。
+- **发现页版式对齐上游 iOS / 窄屏实现**（上游依据 `Qt/src/ResponsiveHudPages.cpp` 的 `ResponsiveHudLayout::discover`、
+  `Qt/src/ResponsiveHudLayout.cpp` 的终端页眉分支）：
+  - 页眉换成上游终端页眉（`RHINE LAB` 17pt bold + `AUDIO TERMINAL` 7pt + 右上 `RL–004`、大标题 23pt demibold、
+    琥珀底墨字 `01` 编号块 + `DISCOVER / 音乐观察`、0.6pt 通栏细线），并移出 LazyColumn，固定不随内容滚走。
+  - 精选档案卡：标题宽 236 → 162、封面 80×80 右置到 x=259、「▶ 全部」由墨底徽章改成纯墨字。
+  - 双列网格：卡 169×208 → 169×186，封面 169×169 → 144×144，序号由覆盖角标改成封面右侧的 muted 序号条，
+    标题 y+177 → y+153（宽 104），艺术家 y+173，行距 218 → 196。
+  - 工具 chip 补选中态（raised 底 + ink 字）；分类页 chip 常驻，点击可开合分类选择器。
+  - 列表行：标题宽 198、心形命中区 252..296、「▶ 全部」按上游文字 x=309 / 命中区 302..373，三者不重叠。
+  - 标签行改为随内容滚动（对齐上游，不吸顶）；收藏心形、加载更多、分类选择器、封面缓存全部保留。
+  - 根 composable `RhineDatabaseApp` 未增加任何参数；发现页只在独立宿主 `DiscoverTabHost` 内改了 chip 分支。
+- **README 重做**：截图换成 V2.4 实机图（资料库 / 发现 / 详情 / 歌词 / 设置），补齐「已实现项目」清单，
+  新增介绍视频入口（`Assets/previews/rmdkotlin-promo.mp4`）。
+- 单测 **137 项 0 失败**；正式包 `output/RMDKOTLIN.V2.4-android-arm64-v8a-signed.apk`
+  （66,289,394 字节，SHA-256 `e571af39…ddd4802`，签名 `CN=RMDKOTLIN`，证书 SHA-256 `2936b1d9…e3d70a`）。
+- **未发布**：等用户确认后再打标签、建 GitHub Release 并推送。
+
+### 2.0 V2.3（2026-12-11）USB DAC 直通 + 歌单曲目编辑修复（已发布）
+
+- 输出格式新增「USB DAC 直通」：按 `AudioDeviceInfo` 自报能力协商采样率，AudioTrack 钉到 DAC 上，
+  不挂淡变、音量锁 100%，插拔自动重协商。仍走 AudioTrack（非 UAC 直连），界面明确标注不保证 bit-perfect。
+- 切换输出格式改为热重建播放器并续播，不再要求重启应用；重建前丢弃半截流式缓存 span，
+  避免 seek 越界导致 Source error。
+- 歌单修复：删末尾曲目后选中项未随列表收缩夹紧（详情页被弹回第一首）；酷狗收藏歌单改走原歌单公开接口取轨
+  （云歌单接口对收藏副本恒返回空）；只读歌单不再显示必然失败的删曲键，网易云补齐 `accountPlaylist` 标记。
 
 ### 2.0 V2.2（2026-12-11）详情页歌单键 + 设置二级菜单交互修复（已发布）
 
@@ -758,7 +1089,110 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 
 ### 4.4 正式包状态
 
-**V2.2（versionCode 132）**：
+
+
+**V3.0（versionCode 142）**：
+
+- Release：`output/RMDKOTLIN.V3.0-android-arm64-v8a-signed.apk`（66,305,782 字节，release 签名
+
+  `CN=RMDKOTLIN, OU=Rhine Lab, O=Rhine Lab, C=CN`，证书 SHA-256 `2936b1d9…e3d70a`，可直接覆盖升级；
+
+  包 SHA-256 `3A52C80306EBCEB034A174FE64B44032BFD4FFAD54FDAD30AA264A23A23549EC`）。
+
+- 全量单测 154 项 0 失败；D2 / D3 / D4 / D8 已在模拟器验收（波点未登录，其服务端读回未验证）。
+
+- **本版对外发布**：tag `V3.0` + GitHub Release `RMDKOTLIN V3.0`，最后一次发布的版本是 V2.3。
+  Release 页：https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases/tag/V3.0 （2026-12-13T12:16:35Z 发布，`draft=false`，资产 1 个 66,305,782 字节）。
+
+
+**V2.11（versionCode 141）**：
+
+- Release：`output/RMDKOTLIN.V2.11-android-arm64-v8a-signed.apk`（66,289,398 字节，release 签名
+
+  `CN=RMDKOTLIN, OU=Rhine Lab, O=Rhine Lab, C=CN`，证书 SHA-256 `2936b1d9…e3d70a`，可直接覆盖升级；
+
+  包 SHA-256 `86303E2F5EB7F2B64810BE564760389160C06669C7902C352342AA7EB696039A`）。
+
+- 全量单测 150 项 0 失败；D5 已在模拟器验收，证据见 `Kotlin/test-e2e/evidence/shots/v211_*.png`。
+
+- **尚未上传 GitHub Release**（V2.4 ~ V2.11 均只在本地提交）。
+
+
+**V2.10（versionCode 140）**：
+
+- Release：`output/RMDKOTLIN.V2.10-android-arm64-v8a-signed.apk`（66,289,398 字节，release 签名
+
+  `CN=RMDKOTLIN, OU=Rhine Lab, O=Rhine Lab, C=CN`，证书 SHA-256 `2936b1d9…e3d70a`，可直接覆盖升级；
+
+  包 SHA-256 `6E01DF59BCBCABE0AE0587C7948BFD08851875F352709005DCAC46F935937417`）。
+
+- 全量单测 146 项 0 失败；D6 / D7 已在模拟器验收，证据见 `Kotlin/test-e2e/evidence/shots/v210_*.png`。
+
+- **尚未上传 GitHub Release**（V2.4 ~ V2.10 均只在本地提交）。
+
+
+**V2.9（versionCode 139）**：
+
+- Release：`output/RMDKOTLIN.V2.9-android-arm64-v8a-signed.apk`（66,289,394 字节，release 签名
+
+  `CN=RMDKOTLIN, OU=Rhine Lab, O=Rhine Lab, C=CN`，证书 SHA-256 `2936b1d9…e3d70a`，可直接覆盖升级；
+
+  包 SHA-256 `7509F1709F820C2FE367715F667C9208D3E03E500DAAB2E42D6DDDD14D546479`）。
+
+- 全量单测 142 项 0 失败；详情页曲目错位与提示条位置已在模拟器验收，证据见 `Kotlin/test-e2e/evidence/shots/v29_*.png`。
+
+- **尚未上传 GitHub Release**（V2.4 ~ V2.9 均只在本地提交）。
+
+
+**V2.8（versionCode 138）**：
+
+- Release：`output/RMDKOTLIN.V2.8-android-arm64-v8a-signed.apk`（66,289,394 字节，release 签名
+
+  `CN=RMDKOTLIN, OU=Rhine Lab, O=Rhine Lab, C=CN`，证书 SHA-256 `2936b1d9…e3d70a`，可直接覆盖升级；
+
+  包 SHA-256 `1EA7D8B541B12A89648F17CDBD678046D138EEEBA0786C7259EB09F9CA1E6A6F`）。
+
+- 全量单测 142 项 0 失败；酷狗红心写入 / 取消已在真实账号完成可逆验证（`addSongs` / `deleteSongs` 均 `status=1 code=0`，验证后账号已复原），
+
+  证据见 `Kotlin/test-e2e/evidence/shots/kugou_liked_*.png`（含检索曲目复测图）与 `TEST-REPORT-V2.8.md`。
+
+- **尚未上传 GitHub Release**（V2.4 ~ V2.8 均只在本地提交，不推送 / 不打标签）。
+
+
+**V2.7（versionCode 137）**：
+
+- Release：`output/RMDKOTLIN.V2.7-android-arm64-v8a-signed.apk`（66,289,394 字节，release 签名
+
+  `CN=RMDKOTLIN, OU=Rhine Lab, O=Rhine Lab, C=CN`，证书 SHA-256 `2936b1d9…e3d70a`，可直接覆盖升级；
+
+  包 SHA-256 `189AAD7B1B75022C8E1F5F387AFB0CC1227CD64D26C83A0E47E683D8B6E1E697`）。
+
+- 全量单测 137 项 0 失败；272 条端到端用例全量重跑，结果与证据归档在 `Kotlin/test-e2e/evidence/`。
+
+- **尚未上传 GitHub Release**（按用户拍板，V2.4 ~ V2.7 均只在本地提交，不推送 / 不打标签）。
+
+
+
+**V2.5 / V2.6（versionCode 135 / 136）**：
+
+- Release：`output/RMDKOTLIN.V2.5-android-arm64-v8a-signed.apk`、`output/RMDKOTLIN.V2.6-android-arm64-v8a-signed.apk`
+
+  （均 66,289,394 字节；V2.6 包 SHA-256 `09C8018BA254C09E6EC7F4535EFE5E4600F95451D21E6A86F87B385AAE30A33B`）。
+
+- **同样尚未上传 GitHub Release**。
+
+**V2.4（versionCode 134）**：
+- Release：`output/RMDKOTLIN.V2.4-android-arm64-v8a-signed.apk`（66,289,394 字节，release 签名
+  `CN=RMDKOTLIN, OU=Rhine Lab, O=Rhine Lab, C=CN`，证书 SHA-256 `2936b1d9…e3d70a`，可直接覆盖升级；
+  包 SHA-256 `e571af3939003d350a48873470bf43955beaeb71c232652b01ab9dc05ddd4802`）。
+- 全量单测 137 项 0 失败；已在 MuMu 模拟器逐平台验证（酷狗 / 网易云 / QQ / 波点）。
+- **尚未上传 GitHub Release**（等用户确认后打标签发布）。
+
+**V2.3（versionCode 133）**：
+- Release：`output/RMDKOTLIN.V2.3-android-arm64-v8a-signed.apk`（66,273,010 字节，已上传 GitHub Release `V2.3`，
+  资产名 `RMDKOTLIN.V2.3-android-arm64-v8a-signed.apk`）。
+
+**V2.2（versionCode 132）**:
 - Debug：`output/RMDKOTLIN.V2.2-debug.apk`（96,418,557 字节，
   包 SHA-256 `a5cd9df4fec7c83e8b224d4374e5df43f634f42b75b7be9b225da7b843e0f31f`）。
 - Release：`output/RMDKOTLIN.V2.2-android-arm64-v8a-signed.apk`（66,256,626 字节，release 签名
@@ -812,6 +1246,15 @@ adb serial `ccb073de`。（骁龙 821 + Adreno 530，老机型。）
 - 仍可继续核对的点（不影响当前功能）：`mid` 的真实算法（插件用 `KUGOU_API_MID` + WebGL 指纹，不是 md5(guid)）、
   登录响应带回来的完整 Cookie 集合。
 ---
+
+### 4.6 已知问题（V2.4 实测发现，未修）
+
+- **酷狗「搜索结果 → 歌单」里的公开歌单取不到曲目**：点歌单行会弹「歌单『xxx』暂无可播曲目」，
+  停在搜索页不跳转。同一平台在发现页的榜单（TOP500 / 飙升榜）取轨正常，网易云同一路径也正常，
+  所以问题在酷狗**搜索结果返回的歌单 id 与取轨接口不匹配**（榜单走 listid，搜索结果可能是 specialid / 另一套 id）。
+  待查：`KugouApiClient` 里搜索歌单与 `fetchPlaylistTracks` 的入参约定。
+- 载入歌单的落点修复只在该栏**确实可见**时生效：资料库第 2 栏若不是「我的歌单」，
+  载入歌单后仍留在原栏（见 `archiveSlotAfterPlaylistLoad` 的单测）。
 
 ## 5. 关键坑（踩过的，别再踩）
 
@@ -1127,10 +1570,52 @@ cp app/build/outputs/apk/release/app-release.apk \
 
 ---
 
+### 7.18 本轮（V2.4）改动文件清单
+
+| 文件 | 改动 |
+| --- | --- |
+| `app/build.gradle.kts` | versionCode 133 → 134，versionName `V2.3` → `V2.4` |
+| `app/src/main/kotlin/rhine/music/database/kotlin/ui/ArchiveSlotRouting.kt` | **新增**：载入歌单后资料库的落点规则 |
+| `app/src/main/kotlin/rhine/music/database/kotlin/MainActivity.kt` | `openPlaylist` 与发现页 `openInArchive` 改用落点规则；发现页分类 chip 常驻；根 composable 未加参数 |
+| `app/src/main/kotlin/rhine/music/database/kotlin/ui/DiscoverScreen.kt` | 发现页版式对齐上游窄屏实现（终端页眉、精选卡、双列网格、chip 选中态、命中区） |
+| `app/src/test/kotlin/rhine/music/database/kotlin/ArchiveSlotRoutingTest.kt` | **新增**：落点规则单测 3 项 |
+| `HANDOVER.md` | 进度更新到 V2.4 |
+| `../README.md` | 截图、已实现项目清单、版本说明、介绍视频入口 |
+| `../Assets/previews/android_*.png` | V2.4 实机截图（资料库 / 发现 / 详情 / 歌词 / 设置） |
+| `../Assets/previews/rmdkotlin-promo.mp4` | **新增**：V2.4 介绍视频 |
+
+### 7.19 本轮（V2.5 / V2.6）改动文件清单
+
+| 文件 | 改动 |
+| --- | --- |
+| `app/src/main/kotlin/rhine/music/database/kotlin/protocol/KugouApiClient.kt` | 酷狗公开歌单取轨：`specialid <= 0` 判为无效并回退 pubsongs 接口；收藏副本取轨改名 `fetchPubsongsTracks` 并补 `ensureDeviceId()` |
+| `app/src/main/kotlin/rhine/music/database/kotlin/data/RhineSettingsStore.kt` | 新增 `playlistContext`（只在内存生效，不写回设置） |
+| `app/src/main/kotlin/rhine/music/database/kotlin/ui/RhineTheme.kt` | 歌单语境下第 2 栏按「我的歌单」呈现 |
+| `app/src/main/kotlin/rhine/music/database/kotlin/ui/ArchiveSlotRouting.kt` | **新增**：载入歌单后的落点规则（LANE2） |
+| `app/src/main/kotlin/rhine/music/database/kotlin/MainActivity.kt` | 落点改用规则；`setPlaylistContext` / `selectArchiveTab` 局部函数；根 composable 零增长 |
+| `app/src/main/kotlin/rhine/music/database/kotlin/ui/TabScreens.kt` | **V2.6 修复**：横幅块从「01 音乐平台」分支移到所有分区通用位置 |
+| `app/src/test/kotlin/rhine/music/database/kotlin/ArchiveSlotRoutingTest.kt` | **新增**：落点规则单测 3 项 |
+| `app/build.gradle.kts` | versionCode 135 → 136，versionName `V2.5` → `V2.6` |
+| `HANDOVER.md` | 进度更新到 V2.6 |
+| `TEST-REPORT-V2.6.md` | **新增**：全功能测试报告（158 条用例） |
+
+### 7.20 V2.6 修复：设置二级页操作没有任何可见反馈
+
+- **现象**：设置 → 08 存储与缓存 → 「清除音频缓存」等操作点击后画面完全不变，用户无法确认是否生效。
+- **根因**：全局横幅在 `activeNavTab == SETTINGS` 时被显式置空（`MainActivity.kt:2724`），
+  而 `SettingsScreen` 里的 `statusBanner` 横幅块只写在 `if (section == "access")` 分支内，
+  其余分区（存储 / 播放 / 终端偏好 / 渲染设置…）没有横幅可渲染。
+- **修复**：把横幅块移到所有分区通用的位置（设置页头部下方），其余逻辑不动。
+- **验证**：V2.5 / V2.6 双版本 A/B 截图对照 —— V2.5 点击清除后无任何提示，V2.6 显示琥珀色「已清除音频缓存」。
+
 ## 8. 手机上的当前状态
 
-- `com.rmdkotlin.app`（RMDKOTLIN **V1.1.8**，versionCode 118，已覆盖安装、数据与登录态保留）：
-  平台 = **QQ 音乐**（已登录 929904317），音质 = 无损 SQ，抗锯齿 = 关闭，渲染分辨率 = 85%，
-  **实时性能诊断面板 = 显示**（剖析/对比时打开的，不需要可关）；手动缓存上限 = 1024 MiB。
-  红心实测：QQ 单曲「연애의 조건 (LOVE OPTIONS)」经过「加 → 重启 → 取消」后当前为**未喜欢**。
+- **模拟器（MuMu，`127.0.0.1:16384`，1216×2688）**：`com.rmdkotlin.app` = **V2.6（versionCode 136）**，
+  平台 = 酷狗音乐（已登录 酷狗用户 2642578334，账号内 0 个歌单），音质 = 无损 SQ，输出格式 = 跟随系统（推荐），
+  音频缓存上限 = 2048 MiB，手动缓存上限 = 1024 MiB，抗锯齿 = 关闭，渲染分辨率 = 85%。
+  资料库第 3 栏 = 收藏歌单、搜索栏 = 当前歌单（用户既有偏好，本轮未改动）。
+  本轮全功能测试期间清过音频缓存（现 0.0 MiB）与手动缓存，手动缓存现为 49 首 / 1000.2 MiB。
+- **真机（MI 5s Plus，`ccb073de`）**：当前 **不在线**（adb 设备列表里没有）。最近一次记录是
+  `com.rmdkotlin.app` = V1.1.8（versionCode 118）、平台 = QQ 音乐（已登录 929904317）、无损 SQ、
+  抗锯齿关闭、渲染分辨率 85%、手动缓存上限 1024 MiB；V1.1.8 之后的版本都还没在真机上跑过。
 - `rhine.music.database`（Qt 版 1.3.26）：它的性能面板已关闭。

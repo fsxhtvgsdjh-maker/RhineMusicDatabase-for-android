@@ -183,6 +183,8 @@ import rhine.music.database.kotlin.ui.RhineFonts
 import rhine.music.database.kotlin.ui.SearchScreen
 import rhine.music.database.kotlin.ui.SettingsCallbacks
 import rhine.music.database.kotlin.ui.SettingsScreen
+import rhine.music.database.kotlin.ui.archiveSlotAfterPlaylistLoad
+import rhine.music.database.kotlin.ui.searchSlotModeOnPlaylistLoad
 import rhine.music.database.kotlin.ui.buildArchiveTabs
 import kotlin.math.roundToInt
 import kotlin.random.Random
@@ -356,6 +358,12 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     var kugouHotTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
     var kugouSurgeTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
     var kugouPlaylists by remember { mutableStateOf<List<MusicPlaylistSummary>>(emptyList()) }
+    /** 酷狗账号「我喜欢」云歌单的曲目（资料库第 1 栏）：与 App 内红心同一份数据。 */
+    var kugouLikedTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
+    /** QQ「我喜欢」（系统歌单 dirId=201）的曲目：资料库第 1 栏，与红心同一份数据。 */
+    var qqLikedTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
+    /** 波点「我喜欢」（`service/playlist/fond`）的曲目：资料库第 1 栏，与红心同一份数据。 */
+    var bodianLikedTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
 
     var bodianHotTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
     var bodianNewTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
@@ -375,7 +383,12 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     var sirenCatalog by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
     var localTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
 
-    val visibleArchiveTabs = remember(settings) { buildArchiveTabs(settings) }
+    /** 载入歌单后临时补出「当前歌单」栏：搜索栏被设为「隐藏此栏」时只在内存生效，不写回设置。 */
+    var revealPlaylistSlot by remember { mutableStateOf(false) }
+    // 载入过歌单就必须有一栏显示它，否则歌单没有任何可见的去处。
+    val visibleArchiveTabs = remember(settings, revealPlaylistSlot) {
+        buildArchiveTabs(settings, revealCurrentPlaylist = revealPlaylistSlot)
+    }
     var activeArchiveKey by remember { mutableStateOf(ArchiveSlotKey.LANE2) }
     val activeArchiveTab = remember(visibleArchiveTabs, activeArchiveKey) {
         visibleArchiveTabs.firstOrNull { it.key == activeArchiveKey } ?: visibleArchiveTabs.first()
@@ -385,12 +398,25 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
 
     fun newCustomColumnKey(): String = "custom:" + settings.platform.id + ":" + customColumnSeq++
 
-    /** 以指定 key 打开一个自定义歌单栏（同一歌单复用同一栏）。 */
+    /** 全局临时状态行：3.2 秒后自动清空（见文件末尾同名的 LaunchedEffect），载入歌单等动作在这里提示。 */
+    var settingsBanner by remember { mutableStateOf("") }
+
+    /** 歌单语境标记：载入歌单后资料库第 2 栏按「我的歌单」呈现（只在内存生效，不写回设置）。 */
+    fun setPlaylistContext(active: Boolean) {
+        if (settings.playlistContext != active) settings = settings.copy(playlistContext = active)
+    }
+
+    /**
+     * 以指定 key 打开一个自定义歌单栏（同一歌单复用同一栏）。
+     * [announce] 为真时在全局状态行播报「已载入歌单」：用户主动载入歌单（搜索页 / 发现页 / 歌单管理页）
+     * 都走这里，所以横幅不再只存在于搜索路径；切换到既有歌单栏属于浏览动作，用 announce = false 不播报。
+     */
     fun openCustomColumn(
         tracks: List<MusicTrack>,
         key: String,
         title: String,
         accountPlaylist: Boolean = false,
+        announce: Boolean = true,
     ) {
         customPlaylistTracks = tracks
         customColumnKey = key
@@ -399,9 +425,18 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         customColumnActive = true
         // 队列顶部的「收藏来源歌单」：只有从歌单打开的栏（custom:<平台>:pl:<id>）才有来源。
         val parts = key.split(":")
-        if (parts.size >= 4 && parts[0] == "custom" && parts[2] == "pl") {
+        val fromPlaylist = parts.size >= 4 && parts[0] == "custom" && parts[2] == "pl"
+        setPlaylistContext(fromPlaylist)
+        if (fromPlaylist) {
+            // 播放歌单就落在「当前歌单」栏：搜索栏直接换成它，设为隐藏时临时补出这一栏。
+            revealPlaylistSlot = true
+            val nextSlotMode = searchSlotModeOnPlaylistLoad(settings.searchSlotMode)
+            if (nextSlotMode != settings.searchSlotMode) {
+                updateSettings { it.copy(searchSlotMode = nextSlotMode) }
+            }
             PlaylistFavorite.setQueueSource(MusicPlatform.fromId(parts[1]), parts[3], title, accountPlaylist)
             PlaylistCatalog.setCurrentKeys(tracks.map { it.cacheKey }.toSet())
+            if (announce) settingsBanner = "已载入歌单「" + title + "」"
         } else {
             PlaylistFavorite.clearQueueSource()
             PlaylistCatalog.setCurrentKeys(emptySet())
@@ -427,6 +462,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         customColumnTitle = ""
         customColumnAccount = false
         customColumnActive = false
+        setPlaylistContext(false)
         PlaylistFavorite.clearQueueSource()
         PlaylistCatalog.setCurrentKeys(emptySet())
     }
@@ -434,6 +470,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     /** 停用自定义栏但保留内容：浏览其它资料库选项时「当前歌单」栏仍能看到正在播放的歌单。 */
     fun parkCustomColumn() {
         customColumnActive = false
+        setPlaylistContext(false)
     }
 
     /** 拖到另一栏时切换到该栏对应的歌单来源。 */
@@ -448,7 +485,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             }
             activeArchiveKey = column.tabKey
         } else {
-            openCustomColumn(column.tracks, column.key, column.title, column.accountPlaylist)
+            openCustomColumn(column.tracks, column.key, column.title, column.accountPlaylist, announce = false)
         }
     }
 
@@ -462,12 +499,27 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     var showLoginOverlay by remember { mutableStateOf(false) }
     var isSearchingOnline by remember { mutableStateOf(false) }
 
+    /** 切换资料库页签：歌单语境下第 2 栏就是「我的歌单」，点它继续看已载入的歌单。 */
+    fun selectArchiveTab(tab: ArchiveTabSlot) {
+        activeArchiveKey = tab.key
+        when {
+            // 「当前歌单」栏直接显示正在播放的歌单，选中它不能动队列。
+            tab.dataSource == "current_playlist" -> Unit
+            // 歌单语境下第 2 栏呈现「我的歌单」，继续看已载入的歌单，不动自定义栏。
+            tab.dataSource == "my_playlists" && settings.playlistContext -> Unit
+            // 搜索栏换成「当前歌单」后，浏览其它选项只停用自定义栏，内容留给「当前歌单」栏。
+            searchSlotIsResults -> closeCustomColumn()
+            else -> parkCustomColumn()
+        }
+        selectedIdx = 0
+        controller.selectTrack(0)
+    }
+
     var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var qrSessionKey by remember { mutableStateOf("") }
     var qrStatusText by remember { mutableStateOf("准备生成二维码...") }
 
     var isPlaying by remember { mutableStateOf(false) }
-    var playbackMode by remember { mutableStateOf(PlaybackMode.ORDER) }
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
 
@@ -477,7 +529,6 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     var renderHeight by remember { mutableIntStateOf(0) }
     var heroCdCount by remember { mutableIntStateOf(1) }
     var rackCdCount by remember { mutableIntStateOf(0) }
-    var settingsBanner by remember { mutableStateOf("") }
     var showInitOverlay by remember { mutableStateOf(settings.startupAnimation) }
     /** GL 上下文重建清空封面纹理后的代数：变化时把可见封面重新预取一遍。 */
     var coverGeneration by remember { mutableIntStateOf(0) }
@@ -661,7 +712,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     when (tab.key) {
                         ArchiveSlotKey.LANE2 -> base.take(30)
                         ArchiveSlotKey.LANE3 -> sliceLoop(base, 30, 30)
-                        ArchiveSlotKey.LIKED -> sliceLoop(base, 60, 30)
+                        // 塞壬没有账号体系：喜欢栏按本地红心清单过滤，不再给目录切片。
+                        ArchiveSlotKey.LIKED -> base.filter { likedKeys.contains(it.cacheKey) }
                         ArchiveSlotKey.ALBUMS -> sliceLoop(base, 90, 30)
                         ArchiveSlotKey.SEARCH -> sliceLoop(base, 120, 30)
                     }
@@ -669,7 +721,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 MusicPlatform.NETEASE -> {
                     val base = neteaseDailyTracks
                     when (tab.dataSource) {
-                        "liked" -> neteaseLikedTracks.ifEmpty { base }
+                        // 不再回落热歌：没有红心就应该是空的，否则「喜欢的歌曲」名不副实（V2.7 §7 D2）。
+                        "liked" -> neteaseLikedTracks
                         "daily" -> base
                         "my_playlists" -> neteaseMyPlaylistTracks.ifEmpty { base }
                         "radar" -> neteaseRadarTracks.ifEmpty { base }
@@ -682,6 +735,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 MusicPlatform.QQ -> {
                     val base = qqHotTracks
                     when (tab.dataSource) {
+                        "liked" -> qqLikedTracks
                         "radar", "sub_playlists" -> qqSurgeTracks.ifEmpty { base }
                         "search" -> onlineSearchResults.ifEmpty { base }
                         else -> base
@@ -690,6 +744,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 MusicPlatform.KUGOU -> {
                     val base = kugouHotTracks
                     when (tab.dataSource) {
+                        "liked" -> kugouLikedTracks
                         "radar", "sub_playlists" -> kugouSurgeTracks.ifEmpty { base }
                         "search" -> onlineSearchResults.ifEmpty { base }
                         else -> base
@@ -698,18 +753,26 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 MusicPlatform.BODIAN -> {
                     val base = bodianHotTracks
                     when (tab.dataSource) {
+                        "liked" -> bodianLikedTracks
                         "radar", "sub_playlists" -> bodianNewTracks.ifEmpty { base }
                         "search" -> onlineSearchResults.ifEmpty { base }
                         else -> base
                     }
                 }
-                MusicPlatform.LOCAL -> localTracks
+                // 本地音乐同理：喜欢栏只看本地红心。
+                MusicPlatform.LOCAL -> if (tab.key == ArchiveSlotKey.LIKED) {
+                    localTracks.filter { likedKeys.contains(it.cacheKey) }
+                } else {
+                    localTracks
+                }
             }
         }
     }
 
     // 当前列表所属的 3D 栏位：自定义歌单用 custom key，资料库各栏用「平台 + 栏位」
-    val isCustomColumn = customColumnActive && activeArchiveTab.key != ArchiveSlotKey.SEARCH
+    // 「当前歌单」栏在时，载入的歌单归那一栏：自定义栏不再覆盖用户停留的选项。
+    val hasCurrentPlaylistSlot = visibleArchiveTabs.any { it.dataSource == "current_playlist" }
+    val isCustomColumn = customColumnActive && !hasCurrentPlaylistSlot && activeArchiveTab.key != ArchiveSlotKey.SEARCH
     val currentColumnKey = if (isCustomColumn) {
         customColumnKey.ifBlank { "custom:pending" }
     } else {
@@ -753,6 +816,41 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     }
     val columnSpecs = sceneColumns.map { SceneColumnSpec(it.key, it.title, it.tracks.size) }
 
+    /**
+     * 让资料库栏对齐「正在播放」的曲目（从播放条进详情页时调用）。
+     *
+     * 切过栏、或会话恢复后又换了栏时，当前栏里可能没有这首曲目；此时详情页的标题属于播放曲目，
+     * 而序号与 3D 唱片仍停在栏内选中行，看起来就是「歌和详情页不匹配」。
+     * 这里先在当前栏定位，找不到就切回包含它的播放队列列，让三者重新指向同一首。
+     */
+    fun alignArchiveToPlaying() {
+        val playing = currentPlayingTrack ?: return
+        val inColumn = archiveTracks.indexOfFirst { it.cacheKey == playing.cacheKey }
+        if (inColumn >= 0) {
+            selectedIdx = inColumn
+            controller.selectTrack(inColumn)
+            return
+        }
+        // 播放队列列：搜索结果 / 载入的歌单 / 会话恢复播的曲目都落在这里。
+        val inQueue = customPlaylistTracks.indexOfFirst { it.cacheKey == playing.cacheKey }
+        if (inQueue >= 0 && hasCurrentPlaylistSlot && activeArchiveTab.key != ArchiveSlotKey.SEARCH) {
+            activeArchiveKey = ArchiveSlotKey.SEARCH
+            selectedIdx = inQueue
+            controller.selectTrack(inQueue)
+            return
+        }
+        // 再退一步：资料库其它栏里有它就切回那一栏并选中，避免详情页显示别人的唱片。
+        val ownerTab = visibleArchiveTabs.firstOrNull { tab ->
+            tab.dataSource != "current_playlist" && tracksForTab(tab).any { it.cacheKey == playing.cacheKey }
+        } ?: return
+        selectArchiveTab(ownerTab)
+        val idx = tracksForTab(ownerTab).indexOfFirst { it.cacheKey == playing.cacheKey }
+        if (idx >= 0) {
+            selectedIdx = idx
+            controller.selectTrack(idx)
+        }
+    }
+
     val discoverPlaylists = remember(
         settings.platform,
         neteasePlaylists,
@@ -761,13 +859,14 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         kugouPlaylists,
         bodianPlaylists,
     ) {
-        when (settings.platform) {
-            MusicPlatform.NETEASE -> myPlaylists.ifEmpty { neteasePlaylists }
-            MusicPlatform.QQ -> qqPlaylists
-            MusicPlatform.KUGOU -> kugouPlaylists
-            MusicPlatform.BODIAN -> bodianPlaylists
-            else -> emptyList()
-        }
+        discoverPlaylistsFor(
+            settings.platform,
+            neteasePlaylists,
+            myPlaylists,
+            qqPlaylists,
+            kugouPlaylists,
+            bodianPlaylists,
+        )
     }
 
     val activeAccountLabel = remember(settings) {
@@ -1124,7 +1223,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     fun stepPlayback(delta: Int, userInitiated: Boolean = true) {
         if (archiveTracks.isEmpty()) return
         if (userInitiated) PlaybackRetry.cancel()
-        val nextIndex = when (playbackMode) {
+        val nextIndex = when (settings.playbackMode) {
             PlaybackMode.SHUFFLE -> {
                 if (archiveTracks.size > 1) {
                     var candidate = Random.nextInt(archiveTracks.size)
@@ -1307,12 +1406,12 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     playlist.title,
                     playlist.accountPlaylist,
                 )
-                if (activeArchiveKey == ArchiveSlotKey.SEARCH && searchSlotIsResults) activeArchiveKey = ArchiveSlotKey.LANE2
+                // 载入歌单后回到资料库：停在「我的歌单」栏并高亮它。
+                activeArchiveKey = archiveSlotAfterPlaylistLoad()
                 selectedIdx = 0
                 controller.selectTrack(0)
                 activeNavTab = MainNavTab.ARCHIVE
                 loadAndPlayTrack(0, autoPlay = true, overrideList = tracks)
-                settingsBanner = "已载入歌单「${playlist.title}」"
                 if (!settings.keepListOnSwitch) {
                     detailTargetPlaying = true
                     isDetail = true
@@ -1397,6 +1496,15 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             likedKeys = likedStore.setLiked(track.platform.id, track.id, !liked)
             if (track.platform == MusicPlatform.NETEASE) {
                 neteaseLikedIds = if (liked) neteaseLikedIds - track.id else neteaseLikedIds + track.id
+            }
+            // 云端写入成功后立刻反馈到「喜欢」栏，省掉一次整单重取。
+            fun toggledLane(list: List<MusicTrack>) =
+                if (liked) list.filterNot { it.cacheKey == track.cacheKey } else list + track
+            when (track.platform) {
+                MusicPlatform.KUGOU -> kugouLikedTracks = toggledLane(kugouLikedTracks)
+                MusicPlatform.QQ -> qqLikedTracks = toggledLane(qqLikedTracks)
+                MusicPlatform.BODIAN -> bodianLikedTracks = toggledLane(bodianLikedTracks)
+                else -> Unit
             }
             LikeToastEvents.emit(liked = !liked, title = track.title, subtitle = track.artist)
         }
@@ -1922,6 +2030,11 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 runCatching { qqHotTracks = qqClient.fetchToplistTracks(hotId, 30) }
                 runCatching { qqSurgeTracks = qqClient.fetchToplistTracks(surgeId, 30) }
                 runCatching { myPlaylists = qqClient.fetchMyPlaylists() }
+                // 与酷狗同口径：「喜欢」栏以服务端为准，只有读成功才覆盖本地红心。
+                qqClient.fetchLikedTracks().onSuccess { liked ->
+                    qqLikedTracks = liked
+                    likedKeys = likedStore.mergePlatform(MusicPlatform.QQ.id, liked.map { it.id })
+                }
             }
 
             MusicPlatform.KUGOU -> scope.launch {
@@ -1937,6 +2050,12 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 val surgeId = charts.pickChartId("飙升") ?: "6666"
                 runCatching { kugouHotTracks = kugouClient.fetchRankTracks(hotId, 30) }
                 runCatching { kugouSurgeTracks = kugouClient.fetchRankTracks(surgeId, 30) }
+                // 「喜欢」栏以云端「我喜欢」歌单为准：只有读成功才用服务端 id 覆盖本地红心，
+                // 读失败（未登录 / 断网）保留上一份，避免一次失败把本地红心清空。
+                kugouClient.fetchLikedTracks().onSuccess { liked ->
+                    kugouLikedTracks = liked
+                    likedKeys = likedStore.mergePlatform(MusicPlatform.KUGOU.id, liked.map { it.id })
+                }
             }
 
             MusicPlatform.BODIAN -> scope.launch {
@@ -1946,6 +2065,11 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 val newId = charts.getOrNull(1)?.id ?: "17"
                 runCatching { bodianHotTracks = bodianClient.fetchChartTracks(hotId, 30) }
                 runCatching { bodianNewTracks = bodianClient.fetchChartTracks(newId, 30) }
+                // 与酷狗同口径：「喜欢」栏以服务端「我喜欢」歌单为准，读失败保留本地。
+                bodianClient.fetchLikedTracks().onSuccess { liked ->
+                    bodianLikedTracks = liked
+                    likedKeys = likedStore.mergePlatform(MusicPlatform.BODIAN.id, liked.map { it.id })
+                }
             }
 
             MusicPlatform.SIREN -> if (sirenCatalog.isEmpty()) {
@@ -2086,9 +2210,9 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     val latestOnTrackEnded by rememberUpdatedState<() -> Unit> {
         Log.i(
             "RhinePlayback",
-            "track ended mode=$playbackMode idx=$selectedIdx size=${liveArchiveTracks.size}",
+            "track ended mode=${settings.playbackMode} idx=$selectedIdx size=${liveArchiveTracks.size}",
         )
-        when (playbackMode) {
+        when (settings.playbackMode) {
             PlaybackMode.LOOP_ONE -> audioPlayer.replayCurrent()
             PlaybackMode.ORDER -> {
                 if (selectedIdx >= liveArchiveTracks.lastIndex) {
@@ -2373,9 +2497,11 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         selectedTrack ?: currentPlayingTrack
     }
     val detailIsPlayingTrack = detailTrack != null && detailTrack.cacheKey == currentTrackKey
+    // 详情曲目不在当前栏时给 -1，而不是借用 selectedIdx：
+    // 借用会把序号指到另一首曲目上（从播放条打开跨栏曲目时就变成「歌和详情页不匹配」）。
     val detailIdx = detailTrack?.let { dt ->
-        archiveTracks.indexOfFirst { it.cacheKey == dt.cacheKey }.takeIf { it >= 0 }
-    } ?: selectedIdx
+        archiveTracks.indexOfFirst { it.cacheKey == dt.cacheKey }
+    } ?: -1
 
     // 详情页与歌词页按 Qt 安卓端做全屏沉浸：打开期间隐藏系统栏，关闭后恢复。
     val immersivePage = isDetail || showLyricsPage
@@ -2454,10 +2580,10 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             currentTrackTitle = currentTrackTitle,
             displayLyrics = displayLyrics, lyricDocKey = currentLyricDoc, settings = settings, positionMs = positionMs, durationMs = durationMs, isPlaying = isPlaying,
             playbackLoading = playbackLoading, neteaseLikedKeys = neteaseLikedKeys, supportsLibraryActions = supportsLibraryActions,
-            currentQualityTag = currentQualityTag, playbackMode = playbackMode, lyricMessage = lyricMessage, lyricOffsetMs = lyricOffsetMs,
+            currentQualityTag = currentQualityTag, playbackMode = settings.playbackMode, lyricMessage = lyricMessage, lyricOffsetMs = lyricOffsetMs,
             audioPlayer = audioPlayer, detailIdx = detailIdx, uiSounds = uiSounds, onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) },
             onStepPlayback = { delta -> stepPlayback(delta) }, onPositionMs = { value -> positionMs = value }, onToggleLikeTrack = { track -> toggleLike(track) }, likeFailEvents = likeFailEvents,
-            onPlaybackMode = { value -> playbackMode = value }, onShowQueue = { showQueue = true }, onAdjustLyricOffset = { delta -> adjustLyricOffset(delta) },
+            onPlaybackMode = { value -> updateSettings { it.copy(playbackMode = value) } }, onShowQueue = { showQueue = true }, onAdjustLyricOffset = { delta -> adjustLyricOffset(delta) },
             onRefetchLyrics = { refetchLyrics() }, onShowLyricsPage = { value -> showLyricsPage = value },
         )
     }
@@ -2483,14 +2609,14 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 colors = colors, fonts = fonts, detailTrack = detailTrack, detailIdx = detailIdx, archiveTracks = archiveTracks, currentAlbumName = currentAlbumName,
                 currentTrackTitle = currentTrackTitle,
                 detailIsPlayingTrack = detailIsPlayingTrack, currentQualityTag = currentQualityTag, isPlaying = isPlaying, playbackLoading = playbackLoading,
-                positionMs = positionMs, durationMs = durationMs, playbackMode = playbackMode, neteaseLikedKeys = neteaseLikedKeys,
+                positionMs = positionMs, durationMs = durationMs, playbackMode = settings.playbackMode, neteaseLikedKeys = neteaseLikedKeys,
                 supportsLibraryActions = supportsLibraryActions, supportsComments = supportsComments, detailBody = detailBody, settings = settings,
                 controller = controller, audioPlayer = audioPlayer, uiSounds = uiSounds, onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) },
                 onLoadAndPlayTrackIn = { idx, autoPlay, list -> loadAndPlayTrack(idx, autoPlay, overrideList = list) },
                 onStepPlayback = { delta -> stepPlayback(delta) }, onToggleLikeTrack = { track -> toggleLike(track) }, likeFailEvents = likeFailEvents,
                 onRefreshUserPlaylists = { refreshUserPlaylists() }, onEnqueueTrack = { track, playNext -> enqueueTrack(track, playNext) },
                 onOpenArtistForTrack = { track -> openArtistForTrack(track) }, onOpenCommentsTrack = { track -> openComments(track) },
-                onIsDetail = { value -> isDetail = value }, onPlaybackMode = { value -> playbackMode = value }, onPositionMs = { value -> positionMs = value },
+                onIsDetail = { value -> isDetail = value }, onPlaybackMode = { value -> updateSettings { it.copy(playbackMode = value) } }, onPositionMs = { value -> positionMs = value },
                 onShowQueue = { showQueue = true }, onShowLyricsPage = { showLyricsPage = true }, onPlaylistPickerTrack = { track -> playlistPickerTrack = track },
                 canCache = detailCanCache, isCached = detailCacheEntry != null, cacheBusy = detailCacheBusy,
                 onToggleCache = { toggleDetailCache(detailTrack, detailCacheEntry) },
@@ -2519,18 +2645,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                                 ArchiveTabHost(
                                     colors = colors, fonts = fonts, visibleArchiveTabs = visibleArchiveTabs, activeArchiveTab = activeArchiveTab, archiveTracks = archiveTracks,
                                     selectedIdx = selectedIdx, trackListState = trackListState, settings = settings, controller = controller, currentTrackKey = currentTrackKey,
-                                    onSelectTab = { tab ->
-                                        activeArchiveKey = tab.key
-                                        when {
-                                            // 「当前歌单」栏直接显示正在播放的歌单，选中它不能动队列。
-                                            tab.dataSource == "current_playlist" -> Unit
-                                            // 搜索栏换成「当前歌单」后，浏览其它选项只停用自定义栏，内容留给「当前歌单」栏。
-                                            searchSlotIsResults -> closeCustomColumn()
-                                            else -> parkCustomColumn()
-                                        }
-                                        selectedIdx = 0
-                                        controller.selectTrack(0)
-                                    }, onSelectedIdx = { idx -> selectedIdx = idx },
+                                    onSelectTab = { tab -> selectArchiveTab(tab) }, onSelectedIdx = { idx -> selectedIdx = idx },
                                     onDetailTargetPlaying = { value -> detailTargetPlaying = value }, onIsDetail = { value -> isDetail = value },
                                     onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) },
                                     onCacheAll = { cacheTracks(archiveTracks) },
@@ -2606,9 +2721,9 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
 
                 BottomPlayerHost(
                     colors = colors, fonts = fonts, currentTrackTitle = currentTrackTitle, currentTrackSubtitle = currentTrackSubtitle, currentCoverBmp = currentCoverBmp,
-                    isPlaying = isPlaying, activeNavTab = activeNavTab, archiveTracks = archiveTracks, currentPlayingTrack = currentPlayingTrack,
-                    selectedIdx = selectedIdx, controller = controller, audioPlayer = audioPlayer, durationMs = durationMs, onSelectedIdx = { idx -> selectedIdx = idx },
-                    onDetailTargetPlaying = { value -> detailTargetPlaying = value }, onIsDetail = { value -> isDetail = value }, onShowQueue = { showQueue = true },
+                    isPlaying = isPlaying, activeNavTab = activeNavTab,
+                    selectedIdx = selectedIdx, controller = controller, audioPlayer = audioPlayer, durationMs = durationMs,
+                    onDetailTargetPlaying = { value -> detailTargetPlaying = value }, onAlignArchiveToPlaying = { alignArchiveToPlaying() }, onIsDetail = { value -> isDetail = value }, onShowQueue = { showQueue = true },
                     onActiveNavTab = { tab -> activeNavTab = tab }, onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) },
                     onStepPlayback = { delta -> stepPlayback(delta) },
                 )
@@ -2619,8 +2734,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
 
         if (showQueue) {
             QueueOverlayHost(
-                colors = colors, fonts = fonts, archiveTracks = archiveTracks, selectedIdx = selectedIdx, playbackMode = playbackMode, controller = controller,
-                onPlaybackMode = { value -> playbackMode = value }, onSelectedIdx = { idx -> selectedIdx = idx },
+                colors = colors, fonts = fonts, archiveTracks = archiveTracks, selectedIdx = selectedIdx, playbackMode = settings.playbackMode, controller = controller,
+                onPlaybackMode = { value -> updateSettings { it.copy(playbackMode = value) } }, onSelectedIdx = { idx -> selectedIdx = idx },
                 onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) }, onShowQueue = { value -> showQueue = value },
                 onRemoveFromQueue = { idx -> removeFromQueue(idx) },
             )
@@ -2891,12 +3006,12 @@ private fun DetailHudHost(
             controller.targetDetailMode = false
         },
         onTogglePlay = {
-            if (detailTrack != null && !detailIsPlayingTrack) {
+            if (detailIdx >= 0 && detailTrack != null && !detailIsPlayingTrack) {
                 onLoadAndPlayTrackIn(detailIdx, true, archiveTracks)
             } else if (audioPlayer.isPlaying) {
                 audioPlayer.togglePlayPause()
             } else if (currentTrackTitle == "等待音轨" || durationMs == 0L) {
-                onLoadAndPlayTrack(detailIdx, true)
+                onLoadAndPlayTrack(detailIdx.coerceAtLeast(0), true)
             } else {
                 audioPlayer.togglePlayPause()
             }
@@ -3069,7 +3184,12 @@ private fun DiscoverTabHost(
         else -> emptyList()
     }
 
-    /** 雷达歌单：网易云是推荐歌单第一张 + 它的曲目；其它平台没有私人雷达，用榜单顶替。 */
+    /**
+     * 雷达歌单：只有网易云有私人雷达（个性化推荐歌单第一张 + 它的曲目）。
+     * QQ / 酷狗 / 波点没有对应接口（酷狗的每日推荐已有独立标签页），原来用榜单顶替会让
+     * 「雷达歌单」和「排行榜」内容一模一样（V2.7 §7 D5）；用户 2026-12-13 拍板「没有就删掉」，
+     * 所以发现页对这三家不再给这一栏。资料库第 3 栏的 `ArchiveLane3Mode.RADAR` 是另一个界面，未动。
+     */
     suspend fun fetchRadarEntries(): List<DiscoverEntry> = when (platform) {
         MusicPlatform.NETEASE -> {
             val playlist = runCatching { neteaseClient.fetchPersonalizedPlaylists(18).firstOrNull() }.getOrNull()
@@ -3082,9 +3202,6 @@ private fun DiscoverTabHost(
                     tracks.toDiscoverTrackEntries().map { it.copy(index = it.index + 1) }
             }
         }
-        MusicPlatform.QQ -> runCatching { qqClient.fetchToplists() }.getOrDefault(emptyList()).toDiscoverEntries()
-        MusicPlatform.KUGOU -> runCatching { kugouClient.fetchRankCharts() }.getOrDefault(emptyList()).toDiscoverEntries()
-        MusicPlatform.BODIAN -> bodianClient.fetchCharts().toDiscoverEntries()
         else -> emptyList()
     }
 
@@ -3156,10 +3273,11 @@ private fun DiscoverTabHost(
         else -> currentFallbackTracks.toDiscoverTrackEntries()
     }
     val entryTracks = remember(entries) { entries.mapNotNull { it.track } }
+    // 分类页的工具 chip 常驻：选择器打开时变成「← 返回列表」（上游同一 discover:categories 动作）。
     val tools = when {
-        categoryPicker -> emptyList()
         selectedTab == "daily" || selectedTab == "radar" -> listOf(DiscoverTool("open", "在资料库打开 ↗"))
-        selectedTab == "categories" -> listOf(DiscoverTool("categories", "分类：$category ↓"))
+        selectedTab == "categories" ->
+            listOf(DiscoverTool("categories", if (categoryPicker) "← 返回列表" else "分类：$category ↓"))
         else -> emptyList()
     }
     val categories = remember(categoryNames, category) {
@@ -3184,10 +3302,8 @@ private fun DiscoverTabHost(
     ) {
         if (tracks.isEmpty()) return
         onOpenCustomColumn(tracks, key, columnTitle, accountPlaylist)
-        // 搜索栏换成「当前歌单」时，留在该栏即可看到刚打开的歌单。
-        if (activeArchiveKey == ArchiveSlotKey.SEARCH && settings.searchSlotMode == ArchiveSearchSlotMode.SEARCH) {
-            onActiveArchiveKey(ArchiveSlotKey.LANE2)
-        }
+        // 载入歌单后回到资料库：停在「我的歌单」栏并高亮它。
+        onActiveArchiveKey(archiveSlotAfterPlaylistLoad())
         onSelectedIdx(0)
         controller.selectTrack(0)
         onActiveNavTab(MainNavTab.ARCHIVE)
@@ -3269,6 +3385,7 @@ private fun DiscoverTabHost(
             }
         },
         favorite = DiscoverFavoriteState(
+            enabled = PlaylistFavorite.supportsToggle(platform),
             favoritedIds = favoritedIds,
             failEvents = PlaylistFavorite.failEvents,
             onToggle = { entry ->
@@ -3279,7 +3396,7 @@ private fun DiscoverTabHost(
         onSelectTool = { tool ->
             when (tool.id) {
                 "open" -> openInArchive(entryTracks, "custom:${platform.id}:discover:$selectedTab", title)
-                "categories" -> categoryPicker = true
+                "categories" -> categoryPicker = !categoryPicker
             }
         },
         onSelectCategory = { picked ->
@@ -3307,7 +3424,31 @@ private fun DiscoverTabHost(
  * 各平台的发现页标签：网易云九标签；QQ / 酷狗 / 波点给排行榜、雷达（榜单顶替）、我的歌单、收藏歌单与历史；
  * 塞壬与本地不需要登录，保持「全部档案 + 历史」。
  */
-private fun discoverTabsFor(platform: MusicPlatform): List<DiscoverTab> = when (platform) {
+/**
+ * 发现页首标签的数据源。
+ *
+ * 网易云的首标签名为「推荐歌单」，展示的必须是个性化推荐（[recommended]，`fetchPersonalizedPlaylists`，
+ * 未登录也能取）；登录后的自建 / 收藏歌单分别有「我的歌单」「收藏歌单」两个标签页，不再顶替首标签
+ * —— 那是 V2.7 记录的 D6「标签名与内容不符」。推荐为空时才回落账号歌单，避免整页空白。
+ * 酷狗 / QQ / 波点的首标签是「排行榜」，直接用各自的榜单列表。
+ */
+internal fun discoverPlaylistsFor(
+    platform: MusicPlatform,
+    recommended: List<MusicPlaylistSummary>,
+    accountPlaylists: List<MusicPlaylistSummary>,
+    qqPlaylists: List<MusicPlaylistSummary>,
+    kugouPlaylists: List<MusicPlaylistSummary>,
+    bodianPlaylists: List<MusicPlaylistSummary>,
+): List<MusicPlaylistSummary> = when (platform) {
+    MusicPlatform.NETEASE -> recommended.ifEmpty { accountPlaylists }
+    MusicPlatform.QQ -> qqPlaylists
+    MusicPlatform.KUGOU -> kugouPlaylists
+    MusicPlatform.BODIAN -> bodianPlaylists
+    else -> emptyList()
+}
+
+/** 发现页标签页：雷达歌单只对网易云提供（D5，见 `fetchRadarEntries`）。 */
+internal fun discoverTabsFor(platform: MusicPlatform): List<DiscoverTab> = when (platform) {
     MusicPlatform.NETEASE -> listOf(
         DiscoverTab("playlists", "推荐歌单"),
         DiscoverTab("daily", "每日推荐"),
@@ -3324,14 +3465,12 @@ private fun discoverTabsFor(platform: MusicPlatform): List<DiscoverTab> = when (
         DiscoverTab("daily", "每日推荐"),
         DiscoverTab("albums", "新专辑"),
         DiscoverTab("categories", "分类歌单"),
-        DiscoverTab("radar", "雷达歌单"),
         DiscoverTab("my", "我的歌单"),
         DiscoverTab("fav", "收藏歌单"),
         DiscoverTab("history", "历史"),
     )
     MusicPlatform.QQ, MusicPlatform.BODIAN -> listOf(
         DiscoverTab("playlists", "排行榜"),
-        DiscoverTab("radar", "雷达歌单"),
         DiscoverTab("my", "我的歌单"),
         DiscoverTab("fav", "收藏歌单"),
         DiscoverTab("history", "历史"),
@@ -3432,6 +3571,7 @@ private fun SearchTabHost(
         onOpenAlbum = { album -> onAlbumOpened(album) },
         onOpenPlaylist = { pl -> onPlaylistOpened(pl) },
         favorite = DiscoverFavoriteState(
+            enabled = PlaylistFavorite.supportsToggle(settings.platform),
             favoritedIds = PlaylistFavorite.favoritedIds.collectAsState().value,
             failEvents = PlaylistFavorite.failEvents,
             onToggle = { entry ->
@@ -3769,14 +3909,12 @@ private fun BottomPlayerHost(
     currentCoverBmp: Bitmap?,
     isPlaying: Boolean,
     activeNavTab: MainNavTab,
-    archiveTracks: List<MusicTrack>,
-    currentPlayingTrack: MusicTrack?,
     selectedIdx: Int,
     controller: OpticalSceneController,
     audioPlayer: RhineAudioPlayer,
     durationMs: Long,
-    onSelectedIdx: (Int) -> Unit,
     onDetailTargetPlaying: (Boolean) -> Unit,
+    onAlignArchiveToPlaying: () -> Unit,
     onIsDetail: (Boolean) -> Unit,
     onShowQueue: () -> Unit,
     onActiveNavTab: (MainNavTab) -> Unit,
@@ -3793,13 +3931,8 @@ private fun BottomPlayerHost(
         activeNavTab = activeNavTab,
         onOpenDetail = {
             onDetailTargetPlaying(true)
-            currentPlayingTrack?.let { playing ->
-                val idx = archiveTracks.indexOfFirst { it.cacheKey == playing.cacheKey }
-                if (idx >= 0) {
-                    onSelectedIdx(idx)
-                    controller.selectTrack(idx)
-                }
-            }
+            // 对齐当前栏到正在播放的曲目；对不上就切回它的播放队列，避免序号 / 3D 唱片指向别的歌。
+            onAlignArchiveToPlaying()
             onIsDetail(true)
             controller.targetDetailMode = true
         },
@@ -3880,7 +4013,7 @@ private fun LyricsPageHost(
             if (audioPlayer.isPlaying) {
                 audioPlayer.togglePlayPause()
             } else if (currentTrackTitle == "等待音轨" || durationMs == 0L) {
-                onLoadAndPlayTrack(detailIdx, true)
+                onLoadAndPlayTrack(detailIdx.coerceAtLeast(0), true)
             } else {
                 audioPlayer.togglePlayPause()
             }
@@ -3928,6 +4061,8 @@ private fun QueueOverlayHost(
         tracks = archiveTracks,
         queueSource = queueSource,
         favorite = DiscoverFavoriteState(
+            // 队列浮层里的收藏目标就是当前队列来源歌单；没有来源时不给入口。
+            enabled = queueSource?.let { PlaylistFavorite.supportsToggle(it.platform) } ?: false,
             favoritedIds = favoritedIds,
             failEvents = PlaylistFavorite.failEvents,
             onToggle = { entry ->
