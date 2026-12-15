@@ -22,11 +22,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -69,6 +65,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
@@ -2603,8 +2600,41 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         archiveTracks.indexOfFirst { it.cacheKey == dt.cacheKey }
     } ?: -1
 
-    // 详情页与歌词页按 Qt 安卓端做全屏沉浸：打开期间隐藏系统栏，关闭后恢复。
-    val immersivePage = isDetail || showLyricsPage || wideNow
+    // 详情模式 HUD 过渡直接跟随 3D 控制器的 detail 视觉进度：资料库层随选中 CD 盒抬起淡出、
+    // 停下后淡入；退出时随 CD 盒收起同步恢复，避免 HUD 与 3D 盒子的节奏脱节。
+    var detailUiProgress by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(isDetail, showLyricsPage) {
+        if (showLyricsPage) {
+            // 歌词页覆盖在详情之上：过渡直接收尾（宽屏歌词需要资料库 chrome 显示）。
+            detailUiProgress = 0f
+            return@LaunchedEffect
+        }
+        if (isDetail) {
+            while (true) {
+                val progress = controller.detailVisualProgress
+                detailUiProgress = progress
+                if (progress >= 0.999f) {
+                    detailUiProgress = 1f
+                    break
+                }
+                withFrameNanos { }
+            }
+        } else {
+            while (true) {
+                val progress = controller.detailVisualProgress
+                detailUiProgress = progress
+                if (progress <= 0.001f) {
+                    detailUiProgress = 0f
+                    break
+                }
+                withFrameNanos { }
+            }
+        }
+    }
+
+    // 详情页与歌词页按 Qt 安卓端做全屏沉浸：详情完全显现后再隐藏系统栏（避免淡出中的资料库
+    // 顶栏因 insets 突变上跳），退出时立即恢复系统栏（此时资料库层尚透明，不会看到布局跳变）。
+    val immersivePage = showLyricsPage || wideNow || (isDetail && detailUiProgress > 0.98f)
     LaunchedEffect(showLyricsPage, wideNow) {
         // 横屏歌词页同样贴底显示通栏播放条：关掉 3D 底部的亚克力模糊带。
         if (wideNow && showLyricsPage) controller.panelTopRatio = 1.2f
@@ -2706,20 +2736,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         } else {
             null
         }
-        // 详情模式过渡：进入淡入 + 轻微滑入；退出时详情 HUD 淡出、资料库淡入，
-        // 同时 3D CD 盒在底层平滑收起（参考原项目详情页过渡节奏，减弱动效时直接切换）。
-        val reducedDetailMotion = settings.motionMode == MotionMode.REDUCED
-        val detailTransition = updateTransition(targetState = isDetail && !showLyricsPage, label = "detailTransition")
-        val detailUiProgress by detailTransition.animateFloat(
-            transitionSpec = {
-                if (targetState) {
-                    tween(if (reducedDetailMotion) 0 else 300, easing = FastOutSlowInEasing)
-                } else {
-                    tween(if (reducedDetailMotion) 0 else 520, easing = LinearOutSlowInEasing)
-                }
-            },
-            label = "detailUiProgress",
-        ) { if (it) 1f else 0f }
+        // 详情模式过渡：跟随 3D 控制器的 detail 进度（淡入 + 轻微滑入，退出随 CD 盒收回淡出）。
         val detailSlideX = with(LocalDensity.current) { 34.dp.toPx() }
         val detailSlideY = with(LocalDensity.current) { 24.dp.toPx() }
         CompositionLocalProvider(LocalWideStage provides wideStage) {

@@ -795,6 +795,11 @@ class OpticalSceneController {
     private var lastEye: Vec3 = eye
     private var lastActorPos: Vec3 = Vec3(0f, -4.6f, -2.17f)
     private var lastActorModel: Mat4 = Mat4.identity()
+
+    /** 详情过渡的 0..1 视觉进度（与相机 detailProgress 同一曲线）：供 Compose HUD 同步淡入淡出。 */
+    @Volatile
+    var detailVisualProgress: Float = 0f
+        private set
     private var lastWidth = 1
     private var lastHeight = 1
     private val drawnCells = ArrayList<CellCoord>()
@@ -1441,6 +1446,7 @@ class OpticalSceneController {
 
         val projection = Mat4.perspective(fovDeg, aspect, 5f, 300f)
         val detailProgress = smooth((detail - 0.25) / 0.55)
+        detailVisualProgress = detailProgress.toFloat()
         val archiveOffset = (1.0 - detailProgress).toFloat()
         projection.m[8] += 0.16f * archiveOffset
         projection.m[9] += 0.20f * archiveOffset

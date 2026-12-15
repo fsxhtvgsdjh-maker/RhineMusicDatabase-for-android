@@ -216,7 +216,8 @@ vec3 bakedIllumination() {
 
 const vec3 KEY_LIGHT = normalize(vec3(0.0, 0.55, 0.84));
 vec3 keyLight(vec3 base, float gloss) {
-    if (v_mode < 0.5) {
+    float focus = clamp(v_mode, 0.0, 1.0);
+    if (focus <= 0.0) {
         return base;
     }
     vec3 n = normalize(v_normal);
@@ -224,7 +225,7 @@ vec3 keyLight(vec3 base, float gloss) {
     vec3 v = normalize(g.eye.xyz - v_world);
     float ndl = max(dot(n, l), 0.0);
     float spec = pow(max(dot(n, normalize(l + v)), 0.0), mix(20.0, 90.0, gloss)) * mix(0.18, 0.85, gloss);
-    return base * (0.55 + 0.45 * ndl) + vec3(spec);
+    return mix(base, base * (0.55 + 0.45 * ndl) + vec3(spec), focus);
 }
 
 // 正反面判据：不用 gl_FrontFacing。
@@ -248,22 +249,15 @@ void main() {
     vec2 surfaceUvDy = dFdy(v_surfaceUv);
 
     if (m.flags.x == 1.0) {
-        if (!frontFacing() && v_mode > 0.5) {
-            vec3 paperBack = mix(vec3(0.82, 0.80, 0.76), vec3(0.15, 0.16, 0.17), v_theme);
-            fragColor = vec4(linearColor(paperBack), v_quality * cardFade);
-            return;
-        }
         vec4 ink = texture(label, vec2(v_uv.x, 1.0 - v_uv.y));
         vec3 rgb = linearColor(ink.rgb);
         float amount = 1.0 - smoothstep(0.12, 0.65, dot(rgb, vec3(0.2126, 0.7152, 0.0722)));
         rgb = mix(rgb, mix(vec3(0.023, 0.032, 0.037), vec3(0.78, 0.78, 0.71), amount), v_theme);
+        if (!frontFacing()) {
+            vec3 paperBack = mix(vec3(0.82, 0.80, 0.76), vec3(0.15, 0.16, 0.17), v_theme);
+            rgb = mix(rgb, linearColor(paperBack), clamp(v_mode, 0.0, 1.0));
+        }
         fragColor = vec4(rgb, ink.a * v_quality * cardFade);
-        return;
-    }
-    if (!frontFacing() && v_mode > 0.5) {
-        vec3 back = mix(m.color.rgb, m.darkColor.rgb, v_theme);
-        back = mix(back, g.fogColor.xyz, smoothstep(g.fog.x, g.fog.y, v_viewZ));
-        fragColor = vec4(back, m.color.a * cardFade);
         return;
     }
     if (m.flags.x == 7.0) {
@@ -288,13 +282,6 @@ void main() {
             discard;
         }
     }
-    if (m.flags.x == 4.0 && v_mode > 0.5) {
-        vec3 ivory = mix(m.color.rgb, m.darkColor.rgb, v_theme) + bakedIllumination();
-        ivory = keyLight(ivory, 0.35);
-        ivory = mix(ivory, g.fogColor.xyz, smoothstep(g.fog.x, g.fog.y, v_viewZ));
-        fragColor = vec4(ivory, m.color.a * cardFade);
-        return;
-    }
 
     bool shell = m.flags.x == 3.0 || m.flags.x == 4.0 || m.flags.x == 5.0;
     bool nightOnly = v_theme >= 1.0;
@@ -313,7 +300,24 @@ void main() {
     }
     vec3 color = baked.rgb * normalResponse.rgb + vec3(normalResponse.a);
 
-    if (m.flags.x == 3.0 && v_mode > 0.5) {
+    // 聚焦系数（0 资料库外壳 → 1 详情玻璃）：颜色、透明度与受光全部连续混合，避免在阈值处跳变。
+    float focus = clamp(v_mode, 0.0, 1.0);
+    float outAlpha = m.color.a * cardFade;
+
+    if (shell) {
+        if (m.flags.x == 3.0 && g.viewport.w > 0.5) {
+            float frost = 1.0 - clamp(v_clarity, 0.0, 1.0);
+            float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+            color = mix(color, vec3(luma) * 1.18 + vec3(0.015), frost * 0.7);
+        }
+        color += bakedIllumination();
+        color += emissionColor.rgb * baked.a * m.emission.x * opticalLight.x * opticalLight.y;
+    } else {
+        color = mix(m.color.rgb, m.darkColor.rgb, v_theme) * 0.8 + baked.rgb * 0.08;
+    }
+
+    if (m.flags.x == 3.0) {
+        vec3 shellColor = keyLight(color, 0.6);
         vec3 n = normalize(v_normal);
         vec3 v = normalize(g.eye.xyz - v_world);
         // abs 是兜底：正常正面片元 dot > 0，abs 为恒等；万一有片元绕过判据进入这里，
@@ -329,24 +333,15 @@ void main() {
         vec3 clearGlass = tint * 0.06 + g.fogColor.xyz * (0.04 + 0.95 * fresnel) + vec3(spec) + sheen * 0.85 + vec3(edge * 0.55);
         vec3 milkyGlass = g.fogColor.xyz * 0.55 + tint * 0.45 + vec3(spec * 0.5);
         vec3 glass = mix(clearGlass, milkyGlass, frost * 0.35);
-        float alpha = clamp(0.06 + rim * 1.30 + fresnel * 0.35 + frost * 0.06, 0.0, 0.92);
-        fragColor = vec4(glass, alpha * cardFade);
-        return;
-    }
-
-    if (shell) {
-        if (m.flags.x == 3.0 && g.viewport.w > 0.5) {
-            float frost = 1.0 - clamp(v_clarity, 0.0, 1.0);
-            float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
-            color = mix(color, vec3(luma) * 1.18 + vec3(0.015), frost * 0.7);
-        }
-        color += bakedIllumination();
-        color += emissionColor.rgb * baked.a * m.emission.x * opticalLight.x * opticalLight.y;
-    } else {
-        color = mix(m.color.rgb, m.darkColor.rgb, v_theme) * 0.8 + baked.rgb * 0.08;
-    }
-
-    if (m.flags.x == 6.0) {
+        float glassAlpha = clamp(0.06 + rim * 1.30 + fresnel * 0.35 + frost * 0.06, 0.0, 0.92);
+        color = mix(shellColor, glass, focus);
+        outAlpha = mix(m.color.a * cardFade, glassAlpha * cardFade, focus);
+    } else if (m.flags.x == 4.0) {
+        vec3 shellColor = keyLight(color, 0.6);
+        vec3 ivory = mix(m.color.rgb, m.darkColor.rgb, v_theme) + bakedIllumination();
+        ivory = keyLight(ivory, 0.35);
+        color = mix(shellColor, ivory, focus);
+    } else if (m.flags.x == 6.0) {
         vec2 discUv = vec2(v_uv.x, 1.0 - v_uv.y);
         vec2 centered = discUv - vec2(0.5);
         discUv = mat2(m.extra.z, -m.extra.w, m.extra.w, m.extra.z) * centered + vec2(0.5);
@@ -381,7 +376,12 @@ void main() {
     }
 
     color = mix(color, g.fogColor.xyz, smoothstep(g.fog.x, g.fog.y, v_viewZ));
-    fragColor = vec4(color, m.color.a * cardFade);
+    if (!frontFacing()) {
+        vec3 back = mix(m.color.rgb, m.darkColor.rgb, v_theme);
+        back = mix(back, g.fogColor.xyz, smoothstep(g.fog.x, g.fog.y, v_viewZ));
+        color = mix(color, back, focus);
+    }
+    fragColor = vec4(color, outAlpha);
 }
 """
 

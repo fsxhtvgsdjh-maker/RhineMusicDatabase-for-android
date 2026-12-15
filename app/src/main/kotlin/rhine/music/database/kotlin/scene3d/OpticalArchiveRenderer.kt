@@ -1312,7 +1312,7 @@ class OpticalArchiveRenderer(
         GLES30.glDisable(GLES30.GL_BLEND)
 
         for (actor in snap.heroActors) {
-            val focusedMode = if (snap.detail > 0.25f && actor.isSelected) 1f else 0f
+            val focusedMode = if (actor.isSelected) detailFocus(snap.detail) else 0f
             uploadSingleInstance(actor.model, actor.quality, actor.clarity, actor.theme, focusedMode)
             val heroFlag = if (actor.isSelected) 1f else 0f
 
@@ -1395,7 +1395,7 @@ class OpticalArchiveRenderer(
         setCullForDoubleSided(true)
 
         for (actor in snap.heroActors) {
-            val focusedMode = if (snap.detail > 0.25f && actor.isSelected) 1f else 0f
+            val focusedMode = if (actor.isSelected) detailFocus(snap.detail) else 0f
             uploadSingleInstance(actor.model, actor.quality, actor.clarity, actor.theme, focusedMode)
             val heroFlag = if (actor.isSelected) 1f else 0f
 
@@ -1503,11 +1503,14 @@ class OpticalArchiveRenderer(
         }
     }
 
-    /** 详情进度（0..1）对应的透明主题盘面封面淡入系数（与相机 detailProgress 同一曲线）。 */
-    private fun detailCoverFade(detail: Float): Float {
+    /** 详情进度（0..1）对应的选中卡片聚焦系数（资料库外壳 → 详情透明玻璃的连续过渡权重）。 */
+    private fun detailFocus(detail: Float): Float {
         val c = ((detail - 0.25f) / 0.55f).coerceIn(0f, 1f)
         return c * c * c * (10f + c * (-15f + 6f * c))
     }
+
+    /** 详情进度（0..1）对应的透明主题盘面封面淡入系数（与聚焦系数同一曲线）。 */
+    private fun detailCoverFade(detail: Float): Float = detailFocus(detail)
 
     /**
      * 为当前视野前景卡片按需生成封条曲名纹理（每帧最多 2 张，避免切栏时卡顿）。

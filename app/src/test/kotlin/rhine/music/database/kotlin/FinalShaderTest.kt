@@ -83,9 +83,28 @@ class FinalShaderTest {
         val src = File("src/main/kotlin/rhine/music/database/kotlin/MainActivity.kt")
         if (!src.isFile) return
         val text = src.readText()
-        assertTrue("详情层必须按过渡进度淡入淡出", text.contains("val detailUiProgress by detailTransition.animateFloat"))
+        assertTrue("详情 HUD 过渡需跟随 3D 控制器 detail 视觉进度", text.contains("var detailUiProgress by remember { mutableFloatStateOf(0f) }"))
+        assertTrue("过渡循环需读取控制器进度", text.contains("val progress = controller.detailVisualProgress"))
         assertTrue("详情退出后仍需保留到淡出动画结束", text.contains("if (!showLyricsPage && detailUiProgress > 0.001f)"))
         assertTrue("资料库底层需随详情过渡淡出淡入", text.contains("alpha = (1f - detailUiProgress).coerceIn(0f, 1f)"))
+        assertTrue("详情完全显现后才隐藏系统栏，避免淡出中的资料库顶栏跳动", text.contains("val immersivePage = showLyricsPage || wideNow || (isDetail && detailUiProgress > 0.98f)"))
+    }
+
+    @Test
+    fun `surface shader blends archive shell and detail glass continuously`() {
+        val surface = OpticalShaders.SURFACE_FRAG
+        assertTrue("聚焦系数必须连续取值", surface.contains("float focus = clamp(v_mode, 0.0, 1.0);"))
+        assertTrue("玻璃前盖颜色与透明度需按聚焦系数连续混合", surface.contains("color = mix(shellColor, glass, focus);"))
+        assertTrue(surface.contains("outAlpha = mix(m.color.a * cardFade, glassAlpha * cardFade, focus);"))
+        assertTrue("象牙边框需连续混合烘焙外壳与详情象牙色", surface.contains("color = mix(shellColor, ivory, focus);"))
+        assertTrue("受光强度需按聚焦系数渐变", surface.contains("return mix(base, base * (0.55 + 0.45 * ndl) + vec3(spec), focus);"))
+        assertFalse("不得在固定阈值处硬切玻璃前盖外观", surface.contains("if (m.flags.x == 3.0 && v_mode > 0.5)"))
+        assertFalse("不得在固定阈值处硬切象牙边框外观", surface.contains("if (m.flags.x == 4.0 && v_mode > 0.5)"))
+        val src = File("src/main/kotlin/rhine/music/database/kotlin/scene3d/OpticalArchiveRenderer.kt")
+        if (!src.isFile) return
+        val text = src.readText()
+        assertTrue("渲染器需用连续聚焦系数替代 detail 阈值硬切", text.contains("val focusedMode = if (actor.isSelected) detailFocus(snap.detail) else 0f"))
+        assertFalse("不应再按 detail > 0.25 硬切聚焦", text.contains("if (snap.detail > 0.25f && actor.isSelected) 1f else 0f"))
     }
 
     @Test

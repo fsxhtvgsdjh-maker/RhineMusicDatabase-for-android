@@ -52,7 +52,7 @@ Android 实机截图（竖屏）：
 
 ## 下载与安装
 
-前往 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载最新的 `RMDKOTLIN.V3.7-android-arm64-v8a-signed.apk` 侧载安装。
+前往 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载最新的 `RMDKOTLIN.V3.8-android-arm64-v8a-signed.apk` 侧载安装。
 
 - **系统要求**：Android 9.0（API 28）及以上、`arm64-v8a`、OpenGL ES 3.0+。
 - **音频后端**：Media3 / ExoPlayer 1.5.1；`RhineMediaService` 前台媒体服务维护通知栏、锁屏元数据与音频焦点调度。
@@ -168,7 +168,14 @@ Qt 实现收在 `legacy-qt/`，**当前布局下无法直接构建**：`CMakeLis
 
 完整逐版记录见 [HANDOVER.md](HANDOVER.md)。近期：
 
-### `V3.7`（当前发布版）
+### `V3.8`（当前发布版）
+
+- **选中 CD 盒详情过渡改为连续混合**：此前渲染器在 `detail > 0.25` 处把实例 mode 在 `0/1` 间硬切，着色器在 `v_mode > 0.5` 处硬切分支，选中 CD 盒会从资料库金色烘焙外壳瞬间跳成详情透明玻璃 + 象牙边框。现在改为连续聚焦系数：`Frosted_Polymer` 的颜色与透明度、`Ivory_Edges` 的烘焙/象牙外观、受光与背面渲染都随详情进度平滑混合，CD 盒从外壳到透明盘面的过渡逐帧连续。
+- **HUD 与 CD 盒节奏同步**：详情 HUD / 资料库层的淡入淡出直接跟随 3D 控制器的 detail 视觉进度（资料库随 CD 盒抬起淡出、随盒子收回同步淡入），不再使用脱节的固定补间。
+- **系统栏切换不再造成顶栏跳动**：进入详情时等详情完全显现后才隐藏系统栏，退出时立即恢复，正在淡出的资料库顶栏不会突然贴到状态栏下方。
+- 兼容 V3.7 的全部内容（见下）。
+
+### `V3.7`
 
 - **可变分辨率（动态分辨率）**：移植上游 MotionResolution 策略，设置 → 渲染设置新增「可变分辨率」（默认开启）。浏览拖拽、列表滚动、切歌自动跟随、唱片转场与歌单切换按速度/状态降到输出尺寸 60% 渲染，停稳后自动恢复上限；低档复用同一场景纹理，TAA / FSR 自动让路并在恢复后重建历史，FXAA / SSAA 正常放大处理。模拟器实测拖动时 `1920×1080 → 1152×648`，停稳约 150ms 恢复。
 - **透明主题液态玻璃**：新增玻璃调色板（深蓝底 + 冰空蓝强调色）与液态玻璃面板/胶囊；竖屏底部改为悬浮玻璃迷你播放器 + 导航胶囊，歌词页加悬浮玻璃播放坞与玻璃操作面板，详情页改为圆角玻璃面板；横屏播放条改为内嵌圆角玻璃浮条，详情 / 歌词 / 弹层改为圆角玻璃面板与胶囊按钮。
