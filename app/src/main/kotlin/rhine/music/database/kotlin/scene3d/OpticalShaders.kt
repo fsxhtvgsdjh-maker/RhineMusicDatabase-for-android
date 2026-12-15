@@ -876,40 +876,17 @@ void main() {
     } else {
         // 桌面版的「远离焦点柔化」在手机端是关掉的：soften = (1-clip.z)*(1-viewport.w)*(1-backend.w)，
         // 而 uploadGlobals 把 viewport.w 写成 0、backend.w（mobileHud）写成 1，soften 恒为 0。
-        // 因此 k 恒等于 1、texel 恒等于 1/size，那条 5 次采样的柔化分支永不执行——整段删掉，
-        // 留下的两条分支与原来的 k≈1 分支逐位一致。
+        // 因此 k 恒等于 1，这里只保留 k == 1 时的四点折叠（线性采样下等价 3×3 二项核）。
         vec2 texel = 1.0 / vec2(textureSize(sceneColor, 0));
-        vec3 hdr;
-        // 透明主题的盘印在 HDR 缓冲里用负 alpha 标记：合成时保留原始清晰采样，
-        // 不参与柔化 / FXAA 邻域混合。莱茵主题从不写负 alpha，这段对它恒不触发。
+        vec2 halfTexel = 0.5 * texel;
+        vec3 hdr = ((texture(sceneColor, flipY(v_uv + vec2(halfTexel.x, halfTexel.y))).rgb
+              + texture(sceneColor, flipY(v_uv + vec2(-halfTexel.x, halfTexel.y))).rgb
+              + texture(sceneColor, flipY(v_uv + vec2(halfTexel.x, -halfTexel.y))).rgb
+              + texture(sceneColor, flipY(v_uv + vec2(-halfTexel.x, -halfTexel.y))).rgb) * 4.0) / 16.0;
+        // 透明主题的盘印在 HDR 缓冲里用负 alpha 标记：合成时保留原始清晰采样，不参与柔化。
+        // 莱茵主题从不写负 alpha，这段对它恒不触发。
         vec4 centerTap = texture(sceneColor, flipY(v_uv));
-        bool sharpCover = centerTap.a < 0.0;
-        if (normalParams.y > 0.5) {
-            // 轻量 FXAA 亮度边缘检测平滑
-            vec2 px = texel;
-            vec3 cM = texture(sceneColor, flipY(v_uv)).rgb;
-            vec3 cNW = texture(sceneColor, flipY(v_uv + vec2(-px.x, -px.y))).rgb;
-            vec3 cNE = texture(sceneColor, flipY(v_uv + vec2(px.x, -px.y))).rgb;
-            vec3 cSW = texture(sceneColor, flipY(v_uv + vec2(-px.x, px.y))).rgb;
-            vec3 cSE = texture(sceneColor, flipY(v_uv + vec2(px.x, px.y))).rgb;
-            vec3 luma = vec3(0.299, 0.587, 0.114);
-            float lNW = dot(cNW, luma);
-            float lNE = dot(cNE, luma);
-            float lSW = dot(cSW, luma);
-            float lSE = dot(cSE, luma);
-            float lM = dot(cM, luma);
-            float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
-            float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
-            float contrast = lMax - lMin;
-            hdr = contrast > 0.04 ? (cM * 4.0 + (cNW + cNE + cSW + cSE) * 2.0) / 12.0 : cM;
-        } else {
-            vec2 halfTexel = 0.5 * texel;
-            hdr = ((texture(sceneColor, flipY(v_uv + vec2(halfTexel.x, halfTexel.y))).rgb
-                  + texture(sceneColor, flipY(v_uv + vec2(-halfTexel.x, halfTexel.y))).rgb
-                  + texture(sceneColor, flipY(v_uv + vec2(halfTexel.x, -halfTexel.y))).rgb
-                  + texture(sceneColor, flipY(v_uv + vec2(-halfTexel.x, -halfTexel.y))).rgb) * 4.0) / 16.0;
-        }
-        if (sharpCover) {
+        if (centerTap.a < 0.0) {
             hdr = centerTap.rgb;
         }
         rgb = outputColor(aces(hdr, mix(0.76, 0.98, theme)));
@@ -935,6 +912,54 @@ void main() {
         }
     }
     fragColor = vec4(rgb, 1.0);
+}
+"""
+
+    /**
+     * FXAA 3.11（移植自 Qt/shaders/aaFragment.frag）：在色调映射之后的 LDR 图像上
+     * 做边缘检测与方向性混合。四角 + 中心 5 次采样求边缘方向，再沿方向补两次采样。
+     */
+    const val FXAA_FRAG = """#version 300 es
+precision highp float;
+precision highp sampler2D;
+uniform sampler2D color;
+in vec2 v_uv;
+out vec4 fragColor;
+
+vec2 rtUV(vec2 uv) {
+    return vec2(uv.x, 1.0 - uv.y);
+}
+
+vec3 fxaa(vec2 uv) {
+    vec2 rcp = 1.0 / vec2(textureSize(color, 0));
+    vec3 nw = texture(color, rtUV(uv + vec2(-1, -1) * rcp)).rgb;
+    vec3 ne = texture(color, rtUV(uv + vec2(1, -1) * rcp)).rgb;
+    vec3 sw = texture(color, rtUV(uv + vec2(-1, 1) * rcp)).rgb;
+    vec3 se = texture(color, rtUV(uv + vec2(1, 1) * rcp)).rgb;
+    vec3 mid = texture(color, rtUV(uv)).rgb;
+    const vec3 luma = vec3(0.299, 0.587, 0.114);
+    float lnw = dot(nw, luma), lne = dot(ne, luma), lsw = dot(sw, luma), lse = dot(se, luma),
+          lm = dot(mid, luma);
+    float lmin = min(lm, min(min(lnw, lne), min(lsw, lse)));
+    float lmax = max(lm, max(max(lnw, lne), max(lsw, lse)));
+    // 对比度低于阈值时说明是平坦区域，直接返回中心像素。
+    if (lmax - lmin < max(0.0312, lmax * 0.125)) {
+        return mid;
+    }
+    vec2 dir = vec2(-((lnw + lne) - (lsw + lse)), (lnw + lsw) - (lne + lse));
+    float reduce = max((lnw + lne + lsw + lse) * (0.25 * 0.03125), 1.0 / 128.0);
+    float scale = 1.0 / (min(abs(dir.x), abs(dir.y)) + reduce);
+    dir = clamp(dir * scale, vec2(-8.0), vec2(8.0)) * rcp;
+    vec3 a = 0.5 * (texture(color, rtUV(uv + dir * (1.0 / 3.0 - 0.5))).rgb +
+                    texture(color, rtUV(uv + dir * (2.0 / 3.0 - 0.5))).rgb);
+    vec3 b = a * 0.5 + 0.25 * (texture(color, rtUV(uv - dir * 0.5)).rgb +
+                               texture(color, rtUV(uv + dir * 0.5)).rgb);
+    float lb = dot(b, luma);
+    return (lb < lmin || lb > lmax) ? a : b;
+}
+
+void main() {
+    fragColor = vec4(fxaa(v_uv), 1.0);
 }
 """
 

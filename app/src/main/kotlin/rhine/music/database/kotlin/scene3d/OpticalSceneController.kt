@@ -71,7 +71,7 @@ data class SceneColumnSpec(val key: String, val title: String, val trackCount: I
  *    入场 entryZ = -28·(1-reveal)、ThemeWave 逐格续接、Decryption 解密清晰度
  *  - SceneDrag：双轴逆投影拖拽、摩擦 2.4 的惯性滑行、弹簧 10 的格位吸附
  *  - NativeSceneUpdate / NativeSceneCamera / NativeSceneInput / SceneLifetimePolicy：
- *    抬升 / 轨道 / 肩部 / 栏焦点弹簧、归位卡片、所在栏抬起、详情态旋转与镜头
+ *    抬升 / 轨道 / 肩部 / 栏焦点弹簧、归位卡片、所在栏抬起、详情检视旋转与镜头（旋转时镜头保持正面不动）
  *
  * 布局约定：每一栏是一个歌单；栏方向按栏数循环，行方向按曲目数循环，坐标不设上下限，
  * 因此可以自由拖动任意距离。切歌单时选中 CD 移到新歌单所在的栏，旧歌单仍留在原栏可横向拖回。
@@ -917,7 +917,7 @@ class OpticalSceneController {
     }
 
     // ------------------------------------------------------------------
-    // 触控：双轴自由拖拽 / 惯性 / 点击拾取 / 详情旋转
+    // 触控：双轴自由拖拽 / 惯性 / 点击拾取 / 详情旋转检视
     // ------------------------------------------------------------------
 
     fun onPointerDown(x: Float, y: Float) {
@@ -1257,10 +1257,9 @@ class OpticalSceneController {
             cos(yaw) * cos(elevation),
         )
         val focus = focusReturning
-        val focusRotation = (focus?.rotationY ?: actorRotation).toFloat()
-        // 竖屏沿唱片正面法线观察：旋转唱片时镜头跟着转
+        // 竖屏沿唱片正面法线观察；检视旋转只转 CD 盒本体，镜头保持固定（不再跟着盒面法线转）
         val detailDirection = if (mobile) {
-            Vec3(sin(focusRotation), 0f, cos(focusRotation))
+            Vec3(0f, 0f, 1f)
         } else {
             Vec3(-0.277f, 0.238f, 0.931f)
         }

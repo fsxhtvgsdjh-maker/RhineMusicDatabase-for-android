@@ -52,7 +52,7 @@ Android 竖屏实机截图（`Assets/previews/`）：
 
 ## 下载与安装
 
-前往 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载最新的 `RMDKOTLIN.V3.4-android-arm64-v8a-signed.apk` 侧载安装。
+前往 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载最新的 `RMDKOTLIN.V3.5-android-arm64-v8a-signed.apk` 侧载安装。
 
 - **系统要求**：Android 9.0（API 28）及以上、`arm64-v8a`、OpenGL ES 3.0+。
 - **音频后端**：Media3 / ExoPlayer 1.5.1；`RhineMediaService` 前台媒体服务维护通知栏、锁屏元数据与音频焦点调度。
@@ -168,7 +168,14 @@ Qt 实现收在 `legacy-qt/`，**当前布局下无法直接构建**：`CMakeLis
 
 完整逐版记录见 [HANDOVER.md](HANDOVER.md)。近期：
 
-### `V3.4`（当前发布版）
+### `V3.5`（当前发布版）
+
+- **TAA 增加轻量锐化**：TAA 解析后追加一遍对比度自适应锐化（复用 FSR 的 RCAS，强度 50% 档），抵消时域累积带来的轻微发软；静止场景 TAA 相对「关闭」的锐度比从 0.94 回到 0.96–0.97。
+- **其余抗锯齿模式的边缘闪烁**：`FXAA` 改为按上游移植的完整 FXAA 3.11（LDR 阶段独立 pass，替换原来的 5 点对角平均近似）；`FSR` 在 EASU / RCAS 前加 FXAA 预滤波（100% 渲染比例下也有抗锯齿）；`SSAA` 降采样后再过 FXAA 抹平 125% 等低倍率的残余阶梯。
+- **详情页旋转检视不再带动镜头**：横向拖拽仍会旋转 CD 盒本体（±0.8 rad），但竖屏镜头方向固定沿唱片正面法线，不再跟着盒面转动；退出详情正常复位。
+- 兼容 V3.4 的全部内容（见下）。
+
+### `V3.4`
 
 - **应用体积压缩约 55%**：正式包 66.3 MB → 30.0 MB。根因是打包配置把 `.bin` 也列入不压缩，58 MB 图集资源被原样存储；`.bin` 图集全部走 `assets.open().readBytes()` 流式读入，放开压缩后 `archive-baked-surface-hi.bin` 从 21.33 MB 降到 0.64 MB；同时删掉全项目零引用的 `RhineMiSans-light.otf`（−6.48 MB）。字体（`createFromAsset`）与音效 wav（`openFd` + SoundPool）仍保持不压缩。
 - **修复 TAA 抗锯齿开启时 3D 场景持续抖动**：根因是深度拷贝 FBO 从未被创建，TAA 历史累积从未生效——每帧直接输出带 ±0.5 px 抖动的当前帧，画面一直在晃（静止停帧或切 SSAA 就不出现，与现象吻合）。补上创建后历史正常参与混合；同时修正重投影口径（用抖动投影的逆矩阵还原深度像素的世界点，再用当前 / 上一帧未抖动 viewProj 求屏幕位移，静止相机下历史落在自身像素）、历史权重固定 0.9 + 3×3 邻域夹紧、16 相位 Halton 抖动。高分辨贴图 + 渲染 100% + TAA 实测：静止 3D 区域相邻帧平均灰度差 1.86 → 0.66（p95 9 → 3）。

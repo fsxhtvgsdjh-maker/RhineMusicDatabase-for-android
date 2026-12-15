@@ -52,6 +52,8 @@ class OpticalArchiveRenderer(
 
         /** 「当前曲目」标签在请求队列里的保留键：真实封面键都是 ≥ 0。 */
         private const val ACTIVE_LABEL_ID = -1
+        /** TAA 输出锐化强度（RCAS con0 = 2^-stops，0.5 对应 FSR 50% 档）。 */
+        private const val TAA_SHARPEN_CON0 = 0.5f
     }
 
     // ------------------------------------------------------------------
@@ -222,6 +224,7 @@ class OpticalArchiveRenderer(
     /** 背景 CD 架的精简表面着色器；创建失败时为 0，机架退回完整表面着色器。 */
     private var rackProgram = 0
     private var taaProgram = 0
+    private var fxaaProgram = 0
     private var easuProgram = 0
     private var rcasProgram = 0
     private var globalUbo = 0
@@ -371,6 +374,9 @@ class OpticalArchiveRenderer(
 
     /** FSR 的 EASU 输出与 RCAS 输出（都是显示分辨率）。 */
     private val fsrTargets = arrayOf(ColorTarget(), ColorTarget())
+
+    /** FXAA 输出目标：FXAA / SSAA 为显示分辨率，FSR 直通前为渲染分辨率。 */
+    private val fxaaTarget = ColorTarget()
 
     /** 深度拷贝：TAA 用它做相机重投影，避免把场景 FBO 的深度换成纹理。 */
     private var depthCopyFbo = 0
@@ -585,10 +591,11 @@ class OpticalArchiveRenderer(
                 }
             }
         }
-        // TAA / FSR 的着色器按需创建（见 ensurePostPrograms），不在启动时无条件编译：
+        // TAA / FSR / FXAA 的着色器按需创建（见 ensurePostPrograms），不在启动时无条件编译：
 
         // 某个后处理着色器在个别驱动上编译失败时，不能连带让整个应用起不来。
         taaProgram = 0
+        fxaaProgram = 0
         easuProgram = 0
         rcasProgram = 0
         postProgramsReady = false
@@ -597,7 +604,7 @@ class OpticalArchiveRenderer(
         // 上下文重建后所有离屏目标都要重新分配：fbo 与 tex 必须一起清零。
         // 只清 fbo 不清 tex 的话，重建时 deleteColorTarget 会按旧编号去删，
         // 而旧编号在新上下文里可能已经属于别的纹理。
-        for (target in arrayOf(ldrTarget, *taaHistory, *fsrTargets)) {
+        for (target in arrayOf(ldrTarget, *taaHistory, *fsrTargets, fxaaTarget)) {
             target.fbo = 0
             target.tex = 0
             target.width = 0
@@ -632,25 +639,27 @@ class OpticalArchiveRenderer(
     }
 
     /**
-     * 首次用到 TAA / FSR 时才编译它们的后处理着色器。
-     * 任一程序编译失败都只让这两个模式降级为「关闭」，不抛异常、不影响启动。
+     * 首次用到 TAA / FSR / FXAA / SSAA 时才编译它们的后处理着色器。
+     * 任一程序编译失败都只让这些模式降级为「关闭」，不抛异常、不影响启动。
      */
     private fun ensurePostPrograms(): Boolean {
         if (postProgramsReady) return true
         if (postProgramsFailed) return false
         val ok = runCatching {
             taaProgram = createProgram(OpticalShaders.QUAD_VERT, OpticalShaders.TAA_FRAG)
+            fxaaProgram = createProgram(OpticalShaders.QUAD_VERT, OpticalShaders.FXAA_FRAG)
             easuProgram = createProgram(OpticalShaders.QUAD_VERT, OpticalShaders.EASU_FRAG)
             rcasProgram = createProgram(OpticalShaders.QUAD_VERT, OpticalShaders.RCAS_FRAG)
             bindPostSamplers()
         }.onFailure { error ->
-            Log.e(TAG, "TAA / FSR 着色器创建失败，抗锯齿降级为关闭", error)
+            Log.e(TAG, "TAA / FSR / FXAA 着色器创建失败，抗锯齿降级为关闭", error)
         }.isSuccess
         if (ok) {
             postProgramsReady = true
         } else {
             postProgramsFailed = true
             taaProgram = 0
+            fxaaProgram = 0
             easuProgram = 0
             rcasProgram = 0
         }
@@ -664,6 +673,9 @@ class OpticalArchiveRenderer(
         GLES30.glUniform1i(GLES30.glGetUniformLocation(taaProgram, "currentColor"), 2)
         GLES30.glUniform1i(GLES30.glGetUniformLocation(taaProgram, "historyColor"), 3)
         GLES30.glUniform1i(GLES30.glGetUniformLocation(taaProgram, "depthTex"), 4)
+
+        GLES30.glUseProgram(fxaaProgram)
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(fxaaProgram, "color"), 2)
 
         GLES30.glUseProgram(easuProgram)
         val egIdx = GLES30.glGetUniformBlockIndex(easuProgram, "GlobalBlock")
@@ -707,11 +719,13 @@ class OpticalArchiveRenderer(
         lastHeroCount = snap.heroActors.size
         lastRackCount = snap.rackInstances.instanceCount
         val mode = aaMode
-        // 后处理着色器按需创建；创建失败时这两个模式自动退回「关闭」路径。
-        val postReady = (mode == AaMode.TAA || mode == AaMode.FSR) && ensurePostPrograms()
+        // 后处理着色器按需创建；创建失败时相关模式自动退回「关闭」路径（SSAA 仍保留超采样降采样）。
+        val postReady = (mode == AaMode.TAA || mode == AaMode.FSR || mode == AaMode.FXAA ||
+            mode == AaMode.SSAA) && ensurePostPrograms()
         val useTaa = postReady && mode == AaMode.TAA
         val useFsr = postReady && mode == AaMode.FSR
-        // TAA 靠亚像素抖动换采样密度；FSR1 是纯空间滤波，不需要抖动。
+        val useFxaa = postReady && (mode == AaMode.FXAA || mode == AaMode.SSAA)
+        // TAA 靠亚像素抖动换采样密度；其余模式都是纯空间滤波，不需要抖动。
         val projection = if (useTaa) {
             val (jx, jy) = nextJitter()
             applyJitter(snap.projection, jx, jy)
@@ -774,11 +788,14 @@ class OpticalArchiveRenderer(
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
         GLES30.glDisable(GLES30.GL_CULL_FACE)
         GLES30.glDisable(GLES30.GL_BLEND)
-        if (useTaa || useFsr) {
-            // 2a. HDR 场景 → 色调映射后的 LDR 中间结果（渲染分辨率）。
-            ensureColorTarget(ldrTarget, fboWidth, fboHeight)
+        if (useTaa || useFsr || useFxaa) {
+            // 2a. HDR 场景 → 色调映射后的 LDR 中间结果。
+            // SSAA 在这一步直接降采样到显示分辨率（场景 FBO 里存的是高分辨率画面）。
+            val ldrW = if (mode == AaMode.SSAA) viewWidth else fboWidth
+            val ldrH = if (mode == AaMode.SSAA) viewHeight else fboHeight
+            ensureColorTarget(ldrTarget, ldrW, ldrH)
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, ldrTarget.fbo)
-            GLES30.glViewport(0, 0, fboWidth, fboHeight)
+            GLES30.glViewport(0, 0, ldrW, ldrH)
             GLES30.glUseProgram(finalProgram)
             GLES30.glBindBufferBase(GLES30.GL_UNIFORM_BUFFER, 0, globalUbo)
             bindTexture(GLES30.GL_TEXTURE2, GLES30.GL_TEXTURE_2D, fboColorTex)
@@ -787,8 +804,13 @@ class OpticalArchiveRenderer(
             GLES30.glUniform1f(GLES30.glGetUniformLocation(finalProgram, "skipAcrylic"), 1f)
             drawFullscreenQuad()
 
-            // 2b. 时域累积（TAA）或边缘自适应放大 + 锐化（FSR）。
-            val aaTex = if (useTaa) resolveTaa(unjitteredViewProj, jitteredViewProj) else resolveFsr()
+            // 2b. AA 解析：TAA（时域累积 + 轻量锐化）/ FSR（FXAA 预滤波 + EASU + RCAS）/
+            // FXAA 与 SSAA（同一 pass：SSAA 已降采样到显示分辨率，FXAA 直接按显示分辨率采样）。
+            val aaTex = when {
+                useTaa -> sharpenTaa(resolveTaa(unjitteredViewProj, jitteredViewProj))
+                useFsr -> resolveFsr(resolveFxaa(fxaaTarget, fboWidth, fboHeight, ldrTarget.tex))
+                else -> resolveFxaa(fxaaTarget, viewWidth, viewHeight, ldrTarget.tex)
+            }
 
             // 2c. 呈现：主色取 AA 结果，底部亚克力过渡仍然采 HDR 场景。
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
@@ -800,11 +822,11 @@ class OpticalArchiveRenderer(
             GLES30.glUniform1f(GLES30.glGetUniformLocation(finalProgram, "useAa"), 1f)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(finalProgram, "skipAcrylic"), 0f)
             drawFullscreenQuad()
-            // FSR 不用 TAA 历史：清掉有效标记，之后切回 TAA 时从当前帧重新起积累。
+            // 只有 TAA 维护历史：其他模式清掉有效标记，之后切回 TAA 时从当前帧重新积累。
             prevViewProj = if (useTaa) unjitteredViewProj else null
             taaHistoryValid = useTaa
         } else {
-            // 关闭 / FXAA / SSAA：单次全屏 pass 直接合成到屏幕。
+            // 关闭（或后处理着色器创建失败时的降级）：单次全屏 pass 直接合成到屏幕。
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
             GLES30.glViewport(0, 0, viewWidth, viewHeight)
             GLES30.glUseProgram(finalProgram)
@@ -1652,9 +1674,10 @@ class OpticalArchiveRenderer(
             putVec(snap.lightPower, 1f, 0.62f, 0f)
             putVec(1f, 0.72f, 0.38f, 1f)
         }
-        val fxaaFlag = if (aaMode == AaMode.FXAA) 1f else 0f
         val atlasScale = (assets?.surfaceAtlasSize ?: 1024) / 1024f
-        putVec(if (assets?.normalRgba8 == true) 1f else 0f, fxaaFlag, archiveMaskAlpha, atlasScale)
+        // normalParams.y 原为 FINAL_FRAG 内嵌的简化 FXAA 开关；FXAA 已迁到独立后处理 pass，
+        // 这里恒写 0。
+        putVec(if (assets?.normalRgba8 == true) 1f else 0f, 0f, archiveMaskAlpha, atlasScale)
 
         globalBuffer.clear()
         globalBuffer.put(globalFloats)
@@ -2222,11 +2245,45 @@ class OpticalArchiveRenderer(
         return taaHistory[next].tex
     }
 
+    /** FXAA 3.11：把 LDR 输入画面写到指定尺寸的目标里，返回输出纹理。 */
+    private fun resolveFxaa(target: ColorTarget, outW: Int, outH: Int, inputTex: Int): Int {
+        ensureColorTarget(target, outW, outH)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, target.fbo)
+        GLES30.glViewport(0, 0, outW, outH)
+        GLES30.glUseProgram(fxaaProgram)
+        bindTexture(GLES30.GL_TEXTURE2, GLES30.GL_TEXTURE_2D, inputTex)
+        drawFullscreenQuad()
+        return target.tex
+    }
+
+    /**
+     * TAA 解析后的轻量锐化（复用 FSR 的 RCAS，3×3 对比度自适应）：抵消时域累积
+     * 带来的高频柔化。输入与输出同尺寸，结果写回 ldrTarget（当前帧 LDR 已消费完）。
+     */
+    private fun sharpenTaa(resolvedTex: Int): Int {
+        ensureColorTarget(ldrTarget, fboWidth, fboHeight)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, ldrTarget.fbo)
+        GLES30.glViewport(0, 0, fboWidth, fboHeight)
+        GLES30.glUseProgram(rcasProgram)
+        GLES30.glBindBufferBase(GLES30.GL_UNIFORM_BUFFER, 0, globalUbo)
+        bindTexture(GLES30.GL_TEXTURE2, GLES30.GL_TEXTURE_2D, resolvedTex)
+        GLES30.glUniform4f(
+            GLES30.glGetUniformLocation(rcasProgram, "uCon0"),
+            TAA_SHARPEN_CON0,
+            0f,
+            0f,
+            0f,
+        )
+        drawFullscreenQuad()
+        return ldrTarget.tex
+    }
+
     /**
      * FSR1：EASU 把渲染分辨率放大到显示分辨率，RCAS 做对比度自适应锐化。
-     * 返回 RCAS 输出纹理。锐度按 FsrSharpness.h 的规则随放大倍数衰减。
+     * 输入是渲染分辨率的 LDR 纹理（调用方已先过 FXAA）。返回 RCAS 输出纹理。
+     * 锐度按 FsrSharpness.h 的规则随放大倍数衰减。
      */
-    private fun resolveFsr(): Int {
+    private fun resolveFsr(inputTex: Int): Int {
         ensureColorTarget(fsrTargets[0], viewWidth, viewHeight)
         ensureColorTarget(fsrTargets[1], viewWidth, viewHeight)
         val iw = max(1, fboWidth).toFloat()
@@ -2238,7 +2295,7 @@ class OpticalArchiveRenderer(
         GLES30.glViewport(0, 0, viewWidth, viewHeight)
         GLES30.glUseProgram(easuProgram)
         GLES30.glBindBufferBase(GLES30.GL_UNIFORM_BUFFER, 0, globalUbo)
-        bindTexture(GLES30.GL_TEXTURE2, GLES30.GL_TEXTURE_2D, ldrTarget.tex)
+        bindTexture(GLES30.GL_TEXTURE2, GLES30.GL_TEXTURE_2D, inputTex)
         GLES30.glUniform4f(
             GLES30.glGetUniformLocation(easuProgram, "uCon0"),
             iw / ow,

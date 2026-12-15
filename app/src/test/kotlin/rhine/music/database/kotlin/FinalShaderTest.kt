@@ -37,9 +37,16 @@ class FinalShaderTest {
 
     @Test
     fun `final shader keeps both live sampling paths`() {
-        assertTrue("FXAA 分支必须保留", frag.contains("轻量 FXAA 亮度边缘检测平滑"))
+        assertFalse("简化 FXAA 已迁到独立 FXAA_FRAG，FINAL_FRAG 里不应再残留内嵌分支", frag.contains("轻量 FXAA 亮度边缘检测平滑"))
         assertTrue("4 次采样的半纹素盒式滤波必须保留", frag.contains("vec2 halfTexel = 0.5 * texel;"))
         assertTrue("底部亚克力合成必须保留", frag.contains("vec3 acrylic = mix(frosted, tint"))
+    }
+
+    @Test
+    fun `fxaa shader keeps directional edge blend`() {
+        val fxaa = OpticalShaders.FXAA_FRAG
+        assertTrue("FXAA 3.11 边缘方向估计必须保留", fxaa.contains("vec2 dir = vec2(-((lnw + lne) - (lsw + lse)), (lnw + lsw) - (lne + lse))"))
+        assertTrue("沿边缘方向的混合采样必须保留", fxaa.contains("1.0 / 3.0 - 0.5"))
     }
 
     @Test
