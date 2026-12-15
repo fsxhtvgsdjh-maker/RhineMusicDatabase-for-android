@@ -945,6 +945,7 @@ fun SearchScreen(
     /** 已手动缓存的曲目身份键（platform:id）。 */
     cachedKeys: Set<String> = emptySet(),
     onCacheTrack: (MusicTrack) -> Unit = {},
+    wideModal: WideModalInfo? = null,
     modifier: Modifier = Modifier,
 ) {
     val multiType = platform.supportsLogin
@@ -960,12 +961,13 @@ fun SearchScreen(
         }
     }
 
+    WideModalBox(wideModal, colors, fonts) {
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(colors.paper),
     ) {
-        TerminalPageHeader(
+        if (wideModal == null) TerminalPageHeader(
             colors = colors,
             fonts = fonts,
             pageTitle = "搜索",
@@ -1349,6 +1351,7 @@ fun SearchScreen(
             }
         }
     }
+    }
 }
 
 @Composable
@@ -1504,6 +1507,7 @@ fun SettingsScreen(
     statusBanner: String,
     /** 设置里打开的三级浮层（缓存目录 / 管理歌单 / 切换平台 / 登录 / 重播启动动画）是否还在最上面。 */
     thirdLevelOpen: Boolean = false,
+    wideModal: WideModalInfo? = null,
     callbacks: SettingsCallbacks,
     modifier: Modifier = Modifier,
 ) {
@@ -1519,12 +1523,13 @@ fun SettingsScreen(
         }
     }
 
+    WideModalBox(wideModal, colors, fonts) {
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(colors.paper),
     ) {
-        TerminalPageHeader(
+        if (wideModal == null) TerminalPageHeader(
             colors = colors,
             fonts = fonts,
             pageTitle = "设置",
@@ -2314,6 +2319,7 @@ fun SettingsScreen(
                 Spacer(Modifier.height(28.dp))
             }
         }
+    }
     }
 }
 

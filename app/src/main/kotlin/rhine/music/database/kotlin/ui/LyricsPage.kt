@@ -177,12 +177,53 @@ fun LyricsPage(
     onResetOffset: () -> Unit,
     onRefetchLyrics: () -> Unit,
     onCycleLyricSource: () -> Unit,
+    /** 横屏且没有主界面页眉时可自绘品牌与页脚（从详情进入歌词时用）。 */
+    wideDrawChrome: Boolean = false,
     modifier: Modifier = Modifier,
     /** 歌词文档的身份键：只有换歌 / 换文档时才变，歌词偏移微调不该重置滚动。 */
     documentKey: Any? = null,
 ) {
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
+    val wideStage = LocalWideStage.current
+    if (wideStage != null) {
+        WideLyricsPage(
+            stage = wideStage,
+            colors = colors,
+            fonts = fonts,
+            track = track,
+            cover = cover,
+            lyrics = lyrics,
+            showTranslation = showTranslation,
+            showWordHighlight = showWordHighlight,
+            positionMs = positionMs,
+            durationMs = durationMs,
+            isPlaying = isPlaying,
+            isLoading = isLoading,
+            isLiked = isLiked,
+            canLike = canLike,
+            qualityTag = qualityTag,
+            playbackMode = playbackMode,
+            lyricMessage = lyricMessage,
+            lyricSourceLabel = lyricSourceLabel,
+            onClose = onClose,
+            onTogglePlay = onTogglePlay,
+            onPrev = onPrev,
+            onNext = onNext,
+            onSeekTo = onSeekTo,
+            onToggleLike = onToggleLike,
+            likeFailEvents = likeFailEvents,
+            onCycleMode = onCycleMode,
+            onOpenQueue = onOpenQueue,
+            onAdjustOffset = onAdjustOffset,
+            onResetOffset = onResetOffset,
+            onRefetchLyrics = onRefetchLyrics,
+            onCycleLyricSource = onCycleLyricSource,
+            documentKey = documentKey,
+            drawChrome = wideDrawChrome,
+        )
+        return
+    }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val unit = (if (maxWidth.value > 0f) maxWidth.value / LYRICS_DESIGN_WIDTH else 1f) * LocalUiScale.current
@@ -388,6 +429,280 @@ fun LyricsPage(
     }
 }
 
+/**
+ * 横屏宽屏歌词页（原项目 wide lyricsPanel）：透明底露出左侧 3D 场景，
+ * 右侧 260..956 面板里放标题 / 关闭 / 大字歌词 / 底部歌词操作；底部通栏播放条由根层绘制。
+ */
+@Composable
+private fun WideLyricsPage(
+    stage: WideStage,
+    colors: RhineColors,
+    fonts: RhineFonts,
+    track: MusicTrack?,
+    cover: Bitmap?,
+    lyrics: LyricDocument,
+    showTranslation: Boolean,
+    showWordHighlight: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+    isPlaying: Boolean,
+    isLoading: Boolean,
+    isLiked: Boolean,
+    canLike: Boolean,
+    qualityTag: String,
+    playbackMode: PlaybackMode,
+    lyricMessage: String?,
+    lyricSourceLabel: String?,
+    onClose: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onToggleLike: () -> Unit,
+    likeFailEvents: SharedFlow<Unit>,
+    onCycleMode: () -> Unit,
+    onOpenQueue: () -> Unit,
+    onAdjustOffset: (Long) -> Unit,
+    onResetOffset: () -> Unit,
+    onRefetchLyrics: () -> Unit,
+    onCycleLyricSource: () -> Unit,
+    documentKey: Any?,
+    drawChrome: Boolean,
+) {
+    val u = stage.unit
+    val W = stage.width
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    val x = W * 0.56f
+    val usable = W - x - 59f
+    // 正文沿用 393 设计稿的歌词排版，按原项目 wide 字号 34（22 → 34）换算出本列 unit。
+    val lyricUnit = (34f / 22f) * u
+    val viewTop = (360f * u) / lyricUnit
+    val viewBottom = (889f * u) / lyricUnit
+    val textWidthUnits = ((usable - 24f) * u) / lyricUnit
+    val titleStyle = LyricsTextStyle(fonts.bold, LYRICS_LINE_SIZE, lyricUnit, density, LYRICS_LINE_HEIGHT)
+    val translationStyle = LyricsTextStyle(fonts.regular, LYRICS_TRANS_SIZE, lyricUnit, density, LYRICS_TRANS_HEIGHT)
+    val textWidthPx = with(density) { (textWidthUnits * lyricUnit).dp.toPx() }.toInt()
+    val rows = remember(lyrics, textWidthPx, titleStyle, translationStyle, showTranslation) {
+        LyricsBuildRows(measurer, lyrics, textWidthPx, titleStyle, translationStyle, showTranslation, density)
+    }
+    val contentHeight = rows.fold(0f) { acc, row -> acc + row.stride }
+    val maximum = max(0f, contentHeight - (viewBottom - viewTop) + 60f)
+    val activeIndex = remember(lyrics, positionMs) {
+        val index = lyrics.lines.indexOfLast { it.timeMs <= positionMs }
+        if (index < 0) 0 else index
+    }
+    var sheetOpen by remember { mutableStateOf(false) }
+    var follow by remember { mutableStateOf(true) }
+    var manualScroll by remember { mutableFloatStateOf(0f) }
+    val followScroll = remember { Animatable(0f) }
+    LaunchedEffect(documentKey, track?.cacheKey) {
+        follow = true
+        manualScroll = 0f
+        followScroll.snapTo(0f)
+    }
+    LaunchedEffect(activeIndex, follow, rows, maximum) {
+        if (!follow || rows.isEmpty()) return@LaunchedEffect
+        val target = rows[activeIndex.coerceIn(0, rows.lastIndex)].top
+        followScroll.animateTo(
+            targetValue = target.coerceIn(0f, maximum),
+            animationSpec = tween(LYRICS_FOLLOW_MS, easing = LyricsReelEasing),
+        )
+    }
+    val scroll = if (follow) followScroll.value else manualScroll
+    fun dragBody(deltaPx: Float) {
+        if (lyricUnit <= 0f || density.density <= 0f) return
+        val deltaUnits = (deltaPx / density.density) / lyricUnit
+        val current = if (follow) followScroll.value else manualScroll
+        follow = false
+        manualScroll = (current - deltaUnits).coerceIn(0f, maximum)
+    }
+    val sheetActions = buildList {
+        add("歌词提前 0.2s" to { onAdjustOffset(-200L) })
+        add("歌词延后 0.2s" to { onAdjustOffset(200L) })
+        add("重置歌词偏移" to { onResetOffset() })
+        add("重新查找歌词" to { onRefetchLyrics() })
+        if (lyricSourceLabel != null) {
+            add("歌词来源" to { onCycleLyricSource() })
+        }
+        add("模式：" + playbackMode.label to { onCycleMode() })
+    }
+    Box(modifier = Modifier.fillMaxSize()) {
+        // 右侧歌词面板
+        Box(
+            modifier = Modifier
+                .offset(((x - 24f) * u).dp, (260f * u).dp)
+                .size(((W - (x - 24f) - 35f) * u).dp, (696f * u).dp)
+                .background(colors.paper.copy(alpha = 0.95f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                ),
+        )
+        WideText(
+            text = track?.title.orEmpty().ifBlank { "未在播放" },
+            x = x,
+            y = 278f,
+            size = 20f,
+            color = colors.ink,
+            fonts = fonts,
+            u = u,
+            family = fonts.demibold,
+            width = usable - 85f,
+        )
+        WideText(
+            text = track?.artist.orEmpty(),
+            x = x,
+            y = 310f,
+            size = 13f,
+            color = colors.muted,
+            fonts = fonts,
+            u = u,
+            width = usable - 85f,
+        )
+        WideActionButton(
+            label = "关闭",
+            x = x + usable - 60f,
+            y = 278f,
+            w = 60f,
+            h = 40f,
+            colors = colors,
+            fonts = fonts,
+            u = u,
+            size = 13f,
+            centered = true,
+            onClick = onClose,
+        )
+        WideActionButton(
+            label = "歌词偏移 ⌃",
+            x = x,
+            y = 914f,
+            w = 144f,
+            h = 32f,
+            colors = colors,
+            fonts = fonts,
+            u = u,
+            size = 13f,
+            centered = true,
+            onClick = { sheetOpen = !sheetOpen },
+        )
+        WideActionButton(
+            label = "回到当前句",
+            x = x + usable - 125f,
+            y = 914f,
+            w = 125f,
+            h = 32f,
+            colors = colors,
+            fonts = fonts,
+            u = u,
+            size = 13f,
+            centered = true,
+            onClick = {
+                follow = true
+                manualScroll = 0f
+            },
+        )
+        if (lyrics.lines.isEmpty() && lyricMessage != null) {
+            WideActionButton(
+                label = "重新查找歌词 ↗",
+                x = x,
+                y = 909f,
+                w = 170f,
+                h = 36f,
+                colors = colors,
+                fonts = fonts,
+                u = u,
+                size = 14f,
+                centered = true,
+                onClick = onRefetchLyrics,
+            )
+        }
+        // 歌词滚动区（占满右列高度，LyricsBody 用自身坐标系定位到 360..889）
+        Box(
+            modifier = Modifier
+                .offset((x * u).dp, 0.dp)
+                .size((usable * u).dp, (1080f * u).dp),
+        ) {
+            LyricsBody(
+                colors = colors,
+                fonts = fonts,
+                unit = lyricUnit,
+                density = density,
+                measurer = measurer,
+                contentBottom = viewBottom,
+                viewTop = viewTop,
+                textLeft = 0f,
+                textWidth = textWidthUnits,
+                document = lyrics,
+                rows = rows,
+                activeIndex = activeIndex,
+                scroll = scroll,
+                maximum = maximum,
+                showWordHighlight = showWordHighlight,
+                positionMs = positionMs,
+                lyricMessage = lyricMessage,
+                sheetOpen = sheetOpen,
+                onSeekTo = onSeekTo,
+                onRefetchLyrics = onRefetchLyrics,
+                onDrag = { delta -> dragBody(delta) },
+                onRelease = {},
+            )
+            if (sheetOpen) {
+                val sheetUnit = (usable * u) / LYRICS_DESIGN_WIDTH
+                val sheetPageHeight = (1080f * u) / sheetUnit
+                val sheetTop = max(LYRICS_SHEET_TOP_MIN, sheetPageHeight - LYRICS_BOTTOM_INSET - LYRICS_SHEET_BLOCK)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height((sheetTop * sheetUnit).dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { sheetOpen = false },
+                        ),
+                )
+                LyricsOptionsSheet(
+                    colors = colors,
+                    fonts = fonts,
+                    unit = sheetUnit,
+                    density = density,
+                    pageHeight = sheetPageHeight,
+                    actions = sheetActions,
+                )
+            }
+        }
+        if (drawChrome) {
+            WideText("RHINE LAB", 59f, 115.425f, 44f, colors.ink, fonts, u, family = fonts.bold, width = 720f)
+            WideText("RHINE LAB / MUSIC DATABASE", 59f, 173f, 14f, colors.ink, fonts, u, family = fonts.demibold, tracking = 1f)
+            Box(
+                modifier = Modifier
+                    .offset((59f * u).dp, (971f * u).dp)
+                    .size((5f * u).dp)
+                    .background(colors.amber),
+            )
+            WideText("GUEST SESSION", 75f, 967f, 10f, colors.muted, fonts, u, width = 400f, tracking = 0.9f)
+            WideText(
+                text = "POWERED BY RHINE LAB",
+                x = W - 320f,
+                y = 967f,
+                size = 10f,
+                color = colors.ink,
+                fonts = fonts,
+                u = u,
+                family = fonts.demibold,
+                width = 261f,
+                align = TextAlign.End,
+            )
+        }
+        // 左侧（3D 区）：返回与档案提示
+        WideFlatButton("← 返回资料库", 59f, 211f, 360f, 54f, 20f, colors, fonts, u, onClick = onClose)
+        WideText(track?.id ?: "—", 60f, 845f, 37f, colors.ink, fonts, u, width = 330f)
+        WideText("MUSIC DATABASE", 60f, 893f, 10f, colors.muted, fonts, u, tracking = 0.6f)
+        WideText("LYRICS / 歌词", 60f, 917f, 10f, colors.muted, fonts, u, tracking = 0.6f)
+    }
+}
+
 /* ===================================================================================
  *  顶部：收起箭头、拖拽把手、封面、标题、喜欢、更多
  * =================================================================================== */
@@ -550,6 +865,9 @@ private fun LyricsBody(
     density: Density,
     measurer: TextMeasurer,
     contentBottom: Float,
+    viewTop: Float = LYRICS_VIEW_TOP,
+    textLeft: Float = LYRICS_TEXT_LEFT,
+    textWidth: Float = LYRICS_TEXT_WIDTH,
     document: LyricDocument,
     rows: List<LyricsRowLayout>,
     activeIndex: Int,
@@ -564,12 +882,11 @@ private fun LyricsBody(
     onDrag: (Float) -> Unit,
     onRelease: () -> Unit,
 ) {
-    val viewTop = LYRICS_VIEW_TOP
     val viewBottom = contentBottom
     val titleStyle = LyricsTextStyle(fonts.bold, LYRICS_LINE_SIZE, unit, density, LYRICS_LINE_HEIGHT)
     val translationStyle = LyricsTextStyle(fonts.regular, LYRICS_TRANS_SIZE, unit, density, LYRICS_TRANS_HEIGHT)
     val messageStyle = LyricsTextStyle(fonts.regular, 15f, unit, density, 15f)
-    val textWidthPx = with(density) { (LYRICS_TEXT_WIDTH * unit).dp.toPx() }.toInt()
+    val textWidthPx = with(density) { (textWidth * unit).dp.toPx() }.toInt()
 
     Box(
         modifier = Modifier
@@ -604,7 +921,7 @@ private fun LyricsBody(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.offset(
-                            (LYRICS_TEXT_LEFT * unit).dp,
+                            (textLeft * unit).dp,
                             ((y - viewTop) * unit).dp,
                         ),
                     )
@@ -618,9 +935,9 @@ private fun LyricsBody(
                     unit = unit,
                     density = density,
                     label = "重新查找歌词",
-                    left = 20f,
+                    left = textLeft,
                     top = viewBottom - 52f - viewTop,
-                    width = 353f,
+                    width = textWidth,
                     height = 42f,
                     onClick = onRefetchLyrics,
                 )
@@ -680,7 +997,7 @@ private fun LyricsBody(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.offset(
-                        (LYRICS_TEXT_LEFT * unit).dp,
+                        (textLeft * unit).dp,
                         ((y + lineIndex * LYRICS_LINE_HEIGHT - viewTop) * unit).dp,
                     ),
                 )
@@ -694,7 +1011,7 @@ private fun LyricsBody(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.offset(
-                        (LYRICS_TEXT_LEFT * unit).dp,
+                        (textLeft * unit).dp,
                         ((y + row.textRows * LYRICS_LINE_HEIGHT + lineIndex * LYRICS_TRANS_HEIGHT - viewTop) * unit).dp,
                     ),
                 )
@@ -704,7 +1021,7 @@ private fun LyricsBody(
                 val hitTop = max(viewTop, y - 7f)
                 val hitBottom = min(viewBottom, y + height + 14f)
                 if (hitBottom - hitTop > 8f) {
-                    LyricsHit(unit, 12f, hitTop - viewTop, 369f, hitBottom - hitTop) {
+                    LyricsHit(unit, textLeft - 8f, hitTop - viewTop, textWidth + 16f, hitBottom - hitTop) {
                         onSeekTo(line.timeMs)
                     }
                 }

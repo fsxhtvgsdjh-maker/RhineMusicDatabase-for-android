@@ -126,10 +126,64 @@ fun DetailSheet(
     playlistFailEvents: SharedFlow<Unit>? = null,
     /** true = 当前歌曲已在当前歌单里，键显示为「移除」；否则为「收藏到歌单」。 */
     inCurrentPlaylist: Boolean = false,
+    /** 横屏宽屏「同专辑曲目」标签页用：当前栏曲目与点击回调。 */
+    wideTracks: List<MusicTrack> = emptyList(),
+    onWideTrackClick: ((Int) -> Unit)? = null,
     onSongPanelTop: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var showActions by remember { mutableStateOf(false) }
+
+    // 横屏（iPad 风格宽屏布局）：整页换成右侧档案卡 + 左侧 3D 区控件。
+    val wideStage = LocalWideStage.current
+    if (wideStage != null) {
+        WideDetailSheet(
+            stage = wideStage,
+            colors = colors,
+            fonts = fonts,
+            track = track,
+            selectedIdx = selectedIdx,
+            totalCount = totalCount,
+            albumName = albumName,
+            qualityTag = qualityTag,
+            isCurrent = isCurrent,
+            isPlaying = isPlaying,
+            isLoading = isLoading,
+            durationMs = durationMs,
+            playbackMode = playbackMode,
+            queueCount = queueCount,
+            isLiked = isLiked,
+            canLikeTrack = canLikeTrack,
+            supportsComments = supportsComments,
+            hasArtist = hasArtist,
+            canCache = canCache,
+            isCached = isCached,
+            cacheBusy = cacheBusy,
+            detailBody = detailBody,
+            canPlaylistAction = canPlaylistAction,
+            inCurrentPlaylist = inCurrentPlaylist,
+            canRemoveFromPlaylist = canRemoveFromPlaylist,
+            wideTracks = wideTracks,
+            onClose = onClose,
+            onTogglePlay = onTogglePlay,
+            onPrev = onPrev,
+            onNext = onNext,
+            onCycleMode = onCycleMode,
+            onOpenQueue = onOpenQueue,
+            onOpenLyrics = onOpenLyrics,
+            onToggleLike = onToggleLike,
+            onAddToPlaylist = onAddToPlaylist,
+            onRemoveFromPlaylist = onRemoveFromPlaylist,
+            onEnqueue = onEnqueue,
+            onPlayNext = onPlayNext,
+            onOpenArtist = onOpenArtist,
+            onOpenComments = onOpenComments,
+            onToggleCache = onToggleCache,
+            onWideTrackClick = onWideTrackClick,
+            onSongPanelTop = onSongPanelTop,
+        )
+        return
+    }
 
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current

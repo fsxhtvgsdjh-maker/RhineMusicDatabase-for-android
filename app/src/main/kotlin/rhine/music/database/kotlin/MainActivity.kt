@@ -30,6 +30,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -179,6 +180,13 @@ import rhine.music.database.kotlin.ui.QueueOverlay
 import rhine.music.database.kotlin.ui.RhineColors
 import rhine.music.database.kotlin.ui.BootOverlay
 import rhine.music.database.kotlin.ui.LocalUiScale
+import rhine.music.database.kotlin.ui.LocalWideStage
+import rhine.music.database.kotlin.ui.WideModalInfo
+import rhine.music.database.kotlin.ui.WideStage
+import rhine.music.database.kotlin.ui.WideArchiveHud
+import rhine.music.database.kotlin.ui.WidePlayerBar
+import rhine.music.database.kotlin.ui.isLandscapeUi
+import rhine.music.database.kotlin.ui.isLandscapeUi
 import rhine.music.database.kotlin.ui.RhineFonts
 import rhine.music.database.kotlin.ui.SearchScreen
 import rhine.music.database.kotlin.ui.SettingsCallbacks
@@ -278,6 +286,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
+    val wideNow = isLandscapeUi()
     val context = LocalContext.current
     val view = LocalView.current
     val scope = rememberCoroutineScope()
@@ -2441,7 +2450,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     rackCdCount = renderer?.lastRackCount ?: 0
                 }
                 // 进度只有详情页 / 歌词页显示；迷你播放条只用 durationMs。
-                if (isDetail || showLyricsPage) positionMs = audioPlayer.currentPositionMs
+                if (isDetail || showLyricsPage || wideNow) positionMs = audioPlayer.currentPositionMs
                 durationMs = audioPlayer.durationMs
                 // GL 上下文重建后封面纹理全部失效：让预取 effect 重跑一遍。
                 if (renderer?.consumeCoverTexturesLost() == true) coverGeneration++
@@ -2508,7 +2517,12 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     } ?: -1
 
     // 详情页与歌词页按 Qt 安卓端做全屏沉浸：打开期间隐藏系统栏，关闭后恢复。
-    val immersivePage = isDetail || showLyricsPage
+    val immersivePage = isDetail || showLyricsPage || wideNow
+    LaunchedEffect(showLyricsPage, wideNow) {
+        // 横屏歌词页同样贴底显示通栏播放条：关掉 3D 底部的亚克力模糊带。
+        if (wideNow && showLyricsPage) controller.panelTopRatio = 1.2f
+    }
+
     LaunchedEffect(immersivePage) {
         val window = (view.context as? Activity)?.window ?: return@LaunchedEffect
         val insetsController = WindowCompat.getInsetsController(window, view)
@@ -2589,15 +2603,23 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             onStepPlayback = { delta -> stepPlayback(delta) }, onPositionMs = { value -> positionMs = value }, onToggleLikeTrack = { track -> toggleLike(track) }, likeFailEvents = likeFailEvents,
             onPlaybackMode = { value -> updateSettings { it.copy(playbackMode = value) } }, onShowQueue = { showQueue = true }, onAdjustLyricOffset = { delta -> adjustLyricOffset(delta) },
             onRefetchLyrics = { refetchLyrics() }, onShowLyricsPage = { value -> showLyricsPage = value },
+            wideDrawChrome = isDetail,
         )
     }
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.paper),
     ) {
+        val wideStage = if (wideNow) {
+            val unitDp = maxHeight.value / 1080f
+            if (unitDp > 0f) WideStage(unitDp, maxWidth.value / unitDp) else null
+        } else {
+            null
+        }
+        CompositionLocalProvider(LocalWideStage provides wideStage) {
         AndroidView(
             factory = { ctx ->
                 OpticalArchiveGlView(ctx, controller).also {
@@ -2608,7 +2630,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             modifier = Modifier.fillMaxSize(),
         )
 
-        if (isDetail) {
+        if (isDetail && !showLyricsPage) {
             DetailHudHost(
                 colors = colors, fonts = fonts, detailTrack = detailTrack, detailIdx = detailIdx, archiveTracks = archiveTracks, currentAlbumName = currentAlbumName,
                 currentTrackTitle = currentTrackTitle,
@@ -2653,6 +2675,9 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                                     onDetailTargetPlaying = { value -> detailTargetPlaying = value }, onIsDetail = { value -> isDetail = value },
                                     onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) },
                                     onCacheAll = { cacheTracks(archiveTracks) },
+                                    wideStage = wideStage,
+                                    wideChromeOnly = showLyricsPage,
+                                    onActiveNavTab = { tab -> activeNavTab = tab },
                                 )
                             }
 
@@ -2664,6 +2689,11 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                                     onActiveArchiveKey = { key -> activeArchiveKey = key }, onSelectedIdx = { idx -> selectedIdx = idx }, onActiveNavTab = { tab -> activeNavTab = tab },
                                     onCloseCustomColumn = { closeCustomColumn() }, onOpenCustomColumn = { tracks, key, title, account -> openCustomColumn(tracks, key, title, account) },
                                     onLoadAndPlayTrackIn = { idx, autoPlay, list -> loadAndPlayTrack(idx, autoPlay, overrideList = list) },
+                                    wideModal = wideStage?.let { st ->
+                                        WideModalInfo(st, "RHINE LAB / MUSIC DATABASE / MUSIC DIRECTORY", "发现音乐", "DISCOVER / 音乐档案与榜单") {
+                                            activeNavTab = MainNavTab.ARCHIVE
+                                        }
+                                    },
                                 )
                             }
 
@@ -2683,6 +2713,11 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                                     onCacheTrack = { track ->
                                         val entry = cachedSongs.firstOrNull { it.trackKey == track.cacheKey }
                                         if (entry != null) removeCached(entry.cacheKey) else cacheTracks(listOf(track))
+                                    },
+                                    wideModal = wideStage?.let { st ->
+                                        WideModalInfo(st, "RHINE LAB / MUSIC DATABASE / MUSIC DIRECTORY", "音乐检索", "SEARCH / ${settings.platform.displayName}") {
+                                            activeNavTab = MainNavTab.ARCHIVE
+                                        }
                                     },
                                 )
                             }
@@ -2721,13 +2756,18 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                                     // 开着时必须先关浮层，而不是把被盖住的二级设置页退掉。
                                     thirdLevelOpen = showCachedPage || showPlaylistManager || showPlatformPicker ||
                                         showLoginOverlay || showInitOverlay,
+                                    wideModal = wideStage?.let { st ->
+                                        WideModalInfo(st, "RHINE LAB / MUSIC DATABASE / SYSTEM PREFERENCES", "系统设置", "SYSTEM PREFERENCES / 面板与音频") {
+                                            activeNavTab = MainNavTab.ARCHIVE
+                                        }
+                                    },
                                 )
                             }
                         }
                     }
                 }
 
-                BottomPlayerHost(
+                if (!wideNow) BottomPlayerHost(
                     colors = colors, fonts = fonts, currentTrackTitle = currentTrackTitle, currentTrackSubtitle = currentTrackSubtitle, currentCoverBmp = currentCoverBmp,
                     isPlaying = isPlaying, activeNavTab = activeNavTab,
                     selectedIdx = selectedIdx, controller = controller, audioPlayer = audioPlayer, durationMs = durationMs,
@@ -2739,6 +2779,33 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         }
 
         LyricsSection()
+
+        if (wideStage != null) {
+            WidePlayerBarHost(
+                colors = colors, fonts = fonts, stage = wideStage,
+                currentTrackTitle = currentTrackTitle, currentTrackSubtitle = currentTrackSubtitle, currentCoverBmp = currentCoverBmp,
+                isPlaying = isPlaying, playbackLoading = playbackLoading, positionMs = positionMs, durationMs = durationMs,
+                currentTrack = currentPlayingTrack,
+                isLiked = currentPlayingTrack?.let { likedKeys.contains("${it.platform.id}:${it.id}") } == true,
+                playbackMode = settings.playbackMode,
+                statusText = when {
+                    playbackLoading -> "正在载入"
+                    isPlaying -> "正在播放"
+                    currentTrackTitle == "等待音轨" -> ""
+                    else -> "播放已暂停"
+                },
+                selectedIdx = selectedIdx, audioPlayer = audioPlayer, controller = controller,
+                onOpenLyrics = { showLyricsPage = true }, onShowQueue = { showQueue = true },
+                onDetailTargetPlaying = { value -> detailTargetPlaying = value },
+                onAlignArchiveToPlaying = { alignArchiveToPlaying() },
+                onIsDetail = { value -> isDetail = value },
+                onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) },
+                onStepPlayback = { delta -> stepPlayback(delta) },
+                onPositionMs = { value -> positionMs = value },
+                onPlaybackMode = { value -> updateSettings { it.copy(playbackMode = value) } },
+                onToggleLike = { track -> toggleLike(track) },
+            )
+        }
 
         if (showQueue) {
             QueueOverlayHost(
@@ -2850,6 +2917,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             InitOverlayHost(
                 controller = controller, colors = colors, fonts = fonts, onShowInitOverlay = { value -> showInitOverlay = value },
             )
+        }
         }
     }
 }
@@ -3055,6 +3123,8 @@ private fun DetailHudHost(
         canPlaylistAction = canPlaylistAction,
         inCurrentPlaylist = inCurrentPlaylist,
         playlistFailEvents = playlistFailEvents,
+        wideTracks = archiveTracks,
+        onWideTrackClick = { idx -> onLoadAndPlayTrackIn(idx, true, archiveTracks) },
         onSongPanelTop = { ratio -> controller.panelTopRatio = ratio },
     )
 }
@@ -3078,7 +3148,46 @@ private fun ArchiveTabHost(
     onIsDetail: (Boolean) -> Unit,
     onLoadAndPlayTrack: (Int, Boolean) -> Unit,
     onCacheAll: () -> Unit,
+    wideStage: WideStage? = null,
+    wideChromeOnly: Boolean = false,
+    onActiveNavTab: (MainNavTab) -> Unit = {},
 ) {
+    if (wideStage != null) {
+        val tabIndex = visibleArchiveTabs.indexOfFirst { it.key == activeArchiveTab.key }.coerceAtLeast(0)
+        val selectedTrack = archiveTracks.getOrNull(selectedIdx)
+        WideArchiveHud(
+            colors = colors, fonts = fonts, stage = wideStage, chromeOnly = wideChromeOnly,
+            tabTitles = visibleArchiveTabs.map { it.title },
+            activeTabIndex = tabIndex,
+            activeTabTitle = activeArchiveTab.title,
+            onSelectTabIndex = { idx -> visibleArchiveTabs.getOrNull(idx)?.let(onSelectTab) },
+            tracks = archiveTracks,
+            selectedIdx = selectedIdx,
+            selectedTitle = selectedTrack?.title.orEmpty(),
+            selectedMeta = selectedTrack?.let { t ->
+                t.artist + if (t.album.isNotBlank()) " / " + t.album else ""
+            }.orEmpty(),
+            loadingLabel = "暂无曲目",
+            footerSession = settings.platform.displayName,
+            onPlayAll = {
+                onSelectedIdx(0)
+                controller.selectTrack(0)
+                onLoadAndPlayTrack(0, true)
+            },
+            onOpenDetail = {
+                onDetailTargetPlaying(false)
+                onIsDetail(true)
+                controller.targetDetailMode = true
+                val sel = archiveTracks.getOrNull(selectedIdx)
+                if (settings.detailAutoplay && sel != null && sel.cacheKey != currentTrackKey) {
+                    onLoadAndPlayTrack(selectedIdx, true)
+                }
+            },
+            onStepTrack = { delta -> controller.stepTrack(delta) },
+            onOpenNavTab = onActiveNavTab,
+        )
+        return
+    }
     ArchiveScreen(
         colors = colors,
         fonts = fonts,
@@ -3141,6 +3250,7 @@ private fun DiscoverTabHost(
     onCloseCustomColumn: () -> Unit,
     onOpenCustomColumn: (List<MusicTrack>, String, String, Boolean) -> Unit,
     onLoadAndPlayTrackIn: (Int, Boolean, List<MusicTrack>) -> Unit,
+    wideModal: WideModalInfo? = null,
 ) {
     val platform = settings.platform
     /** 发现页网格封面单独缓存，避免挤掉播放封面。 */
@@ -3337,6 +3447,7 @@ private fun DiscoverTabHost(
     DiscoverScreen(
         colors = colors,
         fonts = fonts,
+        wideModal = wideModal,
         title = title,
         tabs = tabs,
         selectedTab = selectedTab,
@@ -3538,10 +3649,12 @@ private fun SearchTabHost(
     onRefreshUserPlaylists: () -> Unit,
     onCommentsOpened: (MusicTrack) -> Unit,
     suggest: (suspend (String) -> List<String>)? = null,
+    wideModal: WideModalInfo? = null,
 ) {
     SearchScreen(
         colors = colors,
         fonts = fonts,
+        wideModal = wideModal,
         platform = settings.platform,
         query = searchQuery,
         onQueryChange = { query -> onQueryChange(query) },
@@ -3663,6 +3776,7 @@ private fun SettingsTabHost(
     onOpenCachedSongs: () -> Unit,
     onClearSongCache: () -> Unit,
     thirdLevelOpen: Boolean,
+    wideModal: WideModalInfo? = null,
 ) {
     val renderScaleSteps = listOf(50, 60, 75, 85, 90, 100)
     val versionName = runCatching {
@@ -3672,6 +3786,7 @@ private fun SettingsTabHost(
     SettingsScreen(
         colors = colors,
         fonts = fonts,
+        wideModal = wideModal,
         settings = settings,
         accountDisplayLabel = activeAccountLabel,
         isPlatformLoggedIn = isPlatformLoggedIn,
@@ -3961,6 +4076,79 @@ private fun BottomPlayerHost(
     )
 }
 
+/** 横屏通栏播放条宿主（原项目 wide PlayerBar）。 */
+@Composable
+private fun WidePlayerBarHost(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    stage: WideStage,
+    currentTrackTitle: String,
+    currentTrackSubtitle: String,
+    currentCoverBmp: Bitmap?,
+    isPlaying: Boolean,
+    playbackLoading: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+    currentTrack: MusicTrack?,
+    isLiked: Boolean,
+    playbackMode: PlaybackMode,
+    statusText: String,
+    selectedIdx: Int,
+    audioPlayer: RhineAudioPlayer,
+    controller: OpticalSceneController,
+    onOpenLyrics: () -> Unit,
+    onShowQueue: () -> Unit,
+    onDetailTargetPlaying: (Boolean) -> Unit,
+    onAlignArchiveToPlaying: () -> Unit,
+    onIsDetail: (Boolean) -> Unit,
+    onLoadAndPlayTrack: (Int, Boolean) -> Unit,
+    onStepPlayback: (Int) -> Unit,
+    onPositionMs: (Long) -> Unit,
+    onPlaybackMode: (PlaybackMode) -> Unit,
+    onToggleLike: (MusicTrack) -> Unit,
+) {
+    WidePlayerBar(
+        colors = colors,
+        fonts = fonts,
+        stage = stage,
+        title = currentTrackTitle,
+        subtitle = currentTrackSubtitle,
+        cover = currentCoverBmp,
+        isPlaying = isPlaying,
+        isLoading = playbackLoading,
+        positionMs = positionMs,
+        durationMs = durationMs,
+        isLiked = isLiked,
+        playbackMode = playbackMode,
+        statusText = statusText,
+        onOpenDetail = {
+            onDetailTargetPlaying(true)
+            onAlignArchiveToPlaying()
+            onIsDetail(true)
+            controller.targetDetailMode = true
+        },
+        onOpenLyrics = onOpenLyrics,
+        onPrev = { onStepPlayback(-1) },
+        onTogglePlay = {
+            if (audioPlayer.isPlaying) {
+                audioPlayer.togglePlayPause()
+            } else if (currentTrackTitle == "等待音轨" || durationMs == 0L) {
+                onLoadAndPlayTrack(selectedIdx, true)
+            } else {
+                audioPlayer.togglePlayPause()
+            }
+        },
+        onNext = { onStepPlayback(1) },
+        onCycleMode = { onPlaybackMode(playbackMode.next()) },
+        onToggleLike = { currentTrack?.let(onToggleLike) },
+        onOpenQueue = onShowQueue,
+        onSeekTo = { ms ->
+            audioPlayer.seekTo(ms)
+            onPositionMs(ms)
+        },
+    )
+}
+
 /** 歌词页 UI 宿主。 */
 @Composable
 private fun LyricsPageHost(
@@ -3996,6 +4184,7 @@ private fun LyricsPageHost(
     onAdjustLyricOffset: (Long) -> Unit,
     onRefetchLyrics: () -> Unit,
     onShowLyricsPage: (Boolean) -> Unit,
+    wideDrawChrome: Boolean = false,
 ) {
     val lyricsTrack = currentPlayingTrack ?: detailTrack
     LyricsPage(
@@ -4045,6 +4234,7 @@ private fun LyricsPageHost(
         onResetOffset = { onAdjustLyricOffset(-lyricOffsetMs) },
         onRefetchLyrics = { onRefetchLyrics() },
         onCycleLyricSource = {},
+        wideDrawChrome = wideDrawChrome,
     )
 }
 

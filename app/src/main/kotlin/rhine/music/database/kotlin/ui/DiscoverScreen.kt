@@ -179,8 +179,10 @@ fun DiscoverScreen(
     onSelectTool: (DiscoverTool) -> Unit,
     onSelectCategory: (DiscoverCategory) -> Unit,
     onLoadMore: () -> Unit,
+    wideModal: WideModalInfo? = null,
     modifier: Modifier = Modifier,
 ) {
+    WideModalBox(wideModal, colors, fonts) {
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
@@ -192,8 +194,8 @@ fun DiscoverScreen(
         val selectedToolIds = tools.filter { it.id == "categories" && categoryPicker }.map { it.id }.toSet()
 
         Column(modifier = Modifier.fillMaxSize()) {
-            // 页眉固定，不随内容滚动（上游 terminal 页的固定页眉）。
-            DiscoverTerminalHeader(title, colors, fonts, m)
+            // 页眉固定，不随内容滚动（上游 terminal 页的固定页眉）。横屏弹层里由弹层页眉取代。
+            if (wideModal == null) DiscoverTerminalHeader(title, colors, fonts, m)
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -259,6 +261,7 @@ fun DiscoverScreen(
                 }
             }
         }
+    }
     }
 }
 

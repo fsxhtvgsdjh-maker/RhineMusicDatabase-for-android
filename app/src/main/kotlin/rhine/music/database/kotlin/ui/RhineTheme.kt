@@ -1,5 +1,6 @@
 package rhine.music.database.kotlin.ui
 
+import android.content.res.Configuration
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -26,6 +28,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -42,6 +45,19 @@ val RhineLikeFailRed = Color(0xFFE5484D)
 
 /** 界面整体缩放倍率：dp 尺寸走 LocalDensity，393 设计稿的 unit 再乘这个值。 */
 val LocalUiScale = staticCompositionLocalOf { 1f }
+
+/** 当前是否横屏（按屏幕方向判断，不受界面缩放影响）。 */
+@Composable
+fun isLandscapeUi(): Boolean =
+    LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+/**
+ * 横屏宽屏舞台：参考原项目桌面 / iPad 布局，设计稿高 1080 单位，
+ * 宽度随屏幕宽高比变化（16:9 → 1920，4:3 → 1440）；unit = 屏幕高度 dp / 1080。
+ */
+class WideStage(val unit: Float, val width: Float)
+
+val LocalWideStage = compositionLocalOf<WideStage?> { null }
 
 @Immutable
 data class RhineColors(

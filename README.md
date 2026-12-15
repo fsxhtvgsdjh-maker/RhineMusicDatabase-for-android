@@ -1,15 +1,15 @@
 # RMDKOTLIN · RHINE MUSIC DATABASE for Android
 
-**基于莱茵生命终端的音乐面板 · Android 竖屏 · 纯 Kotlin + Jetpack Compose 重写版**
+**基于莱茵生命终端的音乐面板 · Android 竖屏 / 横屏 · 纯 Kotlin + Jetpack Compose 重写版**
 
 > [!NOTE]
-> **上游来源**：本项目基于 **[MikeQu223/Rhine-Music-Database](https://github.com/MikeQu223/Rhine-Music-Database)**（`v1.3.25`）针对 **Android 手机竖屏**重写与增强，包名 `com.rmdkotlin.app`。仓库完整保留原项目 [MIT License](LICENSE) 与相关参考项目版权声明；Windows / macOS / Linux / iOS 原版请前往上游仓库获取。
+> **上游来源**：本项目基于 **[MikeQu223/Rhine-Music-Database](https://github.com/MikeQu223/Rhine-Music-Database)**（`v1.3.25`）针对 **Android 手机竖屏 / 横屏**重写与增强，包名 `com.rmdkotlin.app`。仓库完整保留原项目 [MIT License](LICENSE) 与相关参考项目版权声明；Windows / macOS / Linux / iOS 原版请前往上游仓库获取。
 >
 > **仓库布局**：仓库根就是 Kotlin 安卓工程（`app/`、`build.gradle.kts`、`settings.gradle.kts`、`gradlew`），克隆后直接构建。上游 Qt 6 / QML / C++ 实现已整体收进 [`legacy-qt/`](legacy-qt/)（历史发布线 `RMD4A.V1.3.33`），仅作对照与资源来源，不再参与构建。
 >
 > 本仓库**不包含**第三方音源插件目录（`legacy-qt/MusicBridge/local-plugins/`）；Releases 发布的都是面向 **Android `arm64-v8a`** 实机验证过的正式签名 APK。
 
-本项目是对《明日方舟》特别映像「莱茵生命：访问」终端界面的非官方复刻。界面为 Jetpack Compose，3D 资料库存档为 OpenGL ES 3.0，音频走 Media3 / ExoPlayer。运行在 **Android 9 及以上（`arm64-v8a`，`minSdk 28`）**。
+本项目是对《明日方舟》特别映像「莱茵生命：访问」终端界面的非官方复刻。界面为 Jetpack Compose，3D 资料库存档为 OpenGL ES 3.0，音频走 Media3 / ExoPlayer。运行在 **Android 9 及以上（`arm64-v8a`，`minSdk 28`）**；支持竖屏与横屏，横屏按原项目 iPad / 桌面宽屏布局排布。
 
 六个音源：**网易云 / QQ / 酷狗 / 波点 / 塞壬唱片 / 本地音乐**。四个在线音源协议均为纯 Kotlin 实现，逐接口对标上游插件，运行时不依赖 Node.js。**音质与可播范围取决于账号权限；下载仅限单曲手动缓存与导出，不含批量解析或去 DRM。**
 
@@ -19,7 +19,7 @@
 
 ## 实机预览
 
-Android 竖屏实机截图（`Assets/previews/`）：
+Android 实机截图（竖屏）：
 
 <table>
   <tr>
@@ -52,7 +52,7 @@ Android 竖屏实机截图（`Assets/previews/`）：
 
 ## 下载与安装
 
-前往 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载最新的 `RMDKOTLIN.V3.5-android-arm64-v8a-signed.apk` 侧载安装。
+前往 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载最新的 `RMDKOTLIN.V3.6-android-arm64-v8a-signed.apk` 侧载安装。
 
 - **系统要求**：Android 9.0（API 28）及以上、`arm64-v8a`、OpenGL ES 3.0+。
 - **音频后端**：Media3 / ExoPlayer 1.5.1；`RhineMediaService` 前台媒体服务维护通知栏、锁屏元数据与音频焦点调度。
@@ -112,7 +112,7 @@ Android 竖屏实机截图（`Assets/previews/`）：
 
 ### 界面与系统
 
-- [x] 竖屏 3D 光盘盒 / 唱片 / 资料库交互，莱茵与透明两套场景主题
+- [x] 竖屏 / 横屏 3D 光盘盒 / 唱片 / 资料库交互，莱茵与透明两套场景主题；横屏按原项目 iPad 宽屏布局（右栏档案卡、通栏播放条、居中弹层页）
 - [x] 资料库栏位可配置（第 1~4 栏与搜索栏内容），每个栏位对应 3D 机架上一栏
 - [x] 设置二级菜单（12 个分类）与三级浮层，系统返回键逐级回退
 - [x] 界面大小无级调节（70%–150%）、CD 盒正面图集高低分辨率
@@ -168,7 +168,17 @@ Qt 实现收在 `legacy-qt/`，**当前布局下无法直接构建**：`CMakeLis
 
 完整逐版记录见 [HANDOVER.md](HANDOVER.md)。近期：
 
-### `V3.5`（当前发布版）
+### `V3.6`（当前发布版）
+
+- **横屏适配（参考原项目 iPad / 桌面宽屏布局）**：清单方向由 `sensorPortrait` 改为 `fullSensor`；横屏按原项目 1080 高舞台坐标系重排：
+  - 资料库：左侧 3D 场景 + 歌单名 / 播放全部 / 大序号与 ↑↓ 选曲 / 来源切换，右栏当前曲目信息与「查看歌曲详情 →」，顶部 发现音乐 / 音乐检索 / 设置 导航，底部通栏播放条（封面、进度时间、传输、词、模式、输出与队列）。
+  - 发现 / 搜索 / 设置：改为居中弹层卡片（页眉 + `← 返回` + 标题副标题），背后场景压暗，底部播放条保留。
+  - 详情：右侧档案卡（主 / 次操作行、2×2 信息栅格、歌曲百科 / 专辑信息 / 同专辑曲目 / 评论 标签页、缓存 / 模式 / 队列底行），左侧品牌、`← 返回资料库`、曲目 ID 与「歌词 →」。
+  - 歌词：右侧歌词面板（标题 / 关闭 / 34 号大字歌词 / 歌词偏移 / 回到当前句），左侧 3D 场景与档案信息；从详情进入歌词时自动补品牌与页脚。
+  - 横屏统一沉浸式隐藏系统栏；竖屏布局与行为保持不变。
+- 兼容 V3.5 的全部内容（见下）。
+
+### `V3.5`
 
 - **TAA 增加轻量锐化**：TAA 解析后追加一遍对比度自适应锐化（复用 FSR 的 RCAS，强度 50% 档），抵消时域累积带来的轻微发软；静止场景 TAA 相对「关闭」的锐度比从 0.94 回到 0.96–0.97。
 - **其余抗锯齿模式的边缘闪烁**：`FXAA` 改为按上游移植的完整 FXAA 3.11（LDR 阶段独立 pass，替换原来的 5 点对角平均近似）；`FSR` 在 EASU / RCAS 前加 FXAA 预滤波（100% 渲染比例下也有抗锯齿）；`SSAA` 降采样后再过 FXAA 抹平 125% 等低倍率的残余阶梯。
