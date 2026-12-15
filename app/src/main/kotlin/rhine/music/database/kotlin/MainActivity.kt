@@ -79,6 +79,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -163,6 +164,8 @@ import rhine.music.database.kotlin.ui.DetailSheet
 import rhine.music.database.kotlin.ui.LyricsPage
 import rhine.music.database.kotlin.ui.DiscoverCategory
 import rhine.music.database.kotlin.ui.DiscoverEntry
+import rhine.music.database.kotlin.ui.DiscoverEntryKind
+import rhine.music.database.kotlin.ui.CompactOverviewHud
 import rhine.music.database.kotlin.ui.DiscoverScreen
 import rhine.music.database.kotlin.ui.DiscoverTab
 import rhine.music.database.kotlin.ui.DiscoverTool
@@ -191,6 +194,7 @@ import rhine.music.database.kotlin.ui.LocalWideStage
 import rhine.music.database.kotlin.ui.WideModalInfo
 import rhine.music.database.kotlin.ui.WideStage
 import rhine.music.database.kotlin.ui.WideArchiveHud
+import rhine.music.database.kotlin.ui.WideOverviewHud
 import rhine.music.database.kotlin.ui.WidePlayerBar
 import rhine.music.database.kotlin.ui.isLandscapeUi
 import rhine.music.database.kotlin.ui.isLandscapeUi
@@ -359,6 +363,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
 
     var neteaseDailyTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
     var neteaseRadarTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
+    var neteaseRadarTitle by remember { mutableStateOf("") }
     var neteaseMyPlaylistTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
     var neteaseSubPlaylistTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
     var neteaseAlbumTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
@@ -442,20 +447,24 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         // 队列顶部的「收藏来源歌单」：只有从歌单打开的栏（custom:<平台>:pl:<id>）才有来源。
         val parts = key.split(":")
         val fromPlaylist = parts.size >= 4 && parts[0] == "custom" && parts[2] == "pl"
+        val fromAlbum = parts.size >= 4 && parts[0] == "custom" && parts[2] == "album"
         setPlaylistContext(fromPlaylist)
-        if (fromPlaylist) {
-            // 播放歌单就落在「当前歌单」栏：搜索栏直接换成它，设为隐藏时临时补出这一栏。
+        if (fromPlaylist || fromAlbum) {
+            // 播放歌单 / 专辑都落在「当前歌单」栏：搜索栏直接换成它，设为隐藏时临时补出这一栏。
             revealPlaylistSlot = true
             val nextSlotMode = searchSlotModeOnPlaylistLoad(settings.searchSlotMode)
             if (nextSlotMode != settings.searchSlotMode) {
                 updateSettings { it.copy(searchSlotMode = nextSlotMode) }
             }
+        }
+        if (fromPlaylist) {
             PlaylistFavorite.setQueueSource(MusicPlatform.fromId(parts[1]), parts[3], title, accountPlaylist)
             PlaylistCatalog.setCurrentKeys(tracks.map { it.cacheKey }.toSet())
             if (announce) settingsBanner = "已载入歌单「" + title + "」"
         } else {
             PlaylistFavorite.clearQueueSource()
-            PlaylistCatalog.setCurrentKeys(emptySet())
+            PlaylistCatalog.setCurrentKeys(if (fromAlbum) tracks.map { it.cacheKey }.toSet() else emptySet())
+            if (fromAlbum && announce) settingsBanner = "已载入专辑「" + title + "」"
         }
     }
 
@@ -507,6 +516,11 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
 
     var activeNavTab by remember { mutableStateOf(MainNavTab.ARCHIVE) }
     var selectedIdx by remember { mutableIntStateOf(0) }
+    var archiveOverviewActive by remember { mutableStateOf(false) }
+    var collectionOverview by remember { mutableStateOf<CollectionOverviewState?>(null) }
+    var discoverStartTab by remember { mutableStateOf<String?>(null) }
+    var archiveDirectoryRequest by remember { mutableIntStateOf(0) }
+    var archiveDirectoryKind by remember { mutableStateOf<String?>(null) }
     var isDetail by remember { mutableStateOf(false) }
     var detailTargetPlaying by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
@@ -529,6 +543,11 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         }
         selectedIdx = 0
         controller.selectTrack(0)
+        archiveDirectoryKind = when (tab.dataSource) {
+            "my_playlists", "sub_playlists", "albums" -> tab.dataSource
+            else -> null
+        }
+        if (archiveDirectoryKind != null) archiveDirectoryRequest++
     }
 
     var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -667,6 +686,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         controller.setDynamicResolution(settings.dynamicResolution)
         glViewRef?.renderer?.let { r ->
             r.renderScalePercent = settings.renderScalePercent
+            r.motionResolutionPercent = settings.dynamicResolutionPercent
             r.aaMode = settings.aaMode
             r.aaScalePercent = settings.aaScalePercent
             r.fsrSharpnessPercent = settings.fsrSharpnessPercent
@@ -882,14 +902,24 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     }
     // 3D 场景栏位：资料库每个可见选项固定对应一栏（按 Qt 栏号排序：搜索 0 / 喜欢 1 / 每日 2 / 雷达 3 / 专辑 4），
     // 自定义歌单作为额外一栏追加在末尾。切换选项时镜头移到该选项的栏，不再是「访问过才有栏」。
+    val concreteRadarTitle = neteaseRadarTitle.takeIf {
+        settings.platform == MusicPlatform.NETEASE && it.isNotBlank()
+    }
     val sceneColumns: List<SceneColumn> = buildList {
         visibleArchiveTabs.sortedBy { it.key.archiveLane }.forEach { tab ->
             add(
                 SceneColumn(
                     key = "tab:" + settings.platform.id + ":" + tab.key,
-                    title = tab.title + " · " + settings.platform.displayName,
+                    title = if (tab.dataSource == "radar" && concreteRadarTitle != null) {
+                        concreteRadarTitle + " · " + settings.platform.displayName
+                    } else {
+                        tab.title + " · " + settings.platform.displayName
+                    },
                     tracks = tracksForTab(tab),
                     tabKey = tab.key,
+                    isAlbum = tab.dataSource == "albums",
+                    folder = tab.dataSource == "albums" || tab.dataSource == "my_playlists" ||
+                        tab.dataSource == "sub_playlists",
                 ),
             )
         }
@@ -905,7 +935,13 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             )
         }
     }
-    val columnSpecs = sceneColumns.map { SceneColumnSpec(it.key, it.title, it.tracks.size) }
+    // 俯瞰标签只展示栏位本名（对齐上游 ArchiveHudLabel：平台由页头统一标注，不重复进标题）。
+    val platformTitleSuffix = " · " + settings.platform.displayName
+    val columnSpecs = sceneColumns.map {
+        SceneColumnSpec(
+            it.key, it.title.removeSuffix(platformTitleSuffix), it.tracks.size, it.isAlbum, it.folder,
+        )
+    }
 
     /**
      * 让资料库栏对齐「正在播放」的曲目（从播放条进详情页时调用）。
@@ -1046,7 +1082,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     /** 各平台播放直链解析（播放与手动缓存共用）。 */
     suspend fun resolvePlaybackFor(track: MusicTrack): ResolvedPlaybackSource? = when (track.platform) {
         MusicPlatform.LOCAL -> null
-        MusicPlatform.SIREN -> sirenClient.resolveTrack(track)
+        MusicPlatform.SIREN -> sirenClient.resolvePlaybackSource(track)
         MusicPlatform.NETEASE -> neteaseClient.resolvePlayback(track, settings.soundQuality)
         MusicPlatform.QQ -> qqClient.resolvePlayback(track, settings.soundQuality)
         MusicPlatform.KUGOU -> kugouClient.resolvePlayback(track, settings.soundQuality)
@@ -1203,7 +1239,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             val stalePlay = { playToken >= 0 && playToken != playSeq.get() }
             val staleLyrics = { lyricToken >= 0 && lyricToken != lyricSeq.get() }
             runCatching {
-                var coverBmp = fetchTrackCoverBitmap(track)
+                // 封面是独立网络请求：与直链解析并行，避免封面下载拖慢起播（塞壬封面较大时尤其明显）。
+                val coverTask = async { fetchTrackCoverBitmap(track) }
                 // 手动缓存命中（当前音质档）：离线也能播，不再依赖在线解析。
                 val cachedHit = cachedEntryFor(track)
                 var resolved = if (cachedHit != null) null else resolvePlaybackFor(track)
@@ -1240,6 +1277,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     }
                 }
 
+                var coverBmp = coverTask.await()
                 if (coverBmp == null && resolved?.coverUrl?.isNotEmpty() == true) {
                     coverBmp = downloadScaledCover(resolved.coverUrl)
                     if (coverBmp != null) coverCache.put(track.cacheKey, coverBmp)
@@ -1266,7 +1304,12 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     val onlineDoc = resolved?.lyrics
                     val doc = onlineDoc ?: lyricsCache.load(track.cacheKey) ?: LyricDocument.EMPTY
                     currentLyricDoc = doc
-                    lyricMessage = if (doc.lines.isEmpty()) "暂无歌词 / 纯音乐" else null
+                    lyricMessage = when {
+                        doc.lines.isNotEmpty() -> null
+                        // 塞壬起播不再等待歌词下载：先显示加载中，播放在后台补词。
+                        track.platform == MusicPlatform.SIREN -> "歌词加载中…"
+                        else -> "暂无歌词 / 纯音乐"
+                    }
                     lyricOffsetMs = lyricOffsetStore.get(track.cacheKey)
                     if (onlineDoc != null && onlineDoc.lines.isNotEmpty()) {
                         lyricsCache.save(track.cacheKey, onlineDoc)
@@ -1302,6 +1345,23 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     playHistory = historyStore.playHistory()
                 } else if (autoPlay && !stalePlay()) {
                     Log.w("RhinePlayback", "Empty streamUrl for ${track.platform}: ${track.title} (${track.id})")
+                }
+
+                // 塞壬：播放已启动后再补歌词，不占用起播等待时间（详情与歌词文本均有缓存）。
+                if (autoPlay && track.platform == MusicPlatform.SIREN && !staleLyrics() &&
+                    currentLyricDoc.lines.isEmpty()
+                ) {
+                    scope.launch {
+                        val doc = runCatching { sirenClient.fetchLyrics(track) }.getOrNull()
+                        if (staleLyrics()) return@launch
+                        if (doc == null) {
+                            lyricMessage = "歌词暂不可用，点击重试"
+                        } else {
+                            currentLyricDoc = doc
+                            lyricMessage = if (doc.lines.isEmpty()) "暂无歌词 / 纯音乐" else null
+                            if (doc.lines.isNotEmpty()) lyricsCache.save(track.cacheKey, doc)
+                        }
+                    }
                 }
             }.onFailure { err ->
                 Log.w("RhinePlayback", "resolvePlayback failed for ${track.platform}: ${track.title}", err)
@@ -1511,6 +1571,229 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             } else {
                 settingsBanner = "歌单「${playlist.title}」暂无可播曲目"
             }
+        }
+    }
+
+    /** 收藏歌单 / 我的歌单 / 专辑目录：供「选择专辑」俯瞰场景使用的条目列表。 */
+    suspend fun loadArchiveDirectoryEntries(kind: String): List<DiscoverEntry> = when (kind) {
+        "my_playlists", "sub_playlists" -> {
+            val subscribed = kind == "sub_playlists"
+            val fetched = when (settings.platform) {
+                MusicPlatform.NETEASE -> settings.neteaseAccount?.uid?.takeIf { it > 0L }?.let { uid ->
+                    runCatching { neteaseClient.fetchUserPlaylists(uid, subscribed = subscribed) }.getOrDefault(emptyList())
+                } ?: emptyList()
+                MusicPlatform.QQ -> runCatching {
+                    if (subscribed) qqClient.fetchFavedPlaylists() else qqClient.fetchCreatedPlaylists()
+                }.getOrDefault(emptyList())
+                MusicPlatform.KUGOU -> runCatching {
+                    kugouClient.fetchCloudPlaylists().filter { it.collected == subscribed }.map { it.toSummary() }
+                }.getOrDefault(emptyList())
+                MusicPlatform.BODIAN -> runCatching {
+                    if (subscribed) bodianClient.fetchFavedPlaylists() else bodianClient.fetchCreatedPlaylists()
+                }.getOrDefault(emptyList())
+                else -> emptyList()
+            }
+            val fallback = myPlaylists.filter { if (subscribed) it.subscribed else !it.subscribed }
+            fetched.ifEmpty { fallback }.toDiscoverEntries()
+        }
+        "albums" -> when (settings.platform) {
+            MusicPlatform.NETEASE -> runCatching { neteaseClient.fetchNewAlbums(page = 1, pageSize = 30) }.getOrDefault(emptyList()).toDiscoverAlbumEntries()
+            MusicPlatform.KUGOU -> runCatching { kugouClient.fetchNewAlbums() }.getOrDefault(emptyList()).toDiscoverAlbumEntries()
+            else -> emptyList()
+        }
+        else -> emptyList()
+    }
+
+    fun openCollectionOverview(entries: List<DiscoverEntry>, sourceTab: String? = null): Boolean {
+        // 只选具体歌单/专辑：目录聚合行（没有实际 playlist/album 对象）不进入俯瞰。
+        val collections = entries.filter {
+            (it.kind == DiscoverEntryKind.PLAYLIST && it.playlist != null) ||
+                (it.kind == DiscoverEntryKind.ALBUM && it.album != null)
+        }
+        if (collections.size < 2 || controller.overviewActive) return false
+        if (archiveOverviewActive) {
+            archiveOverviewActive = false
+            controller.cancelOverview()
+        }
+        val specs = collections.map { entry ->
+            val count = (entry.playlist?.trackCount ?: entry.album?.trackCount ?: 1).coerceAtLeast(1)
+            SceneColumnSpec("overview:${entry.key}", entry.title, count, entry.kind == DiscoverEntryKind.ALBUM)
+        }
+        if (!controller.openDatasetOverview(specs)) return false
+        collectionOverview = CollectionOverviewState(collections, sourceTab)
+        return true
+    }
+
+    fun openCollectionEntry(entry: DiscoverEntry) {
+        val playlist = entry.playlist
+        val album = entry.album
+        when {
+            playlist != null -> scope.launch {
+                val fetched = runCatching {
+                    fetchPlaylistTracksOf(playlist, neteaseClient, qqClient, kugouClient, bodianClient)
+                }.getOrDefault(emptyList())
+                val tracks = if (settings.playlistTrackOrder == PlaylistTrackOrder.DESC) fetched.reversed() else fetched
+                if (tracks.isEmpty()) {
+                    settingsBanner = "歌单「${playlist.title}」暂无可播曲目"
+                    return@launch
+                }
+                openCustomColumn(
+                    tracks,
+                    "custom:${playlist.platform.id}:pl:${playlist.id}",
+                    playlist.title,
+                    playlist.accountPlaylist,
+                )
+                activeArchiveKey = archiveSlotAfterPlaylistLoad()
+                selectedIdx = 0
+                controller.selectTrack(0)
+                activeNavTab = MainNavTab.ARCHIVE
+                loadAndPlayTrack(0, true, overrideList = tracks)
+            }
+            album != null -> scope.launch {
+                val tracks = runCatching { musicSource.fetchAlbumTracks(album.id) }.getOrDefault(emptyList())
+                if (tracks.isEmpty()) {
+                    settingsBanner = "专辑「${album.title}」暂无可播曲目"
+                    return@launch
+                }
+                openCustomColumn(
+                    tracks,
+                    "custom:${album.platform.id}:album:${album.id}",
+                    album.title,
+                )
+                activeArchiveKey = archiveSlotAfterPlaylistLoad()
+                selectedIdx = 0
+                controller.selectTrack(0)
+                activeNavTab = MainNavTab.ARCHIVE
+                loadAndPlayTrack(0, true, overrideList = tracks)
+            }
+        }
+    }
+
+    fun cancelCollectionOverview() {
+        val state = collectionOverview ?: return
+        collectionOverview = null
+        controller.cancelOverview()
+        if (state.sourceTab != null) {
+            discoverStartTab = state.sourceTab
+            activeNavTab = MainNavTab.DISCOVER
+        } else {
+            activeNavTab = MainNavTab.ARCHIVE
+        }
+    }
+
+    fun confirmCollectionOverview(columnKey: String, @Suppress("UNUSED_PARAMETER") trackIndex: Int) {
+        val state = collectionOverview ?: return
+        collectionOverview = null
+        val entry = state.entries.firstOrNull { "overview:${it.key}" == columnKey } ?: return
+        openCollectionEntry(entry)
+    }
+
+    /**
+     * 「切换专辑」俯瞰的数据源：把目录展开成具体歌单（我的 / 收藏 / 私人雷达），
+     * 直接显示「云村村民…」这类歌单名，而不是「雷达歌单」「我的收藏」这类目录名。
+     */
+    suspend fun loadArchiveOverviewPlaylists(): List<DiscoverEntry> {
+        val lists = mutableListOf<MusicPlaylistSummary>()
+        when (settings.platform) {
+            MusicPlatform.NETEASE -> settings.neteaseAccount?.let { acc ->
+                runCatching { neteaseClient.fetchUserPlaylists(acc.uid) }.getOrNull()?.let { lists += it }
+            }
+            MusicPlatform.QQ -> {
+                runCatching { qqClient.fetchCreatedPlaylists() }.getOrNull()?.let { lists += it }
+                runCatching { qqClient.fetchFavedPlaylists() }.getOrNull()?.let { lists += it }
+            }
+            MusicPlatform.KUGOU -> runCatching {
+                kugouClient.fetchCloudPlaylists().map { it.toSummary() }
+            }.getOrNull()?.let { lists += it }
+            MusicPlatform.BODIAN -> {
+                runCatching { bodianClient.fetchCreatedPlaylists() }.getOrNull()?.let { lists += it }
+                runCatching { bodianClient.fetchFavedPlaylists() }.getOrNull()?.let { lists += it }
+            }
+            else -> Unit
+        }
+        if (settings.platform == MusicPlatform.NETEASE) lists += neteasePlaylists
+        val entries = (lists.toDiscoverEntries() + myPlaylists.toDiscoverEntries())
+            .filter { it.playlist != null }
+            .distinctBy { "${it.playlist?.platform?.id}:${it.playlist?.id}" }
+        return entries
+    }
+
+    /** 已有内存数据的俯瞰候选：雷达个性化歌单 + 账号歌单，无需等待网络。 */
+    fun cachedArchiveOverviewPlaylists(): List<DiscoverEntry> {
+        val lists = mutableListOf<MusicPlaylistSummary>()
+        lists += myPlaylists
+        if (settings.platform == MusicPlatform.NETEASE) lists += neteasePlaylists
+        return lists.toDiscoverEntries()
+            .filter { it.playlist != null }
+            .distinctBy { "${it.playlist?.platform?.id}:${it.playlist?.id}" }
+    }
+
+    /** 打开「选择专辑」俯瞰：优先具体歌单，取不到时退回资料库栏位俯瞰。 */
+    fun openArchiveCollectionOverview() {
+        if (collectionOverview != null || controller.overviewActive || isDetail || showLyricsPage) return
+        val cached = cachedArchiveOverviewPlaylists()
+        if (cached.size >= 2 && openCollectionOverview(cached, sourceTab = null)) {
+            uiSounds.playSurfaceOpen()
+            return
+        }
+        scope.launch {
+            settingsBanner = "正在读取歌单列表…"
+            val entries = runCatching { loadArchiveOverviewPlaylists() }.getOrDefault(emptyList())
+            if (entries.size >= 2 && openCollectionOverview(entries, sourceTab = null)) {
+                uiSounds.playSurfaceOpen()
+                return@launch
+            }
+            settingsBanner = ""
+            // 离线或没有歌单目录时退回资料库栏位俯瞰（旧行为）。
+            if (wideNow && controller.openOverview()) {
+                archiveOverviewActive = true
+                uiSounds.playSurfaceOpen()
+            }
+        }
+    }
+
+    LaunchedEffect(archiveDirectoryRequest) {
+        val request = archiveDirectoryRequest
+        if (request == 0) return@LaunchedEffect
+        val kind = archiveDirectoryKind ?: return@LaunchedEffect
+        val entries = runCatching { loadArchiveDirectoryEntries(kind) }.getOrDefault(emptyList())
+        if (request != archiveDirectoryRequest) return@LaunchedEffect
+        if (settings.autoCollectionOverview && collectionOverview == null && !isDetail && !showLyricsPage &&
+            entries.count { it.kind != DiscoverEntryKind.SONG } >= 2
+        ) {
+            openCollectionOverview(entries, sourceTab = null)
+        }
+    }
+
+    LaunchedEffect(collectionOverview) {
+        val state = collectionOverview ?: return@LaunchedEffect
+        var lastKey: String? = null
+        while (true) {
+            val key = controller.overviewSelectedKey()
+            if (key != null && key != lastKey) {
+                lastKey = key
+                val entry = state.entries.firstOrNull { "overview:${it.key}" == key }
+                if (entry != null) {
+                    val coverId = controller.coverId(key, 0)
+                    if (coverId >= 0) {
+                        glViewRef?.renderer?.setLabelForId(
+                            coverId,
+                            entry.title,
+                            entry.artist.ifBlank { entry.kind.fallback },
+                            "MUSIC",
+                            entry.key,
+                        )
+                        val url = entry.coverUrl
+                        if (url.isNotBlank()) {
+                            val bmp = withContext(Dispatchers.IO) {
+                                runCatching { downloadCoverBitmap(coverHttp, url, 512) }.getOrNull()
+                            }
+                            if (bmp != null) glViewRef?.renderer?.setCoverForId(coverId, bmp)
+                        }
+                    }
+                }
+            }
+            delay(140L)
         }
     }
 
@@ -1804,8 +2087,9 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     played++
                     if (!started && played >= 3) {
                         started = neteaseClient.submitPlayState(track.id, session, 0)
-                        // 起播明细与 relay 各自独立：明细失败不影响播放状态上报。
-                        plvSent = neteaseClient.reportListenStart(song, source, startedAtSec)
+                        // relay / 明细 / 打卡三条链路互相独立：任何一条慢请求都不能堵住另外两条。
+                        scope.launch { plvSent = neteaseClient.reportListenStart(song, source, startedAtSec) }
+                        scope.launch { neteaseClient.reportScrobbleStart(track.id, source.id) }
                     }
                     if (started && played - lastSent >= 30) {
                         lastSent = played
@@ -1813,21 +2097,27 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     }
                 }
             } finally {
-                if (started) {
+                if (played >= 3) {
                     withContext(NonCancellable) {
-                        neteaseClient.submitPlayState(track.id, session, played)
-                        // 上游要求先有 _plv 才结算 _pld；起播明细没成功就补一次。
-                        if (!plvSent) {
-                            plvSent = neteaseClient.reportListenStart(song, source, startedAtSec)
-                        }
-                        if (plvSent) {
-                            neteaseClient.reportListenFinish(
-                                song = song,
-                                source = source,
-                                playedSec = played,
-                                endAtSec = System.currentTimeMillis() / 1000L,
-                                ended = false,
-                            )
+                        if (started) neteaseClient.submitPlayState(track.id, session, played)
+                    }
+                    // 听歌时长入库：按真实播放秒数提交 play 打卡（独立于 relay / NCBL 成败）。
+                    scope.launch { neteaseClient.reportScrobblePlay(track.id, source.id, played) }
+                    if (started) {
+                        scope.launch {
+                            // 上游要求先有 _plv 才结算 _pld；起播明细没成功就补一次。
+                            if (!plvSent) {
+                                plvSent = neteaseClient.reportListenStart(song, source, startedAtSec)
+                            }
+                            if (plvSent) {
+                                neteaseClient.reportListenFinish(
+                                    song = song,
+                                    source = source,
+                                    playedSec = played,
+                                    endAtSec = System.currentTimeMillis() / 1000L,
+                                    ended = false,
+                                )
+                            }
                         }
                     }
                 }
@@ -1922,7 +2212,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     /** 逐平台取歌词文档（本地歌曲返回 null）；只走歌词接口，不触发播放地址解析（避免「重新查找歌词」带副作用）。 */
     suspend fun fetchLyricsForPlatform(track: MusicTrack): LyricDocument? = when (track.platform) {
         MusicPlatform.NETEASE -> neteaseClient.fetchLyrics(track.id)
-        MusicPlatform.SIREN -> sirenClient.resolveTrack(track).lyrics
+        MusicPlatform.SIREN -> sirenClient.fetchLyrics(track)
         MusicPlatform.QQ -> qqClient.fetchLyricDocument(track.id)
         MusicPlatform.KUGOU -> {
             val hash = track.id.lowercase()
@@ -2082,6 +2372,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     if (pls.isNotEmpty()) {
                         neteasePlaylists = pls
                         pls.firstOrNull()?.let { radarPl ->
+                            neteaseRadarTitle = radarPl.title
                             val radar = runCatching { neteaseClient.fetchPlaylistTracks(radarPl.id) }.getOrDefault(emptyList())
                             if (radar.isNotEmpty()) neteaseRadarTracks = radar.take(30)
                         }
@@ -2367,6 +2658,12 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 loadAndPlayTrack(idx, autoPlay = true, overrideList = column.tracks)
             }
         }
+        controller.onOverviewOpened = {
+            archiveOverviewActive = true
+        }
+        controller.onOverviewHold = {
+            mainHandler.post { openArchiveCollectionOverview() }
+        }
         onDispose {
             audioPlayer.release()
             uiSounds.release()
@@ -2478,7 +2775,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     LaunchedEffect(columnSpecs, currentColumnKey, selectedIdx, coverGeneration) {
         activeColumnKey = currentColumnKey
         controller.syncColumns(columnSpecs, currentColumnKey)
-        if (!controller.isUserScrolling) {
+        if (!controller.isUserScrolling && !controller.overviewActive) {
             controller.selectTrack(selectedIdx)
         }
         // 预取推迟到选区稳定后：拖动时每跨一格都会重启本 effect，不推迟的话
@@ -2546,11 +2843,21 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     BackHandler(
         enabled = showCachedPage || showLoginOverlay || showPlatformPicker || showQueue || showComments ||
             playlistPickerTrack != null || showPlaylistManager || artistOverlay != null ||
-            albumOverlay != null || showInitOverlay || showLyricsPage || isDetail || activeNavTab != MainNavTab.ARCHIVE,
+            albumOverlay != null || showInitOverlay || showLyricsPage || isDetail || archiveOverviewActive ||
+            collectionOverview != null || activeNavTab != MainNavTab.ARCHIVE,
     ) {
         when {
             // 启动动画重播层是最顶层的整屏浮层，先于其它状态处理。
             showInitOverlay -> showInitOverlay = false
+            collectionOverview != null -> {
+                cancelCollectionOverview()
+                uiSounds.playSurfaceClose()
+            }
+            archiveOverviewActive -> {
+                archiveOverviewActive = false
+                controller.cancelOverview()
+                uiSounds.playSurfaceClose()
+            }
             showCachedPage -> {
                 showCachedPage = false
                 uiSounds.playSurfaceClose()
@@ -2629,6 +2936,20 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 }
                 withFrameNanos { }
             }
+        }
+    }
+
+    LaunchedEffect(isDetail, showLyricsPage) {
+        if (collectionOverview != null && (isDetail || showLyricsPage)) {
+            collectionOverview = null
+            controller.cancelOverview()
+        }
+    }
+
+    LaunchedEffect(isDetail, showLyricsPage, wideNow, activeNavTab) {
+        if (archiveOverviewActive && (isDetail || showLyricsPage || !wideNow || activeNavTab != MainNavTab.ARCHIVE)) {
+            archiveOverviewActive = false
+            controller.cancelOverview()
         }
     }
 
@@ -2785,7 +3106,55 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             }
         }
 
-        if (!(showLyricsPage && !wideNow) && detailUiProgress < 0.999f) {
+        if (collectionOverview != null) {
+            val overview = collectionOverview!!
+            if (wideStage != null) {
+                WideOverviewHud(
+                    colors = colors,
+                    fonts = fonts,
+                    stage = wideStage,
+                    controller = controller,
+                    onCancel = { cancelCollectionOverview() },
+                    onConfirm = { key, idx -> confirmCollectionOverview(key, idx) },
+                )
+            } else {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    CompactOverviewHud(
+                        colors = colors,
+                        fonts = fonts,
+                        controller = controller,
+                        onCancel = { cancelCollectionOverview() },
+                        onConfirm = { key, idx -> confirmCollectionOverview(key, idx) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    BottomPlayerHost(
+                        colors = colors, fonts = fonts, currentTrackTitle = currentTrackTitle, currentTrackSubtitle = currentTrackSubtitle, currentCoverBmp = currentCoverBmp,
+                        isPlaying = isPlaying, activeNavTab = activeNavTab,
+                        selectedIdx = selectedIdx, controller = controller, audioPlayer = audioPlayer, durationMs = durationMs,
+                        onDetailTargetPlaying = { value -> detailTargetPlaying = value },
+                        onAlignArchiveToPlaying = { alignArchiveToPlaying() },
+                        onIsDetail = { value ->
+                            if (value && collectionOverview != null) {
+                                collectionOverview = null
+                                controller.cancelOverview()
+                            }
+                            isDetail = value
+                        },
+                        onShowQueue = { showQueue = true },
+                        onActiveNavTab = { tab ->
+                            if (overview.sourceTab != null) discoverStartTab = overview.sourceTab
+                            collectionOverview = null
+                            controller.cancelOverview()
+                            activeNavTab = tab
+                        },
+                        onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) },
+                        onStepPlayback = { delta -> stepPlayback(delta) },
+                    )
+                }
+            }
+        }
+
+        if (collectionOverview == null && !(showLyricsPage && !wideNow) && detailUiProgress < 0.999f) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -2819,6 +3188,31 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                                     wideStage = wideStage,
                                     wideChromeOnly = showLyricsPage,
                                     onActiveNavTab = { tab -> activeNavTab = tab },
+                                    overviewActive = archiveOverviewActive,
+                                    onOpenOverview = { openArchiveCollectionOverview() },
+                                    onOverviewCancel = {
+                                        archiveOverviewActive = false
+                                        controller.cancelOverview()
+                                        uiSounds.playSurfaceClose()
+                                    },
+                                    onOverviewConfirm = { columnKey, trackIndex ->
+                                        archiveOverviewActive = false
+                                        val tab = visibleArchiveTabs.firstOrNull {
+                                            "tab:${settings.platform.id}:${it.key}" == columnKey
+                                        }
+                                        if (tab != null) {
+                                            activeArchiveKey = tab.key
+                                            when {
+                                                tab.dataSource == "current_playlist" -> Unit
+                                                tab.dataSource == "my_playlists" && settings.playlistContext -> Unit
+                                                searchSlotIsResults -> closeCustomColumn()
+                                                else -> parkCustomColumn()
+                                            }
+                                            val count = tracksForTab(tab).size
+                                            selectedIdx = trackIndex.coerceIn(0, (count - 1).coerceAtLeast(0))
+                                        }
+                                        uiSounds.playSurfaceOpen()
+                                    },
                                 )
                             }
 
@@ -2830,6 +3224,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                                     onActiveArchiveKey = { key -> activeArchiveKey = key }, onSelectedIdx = { idx -> selectedIdx = idx }, onActiveNavTab = { tab -> activeNavTab = tab },
                                     onCloseCustomColumn = { closeCustomColumn() }, onOpenCustomColumn = { tracks, key, title, account -> openCustomColumn(tracks, key, title, account) },
                                     onLoadAndPlayTrackIn = { idx, autoPlay, list -> loadAndPlayTrack(idx, autoPlay, overrideList = list) },
+                                    initialTab = discoverStartTab,
+                                    onCollectionOverview = { entries, tab -> openCollectionOverview(entries, tab) },
                                     wideModal = wideStage?.let { st ->
                                         WideModalInfo(st, "RHINE LAB / MUSIC DATABASE / MUSIC DIRECTORY", "发现音乐", "DISCOVER / 音乐档案与榜单") {
                                             activeNavTab = MainNavTab.ARCHIVE
@@ -2950,12 +3346,15 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         }
 
         if (showQueue) {
-            QueueOverlayHost(
-                colors = colors, fonts = fonts, archiveTracks = archiveTracks, selectedIdx = selectedIdx, playbackMode = settings.playbackMode, controller = controller,
-                onPlaybackMode = { value -> updateSettings { it.copy(playbackMode = value) } }, onSelectedIdx = { idx -> selectedIdx = idx },
-                onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) }, onShowQueue = { value -> showQueue = value },
-                onRemoveFromQueue = { idx -> removeFromQueue(idx) },
-            )
+            // 详情 UI 带 zIndex(1)：队列浮层必须显式抬到更高层，否则从详情页打开时会被面板遮住。
+            Box(modifier = Modifier.fillMaxSize().zIndex(2f)) {
+                QueueOverlayHost(
+                    colors = colors, fonts = fonts, archiveTracks = archiveTracks, selectedIdx = selectedIdx, playbackMode = settings.playbackMode, controller = controller,
+                    onPlaybackMode = { value -> updateSettings { it.copy(playbackMode = value) } }, onSelectedIdx = { idx -> selectedIdx = idx },
+                    onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) }, onShowQueue = { value -> showQueue = value },
+                    onRemoveFromQueue = { idx -> removeFromQueue(idx) },
+                )
+            }
         }
 
         if (showCachedPage) {
@@ -3293,8 +3692,23 @@ private fun ArchiveTabHost(
     wideStage: WideStage? = null,
     wideChromeOnly: Boolean = false,
     onActiveNavTab: (MainNavTab) -> Unit = {},
+    overviewActive: Boolean = false,
+    onOpenOverview: () -> Unit = {},
+    onOverviewCancel: () -> Unit = {},
+    onOverviewConfirm: (String, Int) -> Unit = { _, _ -> },
 ) {
     if (wideStage != null) {
+        if (overviewActive) {
+            WideOverviewHud(
+                colors = colors,
+                fonts = fonts,
+                stage = wideStage,
+                controller = controller,
+                onCancel = onOverviewCancel,
+                onConfirm = onOverviewConfirm,
+            )
+            return
+        }
         val tabIndex = visibleArchiveTabs.indexOfFirst { it.key == activeArchiveTab.key }.coerceAtLeast(0)
         val selectedTrack = archiveTracks.getOrNull(selectedIdx)
         WideArchiveHud(
@@ -3327,6 +3741,7 @@ private fun ArchiveTabHost(
             },
             onStepTrack = { delta -> controller.stepTrack(delta) },
             onOpenNavTab = onActiveNavTab,
+            onOpenOverview = onOpenOverview,
         )
         return
     }
@@ -3393,13 +3808,18 @@ private fun DiscoverTabHost(
     onOpenCustomColumn: (List<MusicTrack>, String, String, Boolean) -> Unit,
     onLoadAndPlayTrackIn: (Int, Boolean, List<MusicTrack>) -> Unit,
     wideModal: WideModalInfo? = null,
+    initialTab: String? = null,
+    onCollectionOverview: (List<DiscoverEntry>, String) -> Unit = { _, _ -> },
 ) {
     val platform = settings.platform
     /** 发现页网格封面单独缓存，避免挤掉播放封面。 */
     val coverCache = remember { LruCache<String, Bitmap>(48) }
     val loadCover: suspend (String) -> Bitmap? = { url -> downloadCoverBitmap(coverHttp, url, 256) }
     val tabs = remember(platform) { discoverTabsFor(platform) }
-    var selectedTab by remember(platform) { mutableStateOf(tabs.first().id) }
+    var selectedTab by remember(platform, initialTab) {
+        mutableStateOf(initialTab?.takeIf { id -> tabs.any { it.id == id } } ?: tabs.first().id)
+    }
+    var overviewRequestTab by remember(platform) { mutableStateOf<String?>(null) }
     var categoryPicker by remember(platform) { mutableStateOf(false) }
     var category by remember(platform) { mutableStateOf("全部") }
     var categoryNames by remember(platform) { mutableStateOf<List<String>>(emptyList()) }
@@ -3532,6 +3952,12 @@ private fun DiscoverTabHost(
             .toDiscoverTrackEntries()
         else -> currentFallbackTracks.toDiscoverTrackEntries()
     }
+    LaunchedEffect(selectedTab, remoteEntries, remoteLoading, overviewRequestTab) {
+        if (remoteLoading || overviewRequestTab != selectedTab) return@LaunchedEffect
+        val collections = remoteEntries.filter { it.kind != DiscoverEntryKind.SONG }
+        overviewRequestTab = null
+        if (settings.autoCollectionOverview && collections.size >= 2) onCollectionOverview(collections, selectedTab)
+    }
     val entryTracks = remember(entries) { entries.mapNotNull { it.track } }
     // 分类页的工具 chip 常驻：选择器打开时变成「← 返回列表」（上游同一 discover:categories 动作）。
     val tools = when {
@@ -3602,7 +4028,10 @@ private fun DiscoverTabHost(
         categories = categories,
         coverCache = coverCache,
         loadCover = loadCover,
-        onSelectTab = { id -> selectedTab = id },
+        onSelectTab = { id ->
+            selectedTab = id
+            overviewRequestTab = id.takeIf { it == "my" || it == "fav" || it == "albums" }
+        },
         onOpenEntry = { entry ->
             val playlist = entry.playlist
             val album = entry.album
@@ -4034,7 +4463,12 @@ private fun SettingsTabHost(
                 onUpdateSettings { it.copy(lane3Mode = next) }
             },
             onSelectShowAlbums = { enabled -> onUpdateSettings { it.copy(showAlbumsTab = enabled) } },
-            onSelectSearchSlot = { mode -> onUpdateSettings { it.copy(searchSlotMode = mode) } },            onSelectThemeMode = { nextMode ->
+            onSelectSearchSlot = { mode -> onUpdateSettings { it.copy(searchSlotMode = mode) } },
+            onSelectAutoCollectionOverview = { enabled ->
+                onUpdateSettings { it.copy(autoCollectionOverview = enabled) }
+                onSettingsBanner(if (enabled) "进入歌单/专辑目录时自动打开选择专辑" else "选择专辑改为手动切换")
+            },
+            onSelectThemeMode = { nextMode ->
                 val nextDark = when (nextMode) {
                     ThemeMode.SYSTEM -> systemDark
                     ThemeMode.DARK -> true
@@ -4078,6 +4512,10 @@ private fun SettingsTabHost(
             },
             onSelectDynamicResolution = { enabled ->
                 onUpdateSettings { it.copy(dynamicResolution = enabled) }
+            },
+            onSelectDynamicResolutionPercent = { percent ->
+                onUpdateSettings { it.copy(dynamicResolutionPercent = percent) }
+                onSettingsBanner("可变分辨率运动档：$percent%")
             },
             onSelectAaMode = { next ->
                 onUpdateSettings { it.copy(aaMode = next) }
@@ -4901,12 +5339,20 @@ private fun InitOverlayHost(
 }
 
 /** 3D 场景的一栏：一个歌单及其来源（资料库栏位或自定义歌单）。 */
+private data class CollectionOverviewState(
+    val entries: List<DiscoverEntry>,
+    /** 来自发现页目录时记录来源标签页，返回时回到该目录列表。 */
+    val sourceTab: String? = null,
+)
+
 private data class SceneColumn(
     val key: String,
     val title: String,
     val tracks: List<MusicTrack>,
     val tabKey: ArchiveSlotKey?,
     val accountPlaylist: Boolean = false,
+    val isAlbum: Boolean = false,
+    val folder: Boolean = false,
 )
 
 /** 按标题关键字从已拉取的榜单列表里挑出榜单 ID，避免在界面层写死各平台榜单 ID。 */

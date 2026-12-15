@@ -62,8 +62,52 @@ data class SceneFrameSnapshot(
     val motionRenderLow: Boolean = false,
 )
 
-/** 一栏对应一个歌单：key 稳定标识歌单，trackCount 为栏内曲目数。 */
-data class SceneColumnSpec(val key: String, val title: String, val trackCount: Int)
+/** 一栏对应一个歌单：key 稳定标识歌单，trackCount 为栏内曲目数；isAlbum 用于「选择专辑」俯瞰筛选。 */
+data class SceneColumnSpec(
+    val key: String,
+    val title: String,
+    val trackCount: Int,
+    val isAlbum: Boolean = false,
+    /** true = 歌单/专辑目录栏（「我的歌单」「收藏专辑」等），俯瞰只选具体歌单时排除。 */
+    val folder: Boolean = false,
+)
+
+data class OverviewLabelEntry(
+    val key: String,
+    val title: String,
+    val trackCount: Int,
+    val number: Int,
+    val isAlbum: Boolean,
+    val selected: Boolean,
+    val lane: Int,
+    val ndcX: Float,
+    val ndcY: Float,
+    val fade: Float,
+)
+
+data class OverviewColumnInfo(
+    val key: String,
+    val title: String,
+    val trackCount: Int,
+    val number: Int,
+    val isAlbum: Boolean,
+    val selected: Boolean,
+)
+
+data class OverviewUiState(
+    val playlists: Boolean,
+    val albums: Boolean,
+    val selectedKey: String?,
+    val selectedTitle: String,
+    val selectedCount: Int,
+    val entries: List<OverviewLabelEntry>,
+    val columns: List<OverviewColumnInfo>,
+    val selectedNdcX: Float,
+    val selectedNdcY: Float,
+    val selectedFade: Float,
+)
+
+data class OverviewConfirm(val columnKey: String, val trackIndex: Int)
 
 /**
  * 纯 Kotlin 3D 光学 CD 架控制器。
@@ -88,6 +132,12 @@ class OpticalSceneController {
         /** 「全视野」精模窗口：左侧 4 张、右侧 10 张。 */
         const val HERO_MIN = -4
         const val HERO_MAX = 10
+
+        /** 「选择专辑」俯瞰布局（与上游 NativeScene 常量一致）。 */
+        const val OVERVIEW_RACKS_PER_SIDE = 4
+        const val OVERVIEW_RACK_STEP = 0.8f
+        const val OVERVIEW_RAIL_SHIFT_Z = 7.4
+        private const val OVERVIEW_HOLD_MS = 800L
 
         private const val PREVIEW_LIFT = 0.70
         private const val DETAIL_LIFT = 4.05
@@ -438,6 +488,8 @@ class OpticalSceneController {
         var firstRow: Int,
         /** 该栏记住的焦点行。 */
         var focusRow: Int,
+        val isAlbum: Boolean = false,
+        val folder: Boolean = false,
     )
 
     /** SceneMotion::Spring：临界阻尼弹簧。 */
@@ -800,6 +852,40 @@ class OpticalSceneController {
     @Volatile
     var detailVisualProgress: Float = 0f
         private set
+
+    /** 俯瞰（选择专辑）过渡进度，供 HUD 使用。 */
+    @Volatile
+    var overviewVisualProgress: Float = 0f
+        private set
+
+    /** 长按场景打开俯瞰时通知宿主同步 Compose 状态。 */
+    var onOverviewOpened: (() -> Unit)? = null
+
+    /** 长按 3D 场景触发「切换专辑」：宿主接管后加载具体歌单列表，而不是直接展开栏位俯瞰。 */
+    var onOverviewHold: (() -> Unit)? = null
+
+    private var overviewTarget = false
+    private var overview = 0.0
+    private var overviewPlaylists = true
+    private var overviewAlbums = true
+    private var overviewOrder: List<Column> = emptyList()
+    private var overviewIndex = 0
+    /** 非空时俯瞰展示的是外部传入的临时集合（收藏歌单/专辑目录），不改动资料库栏位。 */
+    private var overviewTempColumns: LinkedHashMap<String, Column>? = null
+    private var overviewCanonicalKeys: List<String> = emptyList()
+    private var overviewOriginColumnKey: String? = null
+    private var overviewOriginLane = 0
+    private var overviewOriginRow = 0
+    private var overviewOpenedPending = false
+    private var overviewHoldPending = false
+    private var overviewDragActive = false
+    private var overviewMoved = false
+    private var overviewDownX = 0f
+    private var overviewDownY = 0f
+    private var overviewLastX = 0f
+    private var overviewLastY = 0f
+    private var overviewDragIndex = 0.0
+    private var pressDownTimeMs = 0L
     private var lastWidth = 1
     private var lastHeight = 1
     private val drawnCells = ArrayList<CellCoord>()
@@ -875,7 +961,8 @@ class OpticalSceneController {
 
     /** 某栏某曲目的封面纹理键；栏不存在时返回 -1。 */
     fun coverId(columnKey: String, trackIndex: Int): Int = synchronized(lock) {
-        val column = columns[columnKey] ?: return@synchronized -1
+        val column = columns[columnKey] ?: overviewTempColumns?.get(columnKey)
+            ?: return@synchronized -1
         coverIdOf(column, trackIndex)
     }
 
@@ -894,11 +981,11 @@ class OpticalSceneController {
                 val count = max(1, spec.trackCount)
                 val existing = previous[spec.key]
                 rebuilt[spec.key] = if (existing == null) {
-                    Column(nextColumnId++, spec.key, spec.title, count, actorRow, actorRow)
+                    Column(nextColumnId++, spec.key, spec.title, count, actorRow, actorRow, spec.isAlbum, spec.folder)
                 } else {
                     // 曲目数变化：记住的格位不动，重新锚定 firstRow
                     val selected = wrapIndex(existing.focusRow - existing.firstRow, count)
-                    Column(existing.id, spec.key, spec.title, count, existing.focusRow - selected, existing.focusRow)
+                    Column(existing.id, spec.key, spec.title, count, existing.focusRow - selected, existing.focusRow, spec.isAlbum, spec.folder)
                 }
             }
             columns.clear()
@@ -910,6 +997,29 @@ class OpticalSceneController {
                 momentum = null
                 returning.clear()
                 pulses.clear()
+                if (overviewTarget) {
+                    overviewOrder = emptyList()
+                    overviewIndex = 0
+                }
+                return@synchronized
+            }
+            if (overviewTarget) {
+                // 俯瞰预览中栏位数据刷新：只重建筛选顺序，不把镜头和选中拉回 Compose 当前栏。
+                val selectedKey = overviewSelectedColumnLocked()?.key ?: overviewOriginColumnKey
+                overviewOrder = rebuildOverviewOrderLocked()
+                if (overviewOrder.isEmpty()) {
+                    overviewIndex = 0
+                } else {
+                    val found = overviewOrder.indexOfFirst { it.key == selectedKey }
+                    overviewIndex = if (found >= 0) {
+                        nearestCopy(found, overviewIndex.toDouble(), overviewOrder.size)
+                    } else {
+                        0
+                    }
+                    val chosen = overviewOrder[wrapIndex(overviewIndex, overviewOrder.size)]
+                    activeKey = chosen.key
+                    chosen.focusRow = actorRow
+                }
                 return@synchronized
             }
             val target = columns[activeColumnKey] ?: columns.values.first()
@@ -965,6 +1075,390 @@ class OpticalSceneController {
         requestInvalidate()
     }
 
+    // ------------------------------------------------------------------
+    // 「选择专辑」俯瞰（原项目 archiveOverview）
+    // ------------------------------------------------------------------
+
+    val overviewActive: Boolean
+        get() = synchronized(lock) { overviewTarget }
+
+    private fun rebuildOverviewOrderLocked(): List<Column> {
+        val temp = overviewTempColumns
+        val source = temp?.values ?: columns.values
+        // 资料库栏里的「我的歌单 / 收藏专辑」等目录栏不参与选择，只选具体歌单/专辑。
+        return source.filter { column ->
+            (temp != null || !column.folder) &&
+                if (column.isAlbum) overviewAlbums else overviewPlaylists
+        }
+    }
+
+    private fun overviewSelectedColumnLocked(): Column? {
+        val n = overviewOrder.size
+        if (n == 0) return null
+        return overviewOrder[wrapIndex(overviewIndex, n)]
+    }
+
+    private fun overviewColumnAtLaneLocked(lane: Int): Column? {
+        val n = overviewOrder.size
+        if (n == 0) return null
+        return overviewOrder[wrapIndex(overviewIndex + (lane - actorLane), n)]
+    }
+
+    private fun openOverviewLocked(): Boolean {
+        if (columns.isEmpty() || targetDetailMode || bootActive) return false
+        resetPointerLocked()
+        momentum = null
+        overviewPlaylists = true
+        overviewAlbums = true
+        overviewTempColumns = null
+        overviewCanonicalKeys = columns.keys.toList()
+        overviewOriginColumnKey = activeColumnLocked()?.key
+        overviewOriginLane = actorLane
+        overviewOriginRow = actorRow
+        overviewTarget = true
+        overviewOrder = rebuildOverviewOrderLocked()
+        if (overviewOrder.isEmpty()) {
+            overviewTarget = false
+            overviewOrder = emptyList()
+            overviewCanonicalKeys = emptyList()
+            return false
+        }
+        val selectedKey = activeColumnLocked()?.key
+        val found = overviewOrder.indexOfFirst { it.key == selectedKey }
+        overviewIndex = if (found >= 0) found else 0
+        if (overviewOrder.isNotEmpty()) {
+            val column = overviewOrder[wrapIndex(overviewIndex, overviewOrder.size)]
+            activeKey = column.key
+            column.focusRow = actorRow
+        }
+        overviewDragActive = false
+        overviewMoved = false
+        lastInteraction = simTimeSec
+        overviewOpenedPending = true
+        return true
+    }
+
+    fun openOverview(): Boolean {
+        val changed = synchronized(lock) {
+            val opened = openOverviewLocked()
+            if (opened) overviewOpenedPending = false
+            opened
+        }
+        if (changed) requestInvalidate()
+        return changed
+    }
+
+    /**
+     * 用一组外部集合（收藏歌单 / 专辑目录）打开「选择专辑」俯瞰。
+     * 临时栏位独立于资料库的固定栏：取消或确认后恢复资料库原有选中状态。
+     */
+    fun openDatasetOverview(specs: List<SceneColumnSpec>, initialKey: String? = null): Boolean {
+        if (specs.isEmpty()) return false
+        var opened = false
+        synchronized(lock) {
+            if (targetDetailMode || bootActive) return@synchronized
+            resetPointerLocked()
+            momentum = null
+            overviewPlaylists = true
+            overviewAlbums = true
+            overviewOriginColumnKey = activeColumnLocked()?.key
+            overviewOriginLane = actorLane
+            overviewOriginRow = actorRow
+            val map = LinkedHashMap<String, Column>()
+            for (spec in specs) {
+                val count = spec.trackCount.coerceAtLeast(1)
+                map[spec.key] = Column(
+                    nextColumnId++,
+                    spec.key,
+                    spec.title,
+                    count,
+                    FIRST_ROW,
+                    FIRST_ROW,
+                    spec.isAlbum,
+                )
+            }
+            overviewTempColumns = map
+            overviewCanonicalKeys = map.keys.toList()
+            overviewTarget = true
+            overviewOrder = rebuildOverviewOrderLocked()
+            val chosen = initialKey?.let { map[it] } ?: overviewOrder.firstOrNull() ?: map.values.first()
+            overviewIndex = overviewOrder.indexOfFirst { it.key == chosen.key }.let { if (it < 0) 0 else it }
+            actorRow = FIRST_ROW
+            actorLane = 0
+            activeKey = chosen.key
+            chosen.focusRow = actorRow
+            returning.clear()
+            pulses.clear()
+            pulseLocked(CellCoord(actorLane, actorRow))
+            overviewDragActive = false
+            overviewMoved = false
+            lastInteraction = simTimeSec
+            overviewOpenedPending = false
+            opened = true
+        }
+        if (opened) requestInvalidate()
+        return opened
+    }
+
+    fun overviewSelectedKey(): String? = synchronized(lock) {
+        if (overviewTarget) overviewSelectedColumnLocked()?.key else null
+    }
+
+    fun cancelOverview() {
+        synchronized(lock) {
+            if (!overviewTarget && overview <= 0.0005) return
+            val originKey = overviewOriginColumnKey
+            overviewTarget = false
+            overviewOrder = emptyList()
+            overviewTempColumns = null
+            overviewCanonicalKeys = emptyList()
+            overviewDragActive = false
+            resetPointerLocked()
+            val originColumn = originKey?.let { columns[it] } ?: activeColumnLocked()
+            if (originColumn != null && columns.isNotEmpty()) {
+                val laneIndex = columns.keys.indexOf(originColumn.key).coerceAtLeast(0)
+                val lane = nearestCopy(laneIndex, overviewOriginLane.toDouble(), columns.size)
+                val row = nearestCopy(overviewOriginRow, actorRow.toDouble(), originColumn.count)
+                selectCellLocked(CellCoord(lane, row), notify = false)
+                activeKey = originColumn.key
+                originColumn.focusRow = row
+            }
+            lastInteraction = simTimeSec
+        }
+        requestInvalidate()
+    }
+
+    fun confirmOverview(): OverviewConfirm? {
+        var result: OverviewConfirm? = null
+        synchronized(lock) {
+            if (!overviewTarget) return null
+            val column = overviewSelectedColumnLocked()
+            if (column != null) {
+                val trackIndex = wrapIndex(actorRow - column.firstRow, column.count)
+                result = OverviewConfirm(column.key, trackIndex)
+            }
+            val wasTemp = overviewTempColumns != null
+            overviewTarget = false
+            overviewOrder = emptyList()
+            overviewTempColumns = null
+            overviewCanonicalKeys = emptyList()
+            overviewDragActive = false
+            resetPointerLocked()
+            if (columns.isNotEmpty()) {
+                val restoreColumn = if (wasTemp) {
+                    overviewOriginColumnKey?.let { columns[it] } ?: activeColumnLocked()
+                } else {
+                    columns[column?.key] ?: activeColumnLocked()
+                }
+                if (restoreColumn != null) {
+                    val laneIndex = columns.keys.indexOf(restoreColumn.key).coerceAtLeast(0)
+                    if (wasTemp) {
+                        val lane = nearestCopy(laneIndex, overviewOriginLane.toDouble(), columns.size)
+                        val row = nearestCopy(overviewOriginRow, actorRow.toDouble(), restoreColumn.count)
+                        selectCellLocked(CellCoord(lane, row), notify = false)
+                        activeKey = restoreColumn.key
+                        restoreColumn.focusRow = row
+                    } else {
+                        val lane = nearestCopy(laneIndex, actorLane.toDouble(), columns.size)
+                        selectCellLocked(CellCoord(lane, actorRow), notify = false)
+                        activeKey = restoreColumn.key
+                        restoreColumn.focusRow = actorRow
+                    }
+                }
+            }
+            lastInteraction = simTimeSec
+        }
+        requestInvalidate()
+        return result
+    }
+
+    fun setOverviewFilter(playlists: Boolean, albums: Boolean) {
+        if (!playlists && !albums) return
+        var changed = false
+        synchronized(lock) {
+            if (!overviewTarget) return
+            if (playlists == overviewPlaylists && albums == overviewAlbums) return
+            val selectedKey = overviewSelectedColumnLocked()?.key ?: overviewOriginColumnKey
+            overviewPlaylists = playlists
+            overviewAlbums = albums
+            overviewOrder = rebuildOverviewOrderLocked()
+            if (overviewOrder.isEmpty()) {
+                overviewIndex = 0
+                overviewDragActive = false
+            } else {
+                val found = overviewOrder.indexOfFirst { it.key == selectedKey }
+                overviewIndex = if (found >= 0) {
+                    nearestCopy(found, overviewIndex.toDouble(), overviewOrder.size)
+                } else {
+                    0
+                }
+                val column = overviewOrder[wrapIndex(overviewIndex, overviewOrder.size)]
+                val targetRow = nearestCopy(column.focusRow, actorRow.toDouble(), column.count)
+                selectCellLocked(CellCoord(actorLane, targetRow), notify = false)
+                activeKey = column.key
+                column.focusRow = targetRow
+            }
+            lastInteraction = simTimeSec
+            changed = true
+        }
+        if (changed) requestInvalidate()
+    }
+
+    private fun previewOverviewIndexLocked(index: Int) {
+        val n = overviewOrder.size
+        if (n <= 0) return
+        val oldLane = actorLane
+        val oldRow = actorRow
+        val column = overviewOrder[wrapIndex(index, n)]
+        val delta = index - overviewIndex
+        overviewIndex = index
+        val targetLane = oldLane + delta
+        val targetRow = nearestCopy(column.focusRow, oldRow.toDouble(), column.count)
+        if (targetLane == oldLane && targetRow == oldRow) {
+            activeKey = column.key
+            column.focusRow = oldRow
+        } else {
+            selectCellLocked(CellCoord(targetLane, targetRow), notify = false)
+        }
+        lastInteraction = simTimeSec
+    }
+
+    fun selectOverviewColumn(key: String) {
+        synchronized(lock) {
+            if (!overviewTarget || overviewOrder.isEmpty()) return
+            val position = overviewOrder.indexOfFirst { it.key == key }
+            if (position < 0) return
+            val target = nearestCopy(position, overviewIndex.toDouble(), overviewOrder.size)
+            previewOverviewIndexLocked(target)
+        }
+        requestInvalidate()
+    }
+
+    fun stepOverview(delta: Int) {
+        if (delta == 0) return
+        synchronized(lock) {
+            if (!overviewTarget || overviewOrder.isEmpty()) return
+            previewOverviewIndexLocked(overviewIndex + delta)
+        }
+        requestInvalidate()
+    }
+
+    /**
+     * 俯瞰可见排位：始终铺满选中排上下各 4 排（对齐上游循环栏位）。
+     * 收藏数少于 9 时按周期重复同一批歌单，避免屏幕大片区域没有可选的 CD 与歌单。
+     */
+    private fun overviewLaneBoundsLocked(): Pair<Int, Int> {
+        if (overviewOrder.isEmpty()) return 0 to -1
+        return -OVERVIEW_RACKS_PER_SIDE to OVERVIEW_RACKS_PER_SIDE
+    }
+
+    private fun overviewRackOffset(lane: Int, cameraLane: Double): Float {
+        if (overview <= 0.0001) return 0f
+        val reach = OVERVIEW_RACKS_PER_SIDE.toDouble()
+        val relative = (lane - cameraLane).coerceIn(-reach, reach)
+        return (relative * OVERVIEW_RACK_STEP * overview).toFloat()
+    }
+
+    private fun overviewDragBasisLocked(): FloatArray {
+        val vp = lastProjection * lastView
+        val baseY = -4.6 + fieldHeight(actorRow.toDouble(), actorLane.toDouble()) +
+            (laneLifts[actorLane] ?: 0.0)
+        val baseZ = (actorRow - 15.5) * ROW_PITCH + trackZ
+        val from = vp.transformPoint(
+            Vec3(
+                ((actorLane - 2) * LANE_PITCH - trackX).toFloat(),
+                (baseY + 1.85).toFloat(),
+                baseZ.toFloat(),
+            ),
+        )
+        val to = vp.transformPoint(
+            Vec3(
+                ((actorLane - 1) * LANE_PITCH - trackX).toFloat(),
+                (baseY + 1.85 + OVERVIEW_RACK_STEP * overview).toFloat(),
+                baseZ.toFloat(),
+            ),
+        )
+        val dx = (to.x - from.x) * lastWidth * 0.5f
+        val dy = -(to.y - from.y) * lastHeight * 0.5f
+        val length = hypot(dx, dy)
+        if (length < 1f) return floatArrayOf(1f, 0f, max(1f, lastWidth / 6f))
+        return floatArrayOf(dx / length, dy / length, length)
+    }
+
+    /** HUD 标签布局：把每一排的 3D 名称锚点投影成 NDC，交给 Compose 叠加文字与编号标尺。 */
+    fun overviewUiState(): OverviewUiState? = synchronized(lock) {
+        if (!overviewTarget) return@synchronized null
+        val selected = overviewSelectedColumnLocked()
+        val entries = ArrayList<OverviewLabelEntry>()
+        var selectedX = 0.5f
+        var selectedY = 0.5f
+        var selectedFade = 0f
+        if (overviewOrder.isNotEmpty() && overview > 0.001) {
+            val vp = lastProjection * lastView
+            val cameraLane = columnCamera.value / LANE_PITCH + 2.0
+            val centerLane = actorLane
+            val (laneMin, laneMax) = overviewLaneBoundsLocked()
+            val rowZ = ((actorRow - 15.5) * ROW_PITCH + trackZ).toFloat()
+            for (offset in laneMin..laneMax) {
+                val lane = centerLane + offset
+                val column = overviewColumnAtLaneLocked(lane) ?: continue
+                val distance = abs(lane - cameraLane)
+                val fade = 1f - smooth((distance - 2.35) / (3.5 - 2.35)).toFloat()
+                if (fade <= 0.01f) continue
+                val baseY = -4.6f + fieldHeight(actorRow.toDouble(), lane.toDouble()).toFloat() +
+                    (laneLifts[lane] ?: 0.0).toFloat()
+                val world = Vec3(
+                    ((lane - 2) * LANE_PITCH - trackX).toFloat() - 2.5f,
+                    baseY + overviewRackOffset(lane, cameraLane) - 2.0f,
+                    rowZ - 2.6f,
+                )
+                val ndc = vp.transformPoint(world)
+                val canonical = overviewCanonicalKeys.indexOf(column.key).let { if (it < 0) 0 else it + 1 }
+                val isSelected = lane == actorLane
+                entries += OverviewLabelEntry(
+                    key = column.key,
+                    title = column.title,
+                    trackCount = column.count,
+                    number = canonical,
+                    isAlbum = column.isAlbum,
+                    selected = isSelected,
+                    lane = lane,
+                    ndcX = ndc.x,
+                    ndcY = ndc.y,
+                    fade = fade,
+                )
+                if (isSelected) {
+                    selectedX = ndc.x
+                    selectedY = ndc.y
+                    selectedFade = fade
+                }
+            }
+            entries.sortBy { it.lane }
+        }
+        val listColumns = overviewOrder.map { column ->
+            OverviewColumnInfo(
+                key = column.key,
+                title = column.title,
+                trackCount = column.count,
+                number = overviewCanonicalKeys.indexOf(column.key).let { if (it < 0) 0 else it + 1 },
+                isAlbum = column.isAlbum,
+                selected = column.key == selected?.key,
+            )
+        }
+        OverviewUiState(
+            playlists = overviewPlaylists,
+            albums = overviewAlbums,
+            selectedKey = selected?.key,
+            selectedTitle = selected?.title.orEmpty(),
+            selectedCount = selected?.count ?: 0,
+            entries = entries,
+            columns = listColumns,
+            selectedNdcX = selectedX,
+            selectedNdcY = selectedY,
+            selectedFade = selectedFade,
+        )
+    }
+
     fun toggleTheme() {
         val next = !targetDarkTheme
         targetDarkTheme = next
@@ -1017,6 +1511,23 @@ class OpticalSceneController {
 
     fun onPointerDown(x: Float, y: Float) {
         synchronized(lock) {
+            if (overviewTarget && !bootActive && !targetDetailMode) {
+                captured = true
+                browsing = false
+                inspecting = false
+                holding = false
+                momentum = null
+                overviewDragActive = true
+                overviewMoved = false
+                overviewDownX = x
+                overviewDownY = y
+                overviewLastX = x
+                overviewLastY = y
+                overviewDragIndex = overviewIndex.toDouble()
+                lastInteraction = simTimeSec
+                requestInvalidate()
+                return@synchronized
+            }
             if (!canBrowseLocked() && !canInspect) return@synchronized
             captured = true
             moved = momentum != null
@@ -1025,6 +1536,7 @@ class OpticalSceneController {
             lastX = x
             lastY = y
             browsing = canBrowseLocked()
+            pressDownTimeMs = nowMs()
             momentum = null
             if (browsing) {
                 columnCamera.velocity = 0.0
@@ -1046,6 +1558,25 @@ class OpticalSceneController {
         var event: Pair<String, Int>? = null
         synchronized(lock) {
             if (!captured) return@synchronized
+            if (overviewDragActive) {
+                val dx = x - overviewLastX
+                val dy = y - overviewLastY
+                overviewLastX = x
+                overviewLastY = y
+                if (hypot(x - overviewDownX, y - overviewDownY) > TAP_SLOP_PX) overviewMoved = true
+                if (overviewOrder.isNotEmpty()) {
+                    val basis = overviewDragBasisLocked()
+                    val travel = (dx * basis[0] + dy * basis[1]) / basis[2]
+                    if (abs(travel) > 1e-6f) {
+                        overviewDragIndex -= travel
+                        recordArchiveScrollLocked(travel.toDouble(), nowMs())
+                        val rounded = Math.round(overviewDragIndex).toInt()
+                        if (rounded != overviewIndex) previewOverviewIndexLocked(rounded)
+                    }
+                }
+                requestInvalidate()
+                return@synchronized
+            }
             if (hypot(x - downX, y - downY) > TAP_SLOP_PX) moved = true
             if (browsing) {
                 if (!canBrowseLocked()) {
@@ -1070,6 +1601,16 @@ class OpticalSceneController {
         var tap: Pair<String, Int>? = null
         synchronized(lock) {
             if (!captured) return@synchronized
+            if (overviewDragActive) {
+                overviewDragActive = false
+                captured = false
+                browsing = false
+                inspecting = false
+                holding = false
+                moved = false
+                requestInvalidate()
+                return@synchronized
+            }
             if (browsing && canBrowseLocked() && !cancelled) {
                 moveArchiveLocked(x, y)
                 if (drag.active && !reducedMotion) {
@@ -1109,6 +1650,7 @@ class OpticalSceneController {
 
     fun stepAndBuildFrame(width: Int, height: Int): SceneFrameSnapshot {
         var event: Pair<String, Int>? = null
+        var openedOverview = false
         val snapshot: SceneFrameSnapshot
         synchronized(lock) {
             val now = System.nanoTime()
@@ -1129,8 +1671,17 @@ class OpticalSceneController {
             event = pendingCellChange
             pendingCellChange = null
             snapshot = buildFrameLocked(width, height, seconds)
+            if (overviewOpenedPending) {
+                overviewOpenedPending = false
+                openedOverview = true
+            }
         }
         event?.let { onCellChanged?.invoke(it.first, it.second) }
+        if (openedOverview) onOverviewOpened?.invoke()
+        if (overviewHoldPending) {
+            overviewHoldPending = false
+            onOverviewHold?.invoke()
+        }
         return snapshot
     }
 
@@ -1180,6 +1731,17 @@ class OpticalSceneController {
         themeWave.beginFrame()
         val blend = 1.0 - exp(-seconds * (if (reducedMotion) RATE_REDUCED else RATE_BLEND))
         reveal = lerp(reveal, 1.0, blend)
+        val overviewBlend = if (reducedMotion) 1.0 else 1.0 - exp(-seconds * 10.0)
+        val overviewGoal = if (overviewTarget) 1.0 else 0.0
+        overview = lerp(overview, overviewGoal, overviewBlend)
+        if (abs(overview - overviewGoal) < 0.0005) overview = overviewGoal
+
+        if (captured && browsing && !overviewTarget && !moved && !drag.active && !targetDetailMode &&
+            pressDownTimeMs > 0 && nowMs() - pressDownTimeMs >= OVERVIEW_HOLD_MS
+        ) {
+            resetPointerLocked()
+            overviewHoldPending = true
+        }
 
         if (targetDetailMode != detailModeApplied) {
             detailModeApplied = targetDetailMode
@@ -1227,7 +1789,8 @@ class OpticalSceneController {
         laneFocus.damp(previewLane, if (reducedMotion) RATE_REDUCED else RATE_LANE_FOCUS, seconds)
 
         val detailColumnX = (actorLane - 2) * LANE_PITCH.toDouble()
-        val detailRailZ = -2.17 - (actorRow - 15.5) * ROW_PITCH.toDouble()
+        val detailRailZ = -2.17 - (actorRow - 15.5) * ROW_PITCH.toDouble() -
+            OVERVIEW_RAIL_SHIFT_Z * overview
         if (!holding && momentum == null) {
             if (reducedMotion) {
                 columnCamera.reset(detailColumnX)
@@ -1347,6 +1910,8 @@ class OpticalSceneController {
         val mobile = aspect < 1f
         val rad = (PI / 180.0).toFloat()
         val detailF = detail.toFloat()
+        val overviewF = overview.toFloat()
+        val overviewEmpty = overviewTarget && overviewOrder.isEmpty()
 
         // ---- 相机：NativeSceneCamera::updateCamera（非开场镜头，orbit = settle = 1）----
         val yaw = 59.0f * rad
@@ -1366,7 +1931,9 @@ class OpticalSceneController {
         } else {
             Vec3(-0.277f, 0.238f, 0.931f)
         }
-        val direction = archiveDirection.lerp(detailDirection, detailF).normalized()
+        val overviewDirection = Vec3(-0.69f, 0.66f, 0.30f)
+        val direction = archiveDirection.lerp(detailDirection, detailF)
+            .lerp(overviewDirection, overviewF).normalized()
         val right = Vec3(0f, 1f, 0f).cross(direction).normalized()
         val up = direction.cross(right).normalized()
 
@@ -1396,6 +1963,17 @@ class OpticalSceneController {
         detailAim += right * ((0.5 - anchorX).toFloat() * w / pixelScale)
         detailAim += up * ((anchorY - 0.5).toFloat() * h / pixelScale)
         cameraAim = cameraAim.lerp(detailAim, detailF)
+        if (overviewF > 0f) {
+            // 俯瞰构图：对准所选排抬起唱片的视觉锚点，并拉远视场容纳上下各 4 排架位。
+            val overviewAim = Vec3(
+                -1.85f,
+                (-4.6 + settlingWave(0.0) + LANE_LIFT + PREVIEW_LIFT + 1.85 + 0.92 - 2.1).toFloat(),
+                -2.17f,
+            )
+            cameraAim = cameraAim.lerp(overviewAim, overviewF)
+            viewSpan = lerp(viewSpan, viewSpan * 2.6, overviewF.toDouble()) +
+                2.0 * OVERVIEW_RACKS_PER_SIDE * OVERVIEW_RACK_STEP * up.y * overviewF
+        }
 
         val prevEye = eye
         val prevAim = aim
@@ -1420,7 +1998,8 @@ class OpticalSceneController {
             motionResolution.reset()
         } else if (dynamicResolutionEnabled && motionResolution.active() && seconds > 0.0) {
             val motionThreshold = 0.002
-            val scrolling = !targetDetailMode && (holding || dragTrackActive || momentum != null)
+            val scrolling = !targetDetailMode &&
+                (holding || dragTrackActive || overviewDragActive || momentum != null)
             val cameraMoving =
                 abs(columnCamera.value - prevFrameColumn) > motionThreshold * seconds ||
                     abs(rail.value - prevFrameRail) > motionThreshold * seconds ||
@@ -1442,14 +2021,19 @@ class OpticalSceneController {
         val renderedDistance = (eye - aim).length()
         val bgTheme = themeWave.background(simTimeSec)
         val fogNear = renderedDistance + lerp(5.0 - 4.0 * bgTheme, -1.0, detail).toFloat()
-        fogFar = renderedDistance + lerp(25.0 - 9.0 * bgTheme, 12.0, detail)
+        fogFar = renderedDistance + lerp(25.0 - 9.0 * bgTheme, 12.0, detail) + 9.0 * overview
 
         val projection = Mat4.perspective(fovDeg, aspect, 5f, 300f)
         val detailProgress = smooth((detail - 0.25) / 0.55)
         detailVisualProgress = detailProgress.toFloat()
-        val archiveOffset = (1.0 - detailProgress).toFloat()
+        overviewVisualProgress = overviewF
+        val archiveOffset = (1.0 - detailProgress).toFloat() * (1f - overviewF)
         projection.m[8] += 0.16f * archiveOffset
         projection.m[9] += 0.20f * archiveOffset
+        if (overviewF > 0f) {
+            // 底部播放栏占 96/1080，把激活歌单的文字中心对齐到可见舞台正中。
+            projection.m[9] += (2f * 492f / 1080f - 1f) * overviewF
+        }
         val aoProjection = Mat4(projection.m.copyOf())
         val view = Mat4.viewLookAt(eye, aim)
         val coverage = Frustum(projection * view)
@@ -1461,7 +2045,8 @@ class OpticalSceneController {
         lastHeight = max(1, height)
 
         // ---- 可见格位（NativeScene::visibleCells）----
-        val cells = visibleCellsLocked(aspect, projection, view)
+        val cells = if (overviewEmpty) emptyList() else visibleCellsLocked(aspect, projection, view)
+        val cameraLane = columnCamera.value / LANE_PITCH + 2.0
         val actorCell = CellCoord(actorLane, actorRow)
         val returningCells = returning.map { it.cell }.toSet()
         val extended = detailScope == CdDetailScope.EXTENDED
@@ -1478,7 +2063,8 @@ class OpticalSceneController {
             val column = columnAtLaneLocked(cell.lane) ?: continue
             val position = Vec3(
                 ((cell.lane - 2) * LANE_PITCH - trackX).toFloat(),
-                (-4.6 + fieldHeight(cell.row.toDouble(), cell.lane.toDouble())).toFloat(),
+                (-4.6 + fieldHeight(cell.row.toDouble(), cell.lane.toDouble()) +
+                    overviewRackOffset(cell.lane, cameraLane)).toFloat(),
                 ((cell.row - 15.5) * ROW_PITCH + trackZ).toFloat(),
             )
             if (!coverage.intersectsAabb(
@@ -1495,8 +2081,9 @@ class OpticalSceneController {
             val cellTheme = themeWave.sample(cell.lane, cell.row, simTimeSec).toFloat()
             val index = wrapIndex(cell.row - column.firstRow, column.count)
 
-            // 「全视野」：选中栏左 4 右 10 邻卡保留完整盒体与封面细节；「仅显示选中 CD」只留焦点卡
-            if (extended && cell.lane == actorLane && cell.row - actorRow in HERO_MIN..HERO_MAX) {
+            // 「全视野」：选中栏左 4 右 10 邻卡保留完整盒体与封面细节；「仅显示选中 CD」只留焦点卡。
+            // 俯瞰选择态所有格位都走实例化架位，只有选中专辑抬升为精模主体。
+            if (extended && overviewF < 0.5f && cell.lane == actorLane && cell.row - actorRow in HERO_MIN..HERO_MAX) {
                 val heroModel = Mat4.compose(position, rx = slope * tilt)
                 // 邻卡同样参与拾取（drawnCells / drawnMatrices 只用于点击检测，不会重复绘制）
                 drawnCells += cell
@@ -1533,7 +2120,16 @@ class OpticalSceneController {
             fieldHeight(actorRow + 0.5, actorLane.toDouble()) -
                 fieldHeight(actorRow - 0.5, actorLane.toDouble())
             ).toFloat()
-        val actorPosition = actorPositionLocked()
+        val actorPositionRaw = actorPositionLocked()
+        val actorPosition = if (overviewF > 0.001f) {
+            Vec3(
+                actorPositionRaw.x,
+                actorPositionRaw.y + overviewRackOffset(actorLane, cameraLane),
+                actorPositionRaw.z,
+            )
+        } else {
+            actorPositionRaw
+        }
         val actorModel = Mat4.compose(
             actorPosition,
             rx = actorSlope * tilt * (1f - actorQuality.toFloat()),
@@ -1541,18 +2137,20 @@ class OpticalSceneController {
         )
         lastActorPos = actorPosition
         lastActorModel = actorModel
-        heroActors += CardActorState(
-            cell = actorCell,
-            model = actorModel,
-            quality = actorQuality.toFloat(),
-            clarity = actorClarity.toFloat(),
-            theme = themeWave.sample(actorLane, actorRow, simTimeSec).toFloat(),
-            isSelected = true,
-            isNeighborDetail = false,
-            discAngle = discAngle,
-            coverId = actorColumn?.let { coverIdOf(it, actorIndex) } ?: -1,
-            trackIndex = actorIndex,
-        )
+        if (!overviewEmpty) {
+            heroActors += CardActorState(
+                cell = actorCell,
+                model = actorModel,
+                quality = actorQuality.toFloat(),
+                clarity = actorClarity.toFloat(),
+                theme = themeWave.sample(actorLane, actorRow, simTimeSec).toFloat(),
+                isSelected = true,
+                isNeighborDetail = false,
+                discAngle = discAngle,
+                coverId = actorColumn?.let { coverIdOf(it, actorIndex) } ?: -1,
+                trackIndex = actorIndex,
+            )
+        }
 
         for (actor in returning) {
             val position = returningPositionLocked(actor)
@@ -1570,19 +2168,21 @@ class OpticalSceneController {
             actor.model = model
             val column = columnAtLaneLocked(actor.cell.lane)
             val index = column?.let { wrapIndex(actor.cell.row - it.firstRow, it.count) } ?: 0
-            heroActors += CardActorState(
-                cell = actor.cell,
-                model = model,
-                quality = quality.toFloat(),
-                clarity = actor.clarity.toFloat(),
-                theme = themeWave.sample(actor.cell.lane, actor.cell.row, simTimeSec).toFloat(),
-                isSelected = false,
-                isNeighborDetail = false,
-                discAngle = 0f,
-                coverId = column?.let { coverIdOf(it, index) } ?: -1,
-                trackIndex = index,
-                isReturning = true,
-            )
+            if (!overviewEmpty) {
+                heroActors += CardActorState(
+                    cell = actor.cell,
+                    model = model,
+                    quality = quality.toFloat(),
+                    clarity = actor.clarity.toFloat(),
+                    theme = themeWave.sample(actor.cell.lane, actor.cell.row, simTimeSec).toFloat(),
+                    isSelected = false,
+                    isNeighborDetail = false,
+                    discAngle = 0f,
+                    coverId = column?.let { coverIdOf(it, index) } ?: -1,
+                    trackIndex = index,
+                    isReturning = true,
+                )
+            }
         }
 
         // 远 -> 近排序主列焦点与邻近卡片，确保半透明玻璃外壳叠加顺序正确
@@ -1639,6 +2239,8 @@ class OpticalSceneController {
             fogFar = fogFar.toFloat(),
             theme = bgTheme.toFloat(),
             detail = detailF,
+            // 底部纸色衬底：资料库态从 58% 屏高开始，详情态收敛到面板顶边。
+            // 采样半径已在 FINAL_FRAG 压到轻微柔化级别，不会再复制出重影。
             songPanelTop = lerp(0.58, panelTopRatio.toDouble(), detail).toFloat(),
             emitterWorld = actorModel,
             emitterInverse = actorModel.inverse(),
@@ -1682,6 +2284,8 @@ class OpticalSceneController {
     private fun sceneAnimatingLocked(): Boolean {
         if (bootActive) return true
         if (captured) return true
+        if (overviewDragActive) return true
+        if (abs(overview - (if (overviewTarget) 1.0 else 0.0)) > 0.0005) return true
         if (momentum != null) return true
         if (isPlaying && discRotationEnabled) return true
         if (!themeWave.settled(simTimeSec)) return true
@@ -1725,7 +2329,8 @@ class OpticalSceneController {
     /** 轨道 / 肩部 / 栏焦点 / 主体抬升是否都已收敛到目标。 */
     private fun springsSettledLocked(): Boolean {
         val laneTarget = (actorLane - 2) * LANE_PITCH.toDouble()
-        val rowTarget = -2.17 - (actorRow - 15.5) * ROW_PITCH.toDouble()
+        val rowTarget = -2.17 - (actorRow - 15.5) * ROW_PITCH.toDouble() -
+            OVERVIEW_RAIL_SHIFT_Z * overview
         if (abs(columnCamera.value - laneTarget) > CONVERGED) return false
         if (abs(columnCamera.velocity) > CONVERGED) return false
         if (abs(rail.value - rowTarget) > CONVERGED) return false
@@ -1755,7 +2360,8 @@ class OpticalSceneController {
     /** 主体抬升目标（与 [advanceLocked] 同一判定）。 */
     private fun actorLiftTargetLocked(): Double {
         val detailColumnX = (actorLane - 2) * LANE_PITCH.toDouble()
-        val detailRailZ = -2.17 - (actorRow - 15.5) * ROW_PITCH.toDouble()
+        val detailRailZ = -2.17 - (actorRow - 15.5) * ROW_PITCH.toDouble() -
+            OVERVIEW_RAIL_SHIFT_Z * overview
         val waitingToExtract = !reducedMotion && (focusReturningLocked() != null ||
             abs(columnCamera.value - detailColumnX) > 0.9 || abs(rail.value - detailRailZ) > 0.45)
         if (targetDetailMode) return if (waitingToExtract) 0.0 else DETAIL_LIFT
@@ -1768,7 +2374,8 @@ class OpticalSceneController {
     /** 详情过渡目标（与 [advanceLocked] 的 cameraTarget 同一判定）。 */
     private fun detailTargetLocked(): Double {
         val detailColumnX = (actorLane - 2) * LANE_PITCH.toDouble()
-        val detailRailZ = -2.17 - (actorRow - 15.5) * ROW_PITCH.toDouble()
+        val detailRailZ = -2.17 - (actorRow - 15.5) * ROW_PITCH.toDouble() -
+            OVERVIEW_RAIL_SHIFT_Z * overview
         val waitingToExtract = !reducedMotion && (focusReturningLocked() != null ||
             abs(columnCamera.value - detailColumnX) > 0.9 || abs(rail.value - detailRailZ) > 0.45)
         return when {
@@ -1786,12 +2393,20 @@ class OpticalSceneController {
     // 内部工具
     // ------------------------------------------------------------------
 
-    private fun activeColumnLocked(): Column? = columns[activeKey] ?: columns.values.firstOrNull()
+    private fun activeColumnLocked(): Column? {
+        if (overviewTarget && overviewTempColumns != null) {
+            return overviewSelectedColumnLocked() ?: overviewTempColumns?.get(activeKey)
+        }
+        return columns[activeKey] ?: columns.values.firstOrNull()
+    }
 
     private fun laneIndexLocked(key: String): Int = columns.keys.indexOf(key).coerceAtLeast(0)
 
-    private fun columnAtLaneLocked(lane: Int): Column? =
-        if (columns.isEmpty()) null else columns.values.elementAtOrNull(wrapIndex(lane, columns.size))
+    private fun columnAtLaneLocked(lane: Int): Column? = when {
+        overviewTarget -> overviewColumnAtLaneLocked(lane)
+        columns.isEmpty() -> null
+        else -> columns.values.elementAtOrNull(wrapIndex(lane, columns.size))
+    }
 
     private fun selectedIndexLocked(): Int {
         val column = activeColumnLocked() ?: return 0
@@ -1813,7 +2428,8 @@ class OpticalSceneController {
         return value + rounded.toInt() * period
     }
 
-    private fun canBrowseLocked(): Boolean = !targetDetailMode && detail < 0.2 && reveal >= 0.8
+    private fun canBrowseLocked(): Boolean =
+        !overviewTarget && overview < 0.01 && !targetDetailMode && detail < 0.2 && reveal >= 0.8
 
     private fun resetPointerLocked(stopMomentum: Boolean = true) {
         captured = false
@@ -1821,6 +2437,9 @@ class OpticalSceneController {
         inspecting = false
         holding = false
         dragTrackActive = false
+        overviewDragActive = false
+        overviewMoved = false
+        pressDownTimeMs = 0L
         drag.stop()
         if (stopMomentum && momentum != null) {
             columnCamera.velocity = 0.0
@@ -1933,11 +2552,15 @@ class OpticalSceneController {
         ((actorRow - 15.5) * ROW_PITCH + trackZ).toFloat(),
     )
 
-    private fun returningPositionLocked(actor: ReturningActor): Vec3 = Vec3(
-        ((actor.cell.lane - 2) * LANE_PITCH - trackX).toFloat(),
-        (-4.6 + fieldHeight(actor.cell.row.toDouble(), actor.cell.lane.toDouble()) + actor.lift.value).toFloat(),
-        ((actor.cell.row - 15.5) * ROW_PITCH + trackZ).toFloat(),
-    )
+    private fun returningPositionLocked(actor: ReturningActor): Vec3 {
+        val cameraLane = columnCamera.value / LANE_PITCH + 2.0
+        return Vec3(
+            ((actor.cell.lane - 2) * LANE_PITCH - trackX).toFloat(),
+            (-4.6 + fieldHeight(actor.cell.row.toDouble(), actor.cell.lane.toDouble()) +
+                actor.lift.value + overviewRackOffset(actor.cell.lane, cameraLane)).toFloat(),
+            ((actor.cell.row - 15.5) * ROW_PITCH + trackZ).toFloat(),
+        )
+    }
 
     /** NativeScene::dragProjection：当前帧下「移动一栏 / 一行」的屏幕位移。 */
     private fun dragProjectionLocked(): FloatArray {
@@ -1991,7 +2614,7 @@ class OpticalSceneController {
             maxY = max(maxY, point.y)
             maxZ = max(maxZ, point.z)
         }
-        val yExtent = VIEW_Y_EXTENT
+        val yExtent = VIEW_Y_EXTENT + OVERVIEW_RACKS_PER_SIDE * OVERVIEW_RACK_STEP * overview.toFloat()
         for (vertex in vertices) {
             if (vertex.y >= -yExtent && vertex.y <= yExtent) include(vertex)
         }
@@ -2024,7 +2647,9 @@ class OpticalSceneController {
             ceil((maxZ + 0.6 - trackZ) / ROW_PITCH + 15.5).toInt() + 2,
         )
         val result = ArrayList<CellCoord>()
+        val (overviewLeft, overviewRight) = if (overviewTarget) overviewLaneBoundsLocked() else 0 to 0
         for (lane in minLane..maxLane) {
+            if (overviewTarget && (lane < actorLane + overviewLeft || lane > actorLane + overviewRight)) continue
             val x = ((lane - 2) * LANE_PITCH - trackX).toFloat()
             for (row in minRow..maxRow) {
                 val z = ((row - 15.5) * ROW_PITCH + trackZ).toFloat()

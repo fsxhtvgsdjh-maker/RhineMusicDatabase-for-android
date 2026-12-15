@@ -43,6 +43,31 @@ class SirenApiClient(
     @Volatile
     private var cachedCatalog: List<MusicTrack> = emptyList()
 
+    private data class Cached<T>(val at: Long, val value: T)
+
+    // 详情（含播放直链）与歌词文本都做内存缓存：重复播放不再走网络，首播也只等一次详情请求。
+    private val detailCache = LinkedHashMap<String, Cached<SirenTrackDetail>>()
+    private val lyricCache = LinkedHashMap<String, Cached<String>>()
+
+    private fun <T> cacheRead(cache: LinkedHashMap<String, Cached<T>>, key: String): T? = synchronized(cache) {
+        val hit = cache[key] ?: return null
+        if (System.currentTimeMillis() - hit.at > CACHE_TTL_MS) {
+            cache.remove(key)
+            null
+        } else {
+            hit.value
+        }
+    }
+
+    private fun <T> cacheWrite(cache: LinkedHashMap<String, Cached<T>>, key: String, value: T) {
+        synchronized(cache) {
+            if (cache.size >= MAX_CACHE_ENTRIES && !cache.containsKey(key)) {
+                cache.remove(cache.keys.first())
+            }
+            cache[key] = Cached(System.currentTimeMillis(), value)
+        }
+    }
+
     suspend fun fetchCatalog(): List<SirenTrack> = withContext(Dispatchers.IO) {
         val albumsBody = getJson("$origin/api/albums")
         val albums = albumsBody.getJSONArray("data")
@@ -163,26 +188,28 @@ class SirenApiClient(
         emptyList()
     }
 
-    suspend fun resolveTrack(track: MusicTrack): ResolvedPlaybackSource {
-        val detail = fetchTrackDetail(
-            SirenTrack(
-                cid = track.id,
-                name = track.title,
-                artists = track.artist,
-                albumCid = track.albumId,
-            ),
+    /** 播放直链解析：只拉歌曲详情（有缓存），不等待歌词下载，让播放尽快开始。 */
+    suspend fun resolvePlaybackSource(track: MusicTrack): ResolvedPlaybackSource {
+        val detail = fetchTrackDetail(sirenTrackOf(track))
+        return ResolvedPlaybackSource(
+            streamUrl = detail.sourceUrl,
+            coverUrl = detail.coverUrl.ifBlank { track.coverUrl },
+            albumName = detail.albumName.ifBlank { track.album },
+            qualityTag = "MSR · STEREO",
         )
-        val lrcText = if (detail.lyricUrl.isNotEmpty()) {
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    client.newCall(Request.Builder().url(detail.lyricUrl).build()).execute().use {
-                        it.body?.string().orEmpty()
-                    }
-                }.getOrDefault("")
-            }
-        } else {
-            ""
-        }
+    }
+
+    /** 只取歌词：详情与 LRC 文本都带缓存，供播放后台补词和「重新查找歌词」共用。 */
+    suspend fun fetchLyrics(track: MusicTrack): LyricDocument = withContext(Dispatchers.IO) {
+        val detail = fetchTrackDetail(sirenTrackOf(track))
+        val raw = fetchLyricText(detail.lyricUrl)
+        LyricsParser.parse(raw = raw)
+    }
+
+    /** 完整解析（直链 + 歌词）；播放主链路改用 [resolvePlaybackSource]，此方法保留给需要一次拿全的调用方。 */
+    suspend fun resolveTrack(track: MusicTrack): ResolvedPlaybackSource {
+        val detail = fetchTrackDetail(sirenTrackOf(track))
+        val lrcText = fetchLyricText(detail.lyricUrl)
         return ResolvedPlaybackSource(
             streamUrl = detail.sourceUrl,
             coverUrl = detail.coverUrl.ifBlank { track.coverUrl },
@@ -193,11 +220,31 @@ class SirenApiClient(
         )
     }
 
+    private fun sirenTrackOf(track: MusicTrack): SirenTrack = SirenTrack(
+        cid = track.id,
+        name = track.title,
+        artists = track.artist,
+        albumCid = track.albumId,
+    )
+
+    private suspend fun fetchLyricText(url: String): String = withContext(Dispatchers.IO) {
+        if (url.isEmpty()) return@withContext ""
+        cacheRead(lyricCache, url)?.let { return@withContext it }
+        val text = runCatching {
+            client.newCall(Request.Builder().url(url).build()).execute().use {
+                it.body?.string().orEmpty()
+            }
+        }.getOrDefault("")
+        if (text.isNotEmpty()) cacheWrite(lyricCache, url, text)
+        text
+    }
+
     suspend fun fetchTrackDetail(track: SirenTrack): SirenTrackDetail = withContext(Dispatchers.IO) {
+        cacheRead(detailCache, track.cid)?.let { return@withContext it }
         val body = getJson("$origin/api/song/${track.cid}")
         val data = body.getJSONObject("data")
         val albumInfo = synchronized(albumMap) { albumMap[track.albumCid] }
-        SirenTrackDetail(
+        val detail = SirenTrackDetail(
             cid = track.cid,
             name = data.optString("name", track.name),
             artists = track.artists,
@@ -206,6 +253,13 @@ class SirenApiClient(
             sourceUrl = data.optString("sourceUrl"),
             lyricUrl = data.optString("lyricUrl"),
         )
+        cacheWrite(detailCache, detail.cid, detail)
+        detail
+    }
+
+    private companion object {
+        const val CACHE_TTL_MS = 30 * 60 * 1000L
+        const val MAX_CACHE_ENTRIES = 128
     }
 
     private fun getJson(url: String): JSONObject {

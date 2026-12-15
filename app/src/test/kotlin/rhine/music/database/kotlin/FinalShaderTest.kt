@@ -58,7 +58,10 @@ class FinalShaderTest {
         val src = File("src/main/kotlin/rhine/music/database/kotlin/scene3d/OpticalArchiveRenderer.kt")
         if (!src.isFile) return
         val text = src.readText()
-        assertTrue("渲染器必须按输出尺寸计算低档视口", text.contains("motionRenderViewport(fboWidth, fboHeight, viewWidth, viewHeight, snap.motionRenderLow)"))
+        assertTrue(
+            "渲染器必须按输出尺寸与用户倍率计算低档视口",
+            text.contains("motionRenderViewport(") && text.contains("snap.motionRenderLow, motionResolutionPercentState"),
+        )
         assertTrue("最终合成必须上传 sceneExtent", text.contains("setSceneExtent(extentX, extentY)"))
         assertTrue("低档裁切时 TAA / FSR 让路", text.contains("val bypassMotionPost = croppedViewport && (mode == AaMode.TAA || mode == AaMode.FSR)"))
     }

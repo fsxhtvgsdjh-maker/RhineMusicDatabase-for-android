@@ -95,9 +95,16 @@ class MotionResolution {
  * 低档以输出尺寸为基准等比缩小场景视口并保持纹理原点（移植自 motionRenderViewport）。
  * 返回场景 FBO 内有效光栅区的像素尺寸（宽, 高），视口原点固定为左下角 (0, 0)。
  */
-fun motionRenderViewport(targetW: Int, targetH: Int, outputW: Int, outputH: Int, low: Boolean): Pair<Int, Int> {
+fun motionRenderViewport(
+    targetW: Int,
+    targetH: Int,
+    outputW: Int,
+    outputH: Int,
+    low: Boolean,
+    percent: Int = MOTION_RENDER_PERCENT,
+): Pair<Int, Int> {
     if (!low || targetW <= 0 || targetH <= 0 || outputW <= 0 || outputH <= 0) return targetW to targetH
-    val lowScale = MOTION_RENDER_PERCENT / 100.0
+    val lowScale = percent.coerceIn(40, 90) / 100.0
     val scale = min(1.0, min(lowScale * outputW / targetW, lowScale * outputH / targetH))
     val width = max(1, floor(targetW * scale + 0.5).toInt())
     val height = max(1, floor(targetH * scale + 0.5).toInt())

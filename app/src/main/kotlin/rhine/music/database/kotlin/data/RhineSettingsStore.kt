@@ -56,6 +56,8 @@ data class RhineAppSettings(
     val showAlbumsTab: Boolean = true,
     /** 搜索栏内容：搜索结果 / 当前歌单 / 隐藏。 */
     val searchSlotMode: ArchiveSearchSlotMode = ArchiveSearchSlotMode.SEARCH,
+    /** 进入歌单/专辑目录时自动打开「选择专辑」俯瞰（关闭则停留在目录列表）。 */
+    val autoCollectionOverview: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.DARK,
     /** 归档 3D 场景主题（莱茵 / 透明）；与 themeMode 相互独立。 */
     val archiveTheme: ArchiveTheme = ArchiveTheme.RHINE,
@@ -66,8 +68,10 @@ data class RhineAppSettings(
     val startupAnimation: Boolean = true,
     val vsyncEnabled: Boolean = true,
     val renderScalePercent: Int = 85,
-    /** 可变分辨率：运动中按输出 60% 绘制 3D 场景，停稳后恢复上限。 */
+    /** 可变分辨率：运动中按输出百分比绘制 3D 场景，停稳后恢复上限。 */
     val dynamicResolution: Boolean = true,
+    /** 可变分辨率运动档倍率（百分比，越低越省电、画面越软）。 */
+    val dynamicResolutionPercent: Int = 60,
     val aaMode: AaMode = AaMode.OFF,
     val aaScalePercent: Int = 125,
     /** FSR 的 RCAS 锐化强度（百分比，0 = 不锐化，100 = 最锐）。 */
@@ -165,6 +169,7 @@ class RhineSettingsStore(context: Context) {
             lane2Mode = ArchiveLane2Mode.fromId(prefs.getString(KEY_LANE2, ArchiveLane2Mode.DAILY.id)),
             lane3Mode = ArchiveLane3Mode.fromId(prefs.getString(KEY_LANE3, ArchiveLane3Mode.RADAR.id)),
             showAlbumsTab = prefs.getBoolean(KEY_SHOW_ALBUMS, true),
+            autoCollectionOverview = prefs.getBoolean(KEY_AUTO_COLLECTION_OVERVIEW, true),
             // 旧版只存了「显示 / 隐藏」布尔值，首次读取时迁移到三态。
             searchSlotMode = prefs.getString(KEY_SEARCH_SLOT_MODE, null)?.let { ArchiveSearchSlotMode.fromId(it) }
                 ?: if (prefs.getBoolean(KEY_SHOW_SEARCH, true)) {
@@ -181,6 +186,7 @@ class RhineSettingsStore(context: Context) {
             vsyncEnabled = prefs.getBoolean(KEY_VSYNC, true),
             renderScalePercent = prefs.getInt(KEY_RENDER_SCALE, 85).coerceIn(50, 100),
             dynamicResolution = prefs.getBoolean(KEY_DYNAMIC_RESOLUTION, true),
+            dynamicResolutionPercent = prefs.getInt(KEY_DYNAMIC_RESOLUTION_PERCENT, 60).coerceIn(40, 90),
             aaMode = AaMode.fromId(prefs.getString(KEY_AA_MODE, AaMode.OFF.id)),
             aaScalePercent = prefs.getInt(KEY_AA_SCALE, 125).coerceIn(100, 200),
             fsrSharpnessPercent = prefs.getInt(KEY_FSR_SHARPNESS, 50).coerceIn(0, 100),
@@ -230,6 +236,7 @@ class RhineSettingsStore(context: Context) {
             .putString(KEY_LANE2, settings.lane2Mode.id)
             .putString(KEY_LANE3, settings.lane3Mode.id)
             .putBoolean(KEY_SHOW_ALBUMS, settings.showAlbumsTab)
+            .putBoolean(KEY_AUTO_COLLECTION_OVERVIEW, settings.autoCollectionOverview)
             .putString(KEY_SEARCH_SLOT_MODE, settings.searchSlotMode.id)
             .putString(KEY_THEME_MODE, settings.themeMode.id)
             .putString(KEY_ARCHIVE_THEME, settings.archiveTheme.id)
@@ -240,6 +247,7 @@ class RhineSettingsStore(context: Context) {
             .putBoolean(KEY_VSYNC, settings.vsyncEnabled)
             .putInt(KEY_RENDER_SCALE, settings.renderScalePercent)
             .putBoolean(KEY_DYNAMIC_RESOLUTION, settings.dynamicResolution)
+            .putInt(KEY_DYNAMIC_RESOLUTION_PERCENT, settings.dynamicResolutionPercent)
             .putString(KEY_AA_MODE, settings.aaMode.id)
             .putInt(KEY_AA_SCALE, settings.aaScalePercent)
             .putInt(KEY_FSR_SHARPNESS, settings.fsrSharpnessPercent)
@@ -297,6 +305,8 @@ class RhineSettingsStore(context: Context) {
         const val KEY_VSYNC = "vsync_enabled"
         const val KEY_RENDER_SCALE = "render_scale_percent"
         const val KEY_DYNAMIC_RESOLUTION = "dynamic_resolution"
+        const val KEY_DYNAMIC_RESOLUTION_PERCENT = "dynamic_resolution_percent"
+        const val KEY_AUTO_COLLECTION_OVERVIEW = "auto_collection_overview"
         const val KEY_AA_MODE = "aa_mode"
         const val KEY_AA_SCALE = "aa_scale_percent"
         const val KEY_FSR_SHARPNESS = "fsr_sharpness_percent"

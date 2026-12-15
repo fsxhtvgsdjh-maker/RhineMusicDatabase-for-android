@@ -971,7 +971,9 @@ void main() {
         float transition = max(backend.z, 0.001);
         float fade = smoothstep(backend.y - transition, backend.y, v_uv.y);
         if (fade > 0.0) {
-            vec2 radius = vec2(20.0 * fade * g.viewport.x / 393.0) / vec2(textureSize(sceneColor, 0));
+            // 衬底只需要轻微柔化：半径压到 3dp，避免大偏移采样把 3D 内容复制成错位“重影”，
+            // 同时保留列表/详情面板背后的纸色衬底（浅色主题下文字可读性依赖它）。
+            vec2 radius = vec2(3.0 * fade * g.viewport.x / 393.0) / vec2(textureSize(sceneColor, 0));
             vec3 frosted = texture(sceneColor, sceneUV(clamp(v_uv, vec2(0.001), vec2(0.999)))).rgb * 0.24;
             frosted += texture(sceneColor, sceneUV(clamp(v_uv + vec2(0.75, 0.35) * radius, vec2(0.001), vec2(0.999)))).rgb * 0.19;
             frosted += texture(sceneColor, sceneUV(clamp(v_uv + vec2(-0.75, -0.35) * radius, vec2(0.001), vec2(0.999)))).rgb * 0.19;

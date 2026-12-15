@@ -5,6 +5,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -29,7 +30,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -42,6 +48,8 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import rhine.music.database.kotlin.protocol.MusicTrack
+import rhine.music.database.kotlin.scene3d.OpticalSceneController
+import rhine.music.database.kotlin.scene3d.OverviewUiState
 
 /*
  * 横屏宽屏 HUD：参考原项目桌面 / iPad（iOS 横屏）布局的舞台坐标 1080 设计稿。
@@ -236,6 +244,7 @@ fun WideArchiveHud(
     onOpenDetail: () -> Unit,
     onStepTrack: (Int) -> Unit,
     onOpenNavTab: (MainNavTab) -> Unit,
+    onOpenOverview: () -> Unit = {},
 ) {
     val u = stage.unit
     val W = stage.width
@@ -331,9 +340,22 @@ fun WideArchiveHud(
             u = u,
             width = W - col - 360f,
         )
-        WideText(activeTabTitle, col + 70f, 925f, 15f, colors.ink, fonts, u, width = W - col - 360f)
+        WideText(activeTabTitle, col + 70f, 925f, 15f, colors.ink, fonts, u, width = W - col - 470f)
         WideFlatButton("→", col + 310f, 903f, 46f, 46f, 28f, colors, fonts, u) { stepTab(1) }
-        WideText("← → 切换来源 / ↑ ↓ 选曲 / 点击查看详情", nav, 850f, 12f, colors.muted, fonts, u, width = 620f)
+        WideActionButton(
+            label = "切换专辑",
+            x = W - 59f - 132f,
+            y = 903f,
+            w = 132f,
+            h = 46f,
+            colors = colors,
+            fonts = fonts,
+            u = u,
+            size = 15f,
+            centered = true,
+            onClick = onOpenOverview,
+        )
+        WideText("← → 切换来源 / ↑ ↓ 选曲 / 点击查看详情 · 长按 3D 场景切换专辑", nav, 850f, 12f, colors.muted, fonts, u, width = 720f)
         }
         // 底栏页脚
         Box(
@@ -411,6 +433,218 @@ fun WideArchiveHud(
             )
             WideRule(x, 601f, W - x - 59f, colors.ink, 0.65f, u)
         }
+        }
+    }
+}
+
+/** 「歌单 / 专辑」筛选角标（原项目 cornerChoice）：右上角勾选三角。 */
+@Composable
+private fun WideOverviewChoice(
+    label: String,
+    x: Float,
+    y: Float,
+    checked: Boolean,
+    colors: RhineColors,
+    fonts: RhineFonts,
+    u: Float,
+    onClick: () -> Unit,
+) {
+    val density = LocalDensity.current
+    val border = if (colors.isGlass) Color.White.copy(alpha = 0.28f) else colors.ink.copy(alpha = 0.8f)
+    Box(
+        modifier = Modifier
+            .offset((x * u).dp, (y * u).dp)
+            .size((108f * u).dp, (44f * u).dp)
+            .border((1.4f * u).dp, border)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = colors.ink,
+            fontFamily = fonts.demibold,
+            fontSize = with(density) { (17f * u).dp.toSp() },
+            maxLines = 1,
+        )
+        if (checked) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val corner = size.width * (30f / 108f)
+                val vertical = size.height * (30f / 44f)
+                val triangle = Path().apply {
+                    moveTo(size.width - corner, 0f)
+                    lineTo(size.width, 0f)
+                    lineTo(size.width, vertical)
+                    close()
+                }
+                drawPath(triangle, color = colors.ink)
+                val check = Path().apply {
+                    moveTo(size.width - corner * 0.57f, vertical * 0.27f)
+                    lineTo(size.width - corner * 0.40f, vertical * 0.45f)
+                    lineTo(size.width - corner * 0.18f, vertical * 0.14f)
+                }
+                drawPath(
+                    check,
+                    color = colors.paper,
+                    style = Stroke(width = size.width * 0.024f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                )
+            }
+        }
+    }
+}
+
+/** 横屏「选择专辑」俯瞰 HUD（原项目 archiveOverviewHeader + 3D 歌单文字/编号标尺）。 */
+@Composable
+fun WideOverviewHud(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    stage: WideStage,
+    controller: OpticalSceneController,
+    onCancel: () -> Unit,
+    onConfirm: (String, Int) -> Unit,
+) {
+    val u = stage.unit
+    val W = stage.width
+    var ui by remember { mutableStateOf<OverviewUiState?>(null) }
+    LaunchedEffect(controller) {
+        while (true) {
+            ui = controller.overviewUiState()
+            withFrameNanos { }
+        }
+    }
+    val state = ui ?: return
+    val right = W - 59f
+    val top = 115.425f
+    fun confirmSelection() {
+        val result = controller.confirmOverview()
+        if (result != null) onConfirm(result.columnKey, result.trackIndex) else onCancel()
+    }
+    Box(modifier = Modifier.fillMaxSize()) {
+        // 顶部 / 底部轻遮罩，保证标题与角色文字在 3D 架位之上清晰可读。
+        Box(
+            modifier = Modifier
+                .offset(0.dp, 0.dp)
+                .size((W * u).dp, (230f * u).dp)
+                .background(
+                    Brush.verticalGradient(
+                        0f to colors.paper.copy(alpha = if (colors.isGlass) 0.62f else 0.78f),
+                        1f to Color.Transparent,
+                    ),
+                ),
+        )
+        // 3D 歌单文字（对齐上游 ArchiveHudLabel）：AL / PL 编号 + 标题 + 分割线 + 曲目数，选中排整体转琥珀色。
+        for (entry in state.entries) {
+            val sx = (entry.ndcX * 0.5f + 0.5f) * W
+            val sy = (0.5f - entry.ndcY * 0.5f) * 1080f
+            if (sx < -540f || sx > W + 60f || sy < -80f || sy > 1020f) continue
+            val alpha = (entry.fade * if (entry.selected) 1f else 0.76f).coerceIn(0f, 1f)
+            if (alpha <= 0.02f) continue
+            val accent = colors.amber.copy(alpha = alpha)
+            val main = if (entry.selected) accent else colors.ink.copy(alpha = alpha)
+            val subInk = colors.ink.copy(alpha = alpha * 0.56f)
+            Box(
+                modifier = Modifier
+                    .offset((sx * u).dp, (sy * u).dp)
+                    .size((660f * u).dp, (110f * u).dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {
+                            if (entry.selected) confirmSelection() else controller.selectOverviewColumn(entry.key)
+                        },
+                    ),
+            ) {
+                // 三维索引标尺的编号（选中为琥珀色），右侧是 ArchiveHudLabel 的 AL/PL 行。
+                WideText("%03d".format(entry.number), 0f, 8f, 44f, main, fonts, u, family = fonts.demibold, width = 116f)
+                Box(
+                    modifier = Modifier
+                        .offset((128f * u).dp, (5f * u).dp)
+                        .size((3f * u).dp, (16f * u).dp)
+                        .background(main),
+                )
+                WideText(
+                    "${if (entry.isAlbum) "AL" else "PL"} / %03d".format(entry.number),
+                    138f,
+                    2f,
+                    14f,
+                    main,
+                    fonts,
+                    u,
+                    family = fonts.demibold,
+                    tracking = 0.8f,
+                    width = 220f,
+                )
+                WideText(entry.title, 128f, 24f, 28f, main, fonts, u, family = fonts.bold, width = 500f)
+                Box(
+                    modifier = Modifier
+                        .offset((128f * u).dp, (70f * u).dp)
+                        .size((64f * u).dp, (1.5f * u).dp)
+                        .background(main),
+                )
+                WideText("${entry.trackCount} 首", 128f, 78f, 14f, subInk, fonts, u, width = 240f)
+            }
+        }
+        // 左上标题与返回
+        WideText("选择专辑", 59f, top - 10f, 44f, colors.ink, fonts, u, family = fonts.bold)
+        WideText("RHINE LAB / MUSIC DATABASE", 59f, 173f, 14f, colors.ink, fonts, u, family = fonts.demibold, tracking = 1f)
+        WideFlatButton("← 返回", 59f, 211f, 200f, 54f, 20f, colors, fonts, u, onClick = onCancel)
+        // 右上筛选角标：歌单 / 专辑（至少保留一个）
+        WideOverviewChoice(
+            label = "歌单",
+            x = right - 228f,
+            y = top,
+            checked = state.playlists,
+            colors = colors,
+            fonts = fonts,
+            u = u,
+            onClick = {
+                if (!(state.playlists && !state.albums)) {
+                    controller.setOverviewFilter(!state.playlists, state.albums)
+                }
+            },
+        )
+        WideOverviewChoice(
+            label = "专辑",
+            x = right - 108f,
+            y = top,
+            checked = state.albums,
+            colors = colors,
+            fonts = fonts,
+            u = u,
+            onClick = {
+                if (!(state.albums && !state.playlists)) {
+                    controller.setOverviewFilter(state.playlists, !state.albums)
+                }
+            },
+        )
+        if (state.selectedKey != null) {
+            // 上游 archiveOverviewHeader：确认是 148×54 描边控制件（control outlined），文字 20 demibold。
+            Box(
+                modifier = Modifier
+                    .offset(((right - 148f) * u).dp, (873f * u).dp)
+                    .size((148f * u).dp, (54f * u).dp)
+                    .border((1f * u).dp, colors.ink.copy(alpha = 0.55f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { confirmSelection() },
+                    ),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Text(
+                    text = "确认 →",
+                    color = colors.ink,
+                    fontFamily = fonts.demibold,
+                    fontSize = with(LocalDensity.current) { (20f * u).dp.toSp() },
+                    maxLines = 1,
+                    modifier = Modifier.padding(start = 10.dp),
+                )
+            }
+        } else {
+            WideText("没有符合条件的收藏", 59f, 330f, 20f, colors.ink, fonts, u)
         }
     }
 }

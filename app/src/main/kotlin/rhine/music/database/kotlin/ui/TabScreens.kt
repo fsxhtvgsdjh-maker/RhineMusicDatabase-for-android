@@ -1060,6 +1060,7 @@ data class SettingsCallbacks(
     val onSelectLane3: (ArchiveLane3Mode) -> Unit,
     val onSelectShowAlbums: (Boolean) -> Unit,
     val onSelectSearchSlot: (ArchiveSearchSlotMode) -> Unit,
+    val onSelectAutoCollectionOverview: (Boolean) -> Unit,
     val onSelectThemeMode: (ThemeMode) -> Unit,
     val onSelectArchiveTheme: (ArchiveTheme) -> Unit,
     val onStepGlassBoxTransparency: (Int) -> Unit,
@@ -1071,6 +1072,7 @@ data class SettingsCallbacks(
     val onSelectVsync: (Boolean) -> Unit,
     val onStepRenderScale: (Int) -> Unit,
     val onSelectDynamicResolution: (Boolean) -> Unit,
+    val onSelectDynamicResolutionPercent: (Int) -> Unit,
     val onSelectAaMode: (AaMode) -> Unit,
     val onStepAaScale: (Int) -> Unit,
     val onStepFsrSharpness: (Int) -> Unit,
@@ -2097,6 +2099,16 @@ fun SettingsScreen(
                     SettingDropdownRow(
                         colors = colors,
                         fonts = fonts,
+                        title = "选择专辑俯瞰",
+                        subtitle = "进入收藏歌单/专辑等目录时，直接用 3D 俯瞰选择具体歌单",
+                        valueLabel = if (settings.autoCollectionOverview) "自动出现" else "手动切换",
+                        options = listOf("自动出现", "手动切换"),
+                        selectedIndex = if (settings.autoCollectionOverview) 0 else 1,
+                        onSelect = { callbacks.onSelectAutoCollectionOverview(it == 0) },
+                    )
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
                         title = "搜索栏",
                         subtitle = "「当前歌单」把这一栏换成正在播放的歌单",
                         valueLabel = settings.searchSlotMode.label,
@@ -2248,12 +2260,25 @@ fun SettingsScreen(
                         colors = colors,
                         fonts = fonts,
                         title = "可变分辨率",
-                        subtitle = "开启后可在运动中降低 3D 渲染分辨率，停稳后恢复上限。",
+                        subtitle = "运动中降低 3D 渲染分辨率，停稳后恢复上限；倍率越低越省电。",
                         valueLabel = if (settings.dynamicResolution) "开启" else "关闭",
                         options = listOf("开启", "关闭"),
                         selectedIndex = if (settings.dynamicResolution) 0 else 1,
                         onSelect = { callbacks.onSelectDynamicResolution(it == 0) },
                     )
+                    if (settings.dynamicResolution) {
+                        SettingDropdownRow(
+                            colors = colors,
+                            fonts = fonts,
+                            title = "可变分辨率倍率",
+                            subtitle = "运动中按屏幕该比例绘制 3D；数值越低耗电越少",
+                            valueLabel = "${settings.dynamicResolutionPercent}%",
+                            options = listOf("50%", "60%", "70%", "80%"),
+                            selectedIndex = listOf(50, 60, 70, 80)
+                                .indexOf(settings.dynamicResolutionPercent).coerceAtLeast(0),
+                            onSelect = { callbacks.onSelectDynamicResolutionPercent(listOf(50, 60, 70, 80)[it]) },
+                        )
+                    }
                     SettingDropdownRow(
                         colors = colors,
                         fonts = fonts,
@@ -3085,7 +3110,8 @@ fun QueueOverlay(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.paper.copy(alpha = 0.96f))
+            // 队列是全屏模态：实底纸色，避免下层详情/设置内容透出形成“被遮挡”的错觉。
+            .background(colors.paper)
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {

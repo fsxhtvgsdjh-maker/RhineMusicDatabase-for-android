@@ -68,6 +68,17 @@ class OpticalArchiveRenderer(
     @Volatile
     var onInvalidate: (() -> Unit)? = null
 
+    /** 可变分辨率运动档倍率（百分比，40..90）：越低越省电，运动中画面越软。 */
+    @Volatile
+    private var motionResolutionPercentState: Int = 60
+
+    var motionResolutionPercent: Int
+        get() = motionResolutionPercentState
+        set(value) {
+            motionResolutionPercentState = value.coerceIn(40, 90)
+            requestRedraw()
+        }
+
     /** 触发一次重绘：封面是异步到达的，不触发就会出现「封面不刷新」。 */
     private fun requestRedraw() {
         val callback = onInvalidate ?: return
@@ -791,7 +802,9 @@ class OpticalArchiveRenderer(
         if (spineTitlesEnabledState) ensureSpineTextures(snap)
         val mode = aaMode
         // 可变分辨率低档：场景视口按输出尺寸的 60% 等比缩小并锚定在场景纹理左下角原点。
-        val (sceneW, sceneH) = motionRenderViewport(fboWidth, fboHeight, viewWidth, viewHeight, snap.motionRenderLow)
+        val (sceneW, sceneH) = motionRenderViewport(
+            fboWidth, fboHeight, viewWidth, viewHeight, snap.motionRenderLow, motionResolutionPercentState,
+        )
         val croppedViewport = sceneW != fboWidth || sceneH != fboHeight
         if (lastLowViewport != croppedViewport) {
             lastLowViewport = croppedViewport

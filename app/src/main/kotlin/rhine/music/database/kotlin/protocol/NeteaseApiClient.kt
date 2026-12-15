@@ -17,6 +17,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.UUID
+import kotlin.random.Random
 import java.util.concurrent.TimeUnit
 
 /**
@@ -829,6 +830,121 @@ class NeteaseApiClient(
         if (!hasLoginCookie()) return@withContext false
         uploadListenLog("_pld", listenPld(song, source, playedSec, ended).toString(), endAtSec)
     }
+
+    /**
+     * 听歌打卡（eapi `/api/feedback/weblog`，对标上游 scrobble 模块，桌面 osx 形态）：
+     * `startplay` 进「最近播放」，`play` 带 `time` 秒数涨「听歌排行 / 听歌时长」。
+     * 这是听歌时长真正入库的接口；relay/NCBL 只维持播放状态与客户端明细。
+     */
+    private fun scrobbleEapiPost(data: JSONObject): JSONObject {
+        val uri = "/api/feedback/weblog"
+        val now = System.currentTimeMillis()
+        val (cookieHeader, headerObj) = synchronized(this) {
+            val csrf = cookieJar["__csrf"].orEmpty()
+            val h = JSONObject()
+                .put("osver", "15.5")
+                .put("deviceId", deviceId)
+                .put("os", "osx")
+                .put("appver", "3.1.10.5100")
+                .put("versioncode", "140")
+                .put("mobilename", "")
+                .put("buildver", (now / 1000L).toString())
+                .put("resolution", "1920x1080")
+                .put("__csrf", csrf)
+                .put("channel", "netease")
+                .put("requestId", "${now}_${1000 + Random.nextInt(9000)}")
+            cookieJar["MUSIC_U"]?.let { h.put("MUSIC_U", it) }
+            cookieJar["MUSIC_A"]?.let { h.put("MUSIC_A", it) }
+            // 按上游把 cookie 的 os 强制成 osx（桌面客户端形态），登录下发的移动端字段不覆盖。
+            val merged = LinkedHashMap<String, String>()
+            merged.putAll(cookieJar)
+            merged["os"] = "osx"
+            merged["appver"] = "3.1.10.5100"
+            merged["osver"] = "15.5"
+            merged["channel"] = "netease"
+            merged["__remember_me"] = "true"
+            merged["ntes_kaola_ad"] = "1"
+            merged["deviceId"] = deviceId
+            merged.entries.joinToString("; ") { "${it.key}=${it.value}" } to h
+        }
+        val payloadJson = JSONObject(data.toString())
+            .put("header", headerObj.toString())
+            .put("e_r", false)
+        val params = NeteaseCrypto.eapi(uri, payloadJson.toString())
+        val form = FormBody.Builder().add("params", params).build()
+        val req = Request.Builder()
+            .url("https://interfacepc.music.163.com/eapi/feedback/weblog")
+            .header("Referer", webOrigin)
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 " +
+                    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+            )
+            .header("Cookie", cookieHeader)
+            .post(form)
+            .build()
+        client.newCall(req).execute().use { res ->
+            val raw = res.body?.bytes() ?: return JSONObject()
+            val asText = raw.toString(Charsets.UTF_8)
+            if (asText.trimStart().startsWith("{")) return JSONObject(asText)
+            val decrypted = runCatching { NeteaseCrypto.eapiDecrypt(raw) }.getOrDefault("{}")
+            return if (decrypted.trimStart().startsWith("{")) JSONObject(decrypted) else JSONObject()
+        }
+    }
+
+    /** `startplay`：把歌曲写进「最近播放」。 */
+    suspend fun reportScrobbleStart(songId: String, sourceId: String): Boolean =
+        withContext(Dispatchers.IO) {
+            if (!hasLoginCookie() || songId.isBlank()) return@withContext false
+            val logs = JSONArray(listOf(
+                JSONObject()
+                    .put("action", "startplay")
+                    .put(
+                        "json",
+                        JSONObject()
+                            .put("id", songId)
+                            .put("type", "song")
+                            .put("mainsite", "1")
+                            .put("mainsiteWeb", "1")
+                            .put("content", "id=$sourceId"),
+                    ),
+            )).toString()
+            val code = runCatching {
+                scrobbleEapiPost(JSONObject().put("logs", logs)).optInt("code", -1)
+            }.getOrDefault(-1)
+            Log.i("RhineNetease", "scrobble startplay id=$songId code=$code")
+            code == 200
+        }
+
+    /** `play`：按真实播放秒数累加听歌时长 / 听歌排行。 */
+    suspend fun reportScrobblePlay(songId: String, sourceId: String, playedSec: Int): Boolean =
+        withContext(Dispatchers.IO) {
+            if (!hasLoginCookie() || songId.isBlank() || playedSec <= 0) return@withContext false
+            val logs = JSONArray(listOf(
+                JSONObject()
+                    .put("action", "play")
+                    .put(
+                        "json",
+                        JSONObject()
+                            .put("download", 0)
+                            .put("end", "playend")
+                            .put("id", songId)
+                            .put("sourceId", sourceId)
+                            .put("time", playedSec)
+                            .put("type", "song")
+                            .put("wifi", 0)
+                            .put("source", "list")
+                            .put("mainsite", "1")
+                            .put("mainsiteWeb", "1")
+                            .put("content", "id=$sourceId"),
+                    ),
+            )).toString()
+            val code = runCatching {
+                scrobbleEapiPost(JSONObject().put("logs", logs)).optInt("code", -1)
+            }.getOrDefault(-1)
+            Log.i("RhineNetease", "scrobble play id=$songId time=${playedSec}s code=$code")
+            code == 200
+        }
 
     /**
      * 上报播放状态（weapi `/api/relay/play/state/submit`，对标上游 relay_play_state_submit）。
