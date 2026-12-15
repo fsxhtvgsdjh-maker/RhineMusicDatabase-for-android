@@ -57,10 +57,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -111,6 +114,24 @@ fun BottomPlayerAndNav(
     onSelectNavTab: (MainNavTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    if (colors.isGlass) {
+        GlassBottomPlayerAndNav(
+            colors = colors,
+            fonts = fonts,
+            currentTitle = currentTitle,
+            currentSubtitle = currentSubtitle,
+            currentCover = currentCover,
+            isPlaying = isPlaying,
+            activeNavTab = activeNavTab,
+            onOpenDetail = onOpenDetail,
+            onTogglePlay = onTogglePlay,
+            onNext = onNext,
+            onOpenQueue = onOpenQueue,
+            onSelectNavTab = onSelectNavTab,
+            modifier = modifier,
+        )
+        return
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -286,6 +307,167 @@ fun BottomPlayerAndNav(
                             .height(22.dp)
                             .background(colors.line),
                     )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 透明主题的竖屏底部控制层：参考上游 iOS 液态玻璃布局，
+ * 迷你播放器与底部导航各是一枚悬浮的圆角玻璃胶囊，3D 场景从胶囊下方透出。
+ */
+@Composable
+private fun GlassBottomPlayerAndNav(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    currentTitle: String,
+    currentSubtitle: String,
+    currentCover: Bitmap?,
+    isPlaying: Boolean,
+    activeNavTab: MainNavTab,
+    onOpenDetail: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onNext: () -> Unit,
+    onOpenQueue: () -> Unit,
+    onSelectNavTab: (MainNavTab) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val capsule = RoundedCornerShape(50)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(60.dp)
+                .liquidGlass(capsule, base = colors.paper, opacity = 0.66f)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onOpenDetail,
+                )
+                .padding(start = 11.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.White.copy(alpha = 0.10f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (currentCover != null && !currentCover.isRecycled) {
+                    Image(
+                        bitmap = currentCover.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Text(text = "♪", color = colors.muted, fontSize = 16.sp)
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                if (currentSubtitle.isBlank()) {
+                    Text(
+                        text = currentTitle.ifBlank { "未在播放" },
+                        color = colors.ink.copy(alpha = 0.88f),
+                        fontFamily = fonts.demibold,
+                        fontSize = 13.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else {
+                    Text(
+                        text = currentTitle.ifBlank { "未在播放" },
+                        color = colors.ink,
+                        fontFamily = fonts.demibold,
+                        fontSize = 13.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(1.dp))
+                    Text(
+                        text = currentSubtitle,
+                        color = colors.ink.copy(alpha = 0.68f),
+                        fontFamily = fonts.regular,
+                        fontSize = 10.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onTogglePlay,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (isPlaying) {
+                    RhinePauseIcon(color = GlassHighlightColor, size = 16.dp, barWidth = 2.2.dp)
+                } else {
+                    RhineTriangleIcon(color = GlassHighlightColor, filled = true, size = 16.dp)
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onNext,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                RhineSkipIcon(color = GlassHighlightColor, isNext = true, size = 18.dp, strokeWidth = 1.6.dp)
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(62.dp)
+                .liquidGlass(capsule, base = colors.paper, opacity = 0.68f)
+                .padding(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MainNavTab.entries.forEach { tab ->
+                val selected = tab == activeNavTab
+                val fg = if (selected) colors.amber else GlassHighlightColor.copy(alpha = 0.86f)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(50))
+                        .background(if (selected) Color.White.copy(alpha = 0.12f) else Color.Transparent)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { onSelectNavTab(tab) },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        GlassTabIcon(tab = tab, color = fg, iconSize = 20.dp)
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = tab.zh,
+                            color = fg,
+                            fontFamily = if (selected) fonts.demibold else fonts.regular,
+                            fontSize = 10.5.sp,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }
@@ -881,12 +1063,14 @@ data class SettingsCallbacks(
     val onSelectThemeMode: (ThemeMode) -> Unit,
     val onSelectArchiveTheme: (ArchiveTheme) -> Unit,
     val onStepGlassBoxTransparency: (Int) -> Unit,
+    val onSelectSpineTitle: (Boolean) -> Unit,
     val onStepArchiveMask: (Int) -> Unit,
     val onSelectStartupAnimation: (Boolean) -> Unit,
     val onReplayInit: () -> Unit,
     val onSelectUiSounds: (Boolean) -> Unit,
     val onSelectVsync: (Boolean) -> Unit,
     val onStepRenderScale: (Int) -> Unit,
+    val onSelectDynamicResolution: (Boolean) -> Unit,
     val onSelectAaMode: (AaMode) -> Unit,
     val onStepAaScale: (Int) -> Unit,
     val onStepFsrSharpness: (Int) -> Unit,
@@ -1966,6 +2150,16 @@ fun SettingsScreen(
                     SettingDropdownRow(
                         colors = colors,
                         fonts = fonts,
+                        title = "CD 盒侧面显示歌曲标题",
+                        subtitle = "在 CD 盒侧面（封条）上竖排显示当前歌曲标题",
+                        valueLabel = if (settings.spineTitle) "开启" else "关闭",
+                        options = listOf("开启", "关闭"),
+                        selectedIndex = if (settings.spineTitle) 0 else 1,
+                        onSelect = { callbacks.onSelectSpineTitle(it == 0) },
+                    )
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
                         title = "界面音效",
                         subtitle = "选中唱片、页面开合与初始化语音提示",
                         valueLabel = if (settings.uiSounds) "开启" else "关闭",
@@ -2015,6 +2209,13 @@ fun SettingsScreen(
                         },
                         valueLabel = "OpenGL ES 3.0 · $fps FPS",
                     )
+                    SettingChoiceRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "自动画质",
+                        subtitle = "首次启动检测设备性能并自动选择最佳画面设置，目标 60 FPS",
+                        valueLabel = if (settings.autoPerformanceTuned) "已检测" else "待检测",
+                    )
                     SettingDropdownRow(
                         colors = colors,
                         fonts = fonts,
@@ -2042,6 +2243,16 @@ fun SettingsScreen(
                         valueLabel = if (settings.renderScalePercent == 100) "100% · 原生" else "${settings.renderScalePercent}%",
                         onDecrement = { callbacks.onStepRenderScale(-1) },
                         onIncrement = { callbacks.onStepRenderScale(1) },
+                    )
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "可变分辨率",
+                        subtitle = "开启后可在运动中降低 3D 渲染分辨率，停稳后恢复上限。",
+                        valueLabel = if (settings.dynamicResolution) "开启" else "关闭",
+                        options = listOf("开启", "关闭"),
+                        selectedIndex = if (settings.dynamicResolution) 0 else 1,
+                        onSelect = { callbacks.onSelectDynamicResolution(it == 0) },
                     )
                     SettingDropdownRow(
                         colors = colors,

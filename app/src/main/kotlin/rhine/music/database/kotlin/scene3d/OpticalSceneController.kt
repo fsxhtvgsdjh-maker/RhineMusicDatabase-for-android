@@ -58,6 +58,8 @@ data class SceneFrameSnapshot(
     val floorColor: Vec3,
     val rackInstances: RackInstanceData,
     val heroActors: List<CardActorState>,
+    /** 可变分辨率低档：渲染器按输出尺寸 60% 绘制场景并交给最终合成放大。 */
+    val motionRenderLow: Boolean = false,
 )
 
 /** 一栏对应一个歌单：key 稳定标识歌单，trackCount 为栏内曲目数。 */
@@ -242,8 +244,17 @@ class OpticalSceneController {
     var targetDetailMode: Boolean
         get() = targetDetailModeState
         set(value) {
-            targetDetailModeState = value
-            requestInvalidate()
+            val previous = targetDetailModeState
+            if (previous != value) {
+                synchronized(lock) {
+                    if (dynamicResolutionEnabled) {
+                        // archive → detail 锁定当前档位；detail → archive 放回默认沿用上限。
+                        motionResolution.beginDiscTransition(motionResolution.low(), returning = !value)
+                    }
+                    targetDetailModeState = value
+                }
+                requestInvalidate()
+            }
         }
 
     @Volatile
@@ -338,6 +349,69 @@ class OpticalSceneController {
      * 它们在静止时会被原地冻结（见 [advanceLocked]）。
      */
     fun needsFrame(): Boolean = synchronized(lock) { sceneActiveLocked() }
+
+    // ------------------------------------------------------------------
+    // 可变分辨率（动态分辨率）：参考上游 MotionResolution
+    // ------------------------------------------------------------------
+
+    private var dynamicResolutionEnabled: Boolean = true
+    private val motionResolution = MotionResolution()
+    private var playbackScrollRequested = false
+
+    /** 开关「可变分辨率」；切换时清空档位，下一帧按新设置渲染。 */
+    fun setDynamicResolution(enabled: Boolean) {
+        var changed = false
+        synchronized(lock) {
+            if (dynamicResolutionEnabled != enabled) {
+                dynamicResolutionEnabled = enabled
+                motionResolution.reset()
+                playbackScrollRequested = false
+                changed = true
+            }
+        }
+        if (changed) requestInvalidate()
+    }
+
+    /** 浏览手势开始（触摸按下 / 滚轮开始）：重置滑动速度窗口。 */
+    fun beginArchiveScroll(nowMs: Long = nowMs()) {
+        synchronized(lock) { beginArchiveScrollLocked(nowMs) }
+    }
+
+    private fun beginArchiveScrollLocked(nowMs: Long = nowMs()) {
+        if (dynamicResolutionEnabled) motionResolution.beginScroll(nowMs)
+    }
+
+    /** 记录浏览位移（单位：滑过的曲目或架位数）；达到中速阈值时降到低档。 */
+    fun recordArchiveScroll(travel: Double, nowMs: Long = nowMs()) {
+        var lowered = false
+        synchronized(lock) {
+            recordArchiveScrollLocked(travel, nowMs)
+            lowered = motionResolution.low()
+        }
+        if (lowered) requestInvalidate()
+    }
+
+    private fun recordArchiveScrollLocked(travel: Double, nowMs: Long) {
+        if (dynamicResolutionEnabled && !targetDetailMode && !bootActive) {
+            motionResolution.scroll(travel, nowMs)
+        }
+    }
+
+    /** 播放自动跟随滚动（切歌 / 自动对齐）下一次采样直接使用低档。 */
+    fun requestArchivePlaybackScroll() {
+        var queued = false
+        synchronized(lock) {
+            if (dynamicResolutionEnabled && columns.isNotEmpty()) {
+                playbackScrollRequested = true
+                queued = true
+            }
+        }
+        if (queued) requestInvalidate()
+    }
+
+    /** 当前帧是否使用可变分辨率低档。 */
+    val motionRenderLow: Boolean
+        get() = synchronized(lock) { motionResolution.low() && !bootActive }
 
     /** 开屏时间轴（秒）：[startBoot] 归零，随场景帧推进，到 [BootTimeline.DURATION] 自动结束。 */
     @Volatile
@@ -744,6 +818,9 @@ class OpticalSceneController {
     private val drag = ArchiveDrag()
     private var momentum: PlaneMomentum? = null
     private var pendingCellChange: Pair<String, Int>? = null
+    /** 上一帧 advance 之前的轨道位置，供可变分辨率判定相机是否仍在移动。 */
+    private var prevFrameColumn = 0.0
+    private var prevFrameRail = 0.0
 
     // ------------------------------------------------------------------
     // 栏位（歌单）管理
@@ -832,11 +909,21 @@ class OpticalSceneController {
             }
             val target = columns[activeColumnKey] ?: columns.values.first()
             if (target.key != activeKey) {
+                val previousExisted = previous.containsKey(activeKey)
                 val fresh = previous[target.key] == null
+                val gestureScrolling = drag.active || holding || momentum != null || dragTrackActive
                 val lane = nearestCopy(laneIndexLocked(target.key), actorLane.toDouble(), columns.size)
                 val row = nearestCopy(target.focusRow, actorRow.toDouble(), target.count)
                 momentum = null
                 dragTrackActive = false
+                // 集合切换：手机竖屏直接降到低档，横屏 / 平板沿用上限档直到停稳。
+                // 拖动跨栏时由滑动速度判据接管，不覆盖正在低档渲染的浏览手势。
+                if (dynamicResolutionEnabled && previousExisted && !bootActive &&
+                    !targetDetailMode && !gestureScrolling
+                ) {
+                    val phone = lastWidth < lastHeight
+                    motionResolution.beginCollectionTransition(phone)
+                }
                 selectCellLocked(CellCoord(lane, row), notify = false)
                 if (fresh) {
                     // 新出现的栏：镜头直接落到该栏，不横向滑入
@@ -863,6 +950,7 @@ class OpticalSceneController {
         var event: Pair<String, Int>? = null
         synchronized(lock) {
             val column = activeColumnLocked() ?: return@synchronized
+            if (delta != 0) recordArchiveScrollLocked(delta.toDouble(), nowMs())
             val next = wrapIndex(selectedIndexLocked() + delta, column.count)
             val row = nearestCopy(column.firstRow + next, actorRow.toDouble(), column.count)
             selectCellLocked(CellCoord(actorLane, row), notify = false)
@@ -901,6 +989,8 @@ class OpticalSceneController {
             momentum = null
             returning.clear()
             pulses.clear()
+            motionResolution.reset()
+            playbackScrollRequested = false
             lastInteraction = simTimeSec
         }
         requestInvalidate()
@@ -938,6 +1028,7 @@ class OpticalSceneController {
             holding = browsing
             inspecting = !browsing && canInspect
             dragTrackActive = false
+            if (browsing) beginArchiveScrollLocked()
             startTrackLane = columnCamera.value
             startTrackRow = rail.value
             val basis = dragProjectionLocked()
@@ -1024,6 +1115,11 @@ class OpticalSceneController {
             val rawDt = wallDt.coerceIn(0.001, 0.05)
             val bootDt = wallDt.coerceIn(0.001, 1.0)
             val seconds = rawDt * animationSpeed.coerceIn(0.1f, 4f)
+            if (playbackScrollRequested) {
+                // 集合与唱片转场先更新档位，再由本次自动跟随决定首帧分辨率。
+                if (dynamicResolutionEnabled) motionResolution.beginPlaybackScroll()
+                playbackScrollRequested = false
+            }
             advanceLocked(seconds, bootDt)
             event = pendingCellChange
             pendingCellChange = null
@@ -1052,6 +1148,8 @@ class OpticalSceneController {
 
     /** NativeScene::update（非开场镜头）。 */
     private fun advanceLocked(seconds: Double, rawSeconds: Double = seconds) {
+        prevFrameColumn = columnCamera.value
+        prevFrameRail = rail.value
         // 环境量（呼吸 / 扫描时间）只在场景本身有非环境动画时推进：
         // 画面已经静止时它们原地冻结，重新动起来时不会出现跳变。
         // 这里刻意不含「相机收敛」：环境冻结后相机还会继续收敛到冻结后的目标，
@@ -1312,6 +1410,30 @@ class OpticalSceneController {
             (eye - desiredEye).length() < CAMERA_EPS &&
             (aim - cameraAim).length() < CAMERA_EPS
 
+        // 可变分辨率：场景不再移动且没有滚动输入时，在收敛的这一帧直接解除低档（本帧即按上限渲染）。
+        if (bootActive) {
+            motionResolution.reset()
+        } else if (dynamicResolutionEnabled && motionResolution.active() && seconds > 0.0) {
+            val motionThreshold = 0.002
+            val scrolling = !targetDetailMode && (holding || dragTrackActive || momentum != null)
+            val cameraMoving =
+                abs(columnCamera.value - prevFrameColumn) > motionThreshold * seconds ||
+                    abs(rail.value - prevFrameRail) > motionThreshold * seconds ||
+                    abs(columnCamera.velocity) > motionThreshold ||
+                    abs(rail.velocity) > motionThreshold ||
+                    (eye - prevEye).length() > 0.05f * seconds ||
+                    (aim - prevAim).length() > 0.05f * seconds ||
+                    abs(fovDeg - prevFov) > 0.02f * seconds
+            val discMoving =
+                abs(detail - detailTargetLocked()) > 0.001 ||
+                    actorReturnY != null ||
+                    abs(actorLift.velocity) > motionThreshold ||
+                    abs(actorRotation - targetRotation) > 0.001 ||
+                    returning.isNotEmpty()
+            val settled = !cameraMoving && !discMoving && laneLiftsSettledLocked()
+            motionResolution.advance(scrolling, settled)
+        }
+
         val renderedDistance = (eye - aim).length()
         val bgTheme = themeWave.background(simTimeSec)
         val fogNear = renderedDistance + lerp(5.0 - 4.0 * bgTheme, -1.0, detail).toFloat()
@@ -1523,6 +1645,7 @@ class OpticalSceneController {
                 instanceCount = instStates.size / 4,
             ),
             heroActors = heroActors,
+            motionRenderLow = motionResolution.low() && !bootActive,
         )
     }
 
@@ -1576,7 +1699,8 @@ class OpticalSceneController {
      * 除了自身动画，相机（眼位 / 注视点 / 视场角）也必须收敛到位：
      * 环境量冻结后相机会继续收敛到冻结后的目标，收敛完才算真正静止。
      */
-    private fun sceneActiveLocked(): Boolean = sceneAnimatingLocked() || !cameraSettled
+    private fun sceneActiveLocked(): Boolean =
+        sceneAnimatingLocked() || !cameraSettled || (dynamicResolutionEnabled && motionResolution.active())
 
     /** 详情态镜头跟随的归位卡片（[advanceLocked] 与收敛判定共用同一判定）。 */
     private fun focusReturningLocked(): ReturningActor? {
@@ -1713,6 +1837,12 @@ class OpticalSceneController {
         dragTrackLane = startTrackLane + drag.valueLane * LANE_PITCH
         dragTrackRow = startTrackRow - drag.valueRow * ROW_PITCH
         dragTrackActive = true
+        val laneTravel = (dragTrackLane - columnCamera.value) / LANE_PITCH
+        val rowTravel = (rail.value - dragTrackRow) / ROW_PITCH
+        recordArchiveScrollLocked(
+            if (abs(laneTravel) > abs(rowTravel)) laneTravel else rowTravel,
+            nowMs(),
+        )
         columnCamera.reset(dragTrackLane)
         rail.reset(dragTrackRow)
         navigatePlaneLocked(

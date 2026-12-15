@@ -42,6 +42,7 @@ class OpticalArchiveRenderer(
         /** 每帧最多上传的封面 / 标签纹理数：把切换栏位时的纹理洪峰摊到后面几帧。 */
         private const val MAX_COVER_UPLOADS_PER_FRAME = 2
         private const val MAX_LABEL_UPLOADS_PER_FRAME = 2
+        private const val MAX_SPINE_UPLOADS_PER_FRAME = 2
         private const val FLOATS_PER_VERTEX = 8
         private const val VERTEX_STRIDE_BYTES = FLOATS_PER_VERTEX * 4
         private const val FLOATS_PER_INSTANCE = 20
@@ -200,6 +201,61 @@ class OpticalArchiveRenderer(
 
     @Volatile
     private var clearCoversRequested = false
+
+    /** 上一次实际使用的可变分辨率档位（仅用于切换时输出一条日志）。 */
+    private var lastLowViewport: Boolean? = null
+
+    // ---- 自动画质检测（首次启动基准测速用）----
+
+    /** 基准测速期间强制持续出帧（场景静止时也会请求下一帧）。 */
+    @Volatile
+    var autoBenchmarkActive: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                requestRedraw()
+            }
+        }
+
+    /** 已完成的 onDrawFrame 帧数：供首次启动自动画质检测按墙钟采样帧率。 */
+    @Volatile
+    var renderedFrameCount: Long = 0L
+        private set
+
+    // ---- CD 盒侧面（封条）曲名覆盖层 ----
+
+    @Volatile
+    private var spineTitlesEnabledState: Boolean = false
+
+    /** 是否在 CD 盒侧面显示歌曲标题（设置项「CD 盒侧面显示歌曲标题」）。 */
+    var spineTitlesEnabled: Boolean
+        get() = spineTitlesEnabledState
+        set(value) {
+            if (spineTitlesEnabledState != value) {
+                spineTitlesEnabledState = value
+                requestRedraw()
+            }
+        }
+
+    private var spineProgram = 0
+    private var spineVao = 0
+    private var spineVbo = 0
+    private var spineVertCount = 0
+
+    /** 封面键 → 封条曲名纹理。超过 64 条淘汰最久未用的并释放纹理。 */
+    private val spineTexBySong = object : LinkedHashMap<Int, Int>(72, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, Int>): Boolean {
+            if (size > 64) {
+                GLES30.glDeleteTextures(1, intArrayOf(eldest.value), 0)
+                spineKeyBySong.remove(eldest.key)
+                return true
+            }
+            return false
+        }
+    }
+
+    /** 封面键 → 生成该封条纹理时使用的 标题|纸底色 键，用于判断是否需要重绘。 */
+    private val spineKeyBySong = HashMap<Int, String>()
 
     @Volatile
     var lastHeroCount: Int = 0
@@ -568,6 +624,19 @@ class OpticalArchiveRenderer(
 
         surfaceProgram = createProgram(OpticalShaders.SURFACE_VERT, OpticalShaders.SURFACE_FRAG)
         finalProgram = createProgram(OpticalShaders.QUAD_VERT, OpticalShaders.FINAL_FRAG)
+        // 封条曲名覆盖层着色器：失败时仅关闭侧面曲名，不影响其它渲染。
+        spineProgram = 0
+        runCatching {
+            spineProgram = createProgram(OpticalShaders.SPINE_VERT, OpticalShaders.SPINE_FRAG)
+        }.onFailure { error ->
+            Log.e(TAG, "封条曲名着色器创建失败，侧面曲名不可用", error)
+            spineProgram = 0
+        }
+        spineVao = 0
+        spineVbo = 0
+        spineVertCount = 0
+        spineTexBySong.clear()
+        spineKeyBySong.clear()
         // 机架精简着色器是可降级路径：个别驱动上编译失败时只让机架退回完整表面着色器，
         // 不能连带让整个应用起不来。
         rackProgram = 0
@@ -624,6 +693,7 @@ class OpticalArchiveRenderer(
         fboHeight = 0
         taaHistoryValid = false
         prevViewProj = null
+        lastLowViewport = null
         resetCoverTexturesForNewContext()
 
         bindUniformAndSamplers()
@@ -718,14 +788,28 @@ class OpticalArchiveRenderer(
         val snap = controller.stepAndBuildFrame(viewWidth, viewHeight)
         lastHeroCount = snap.heroActors.size
         lastRackCount = snap.rackInstances.instanceCount
+        if (spineTitlesEnabledState) ensureSpineTextures(snap)
         val mode = aaMode
+        // 可变分辨率低档：场景视口按输出尺寸的 60% 等比缩小并锚定在场景纹理左下角原点。
+        val (sceneW, sceneH) = motionRenderViewport(fboWidth, fboHeight, viewWidth, viewHeight, snap.motionRenderLow)
+        val croppedViewport = sceneW != fboWidth || sceneH != fboHeight
+        if (lastLowViewport != croppedViewport) {
+            lastLowViewport = croppedViewport
+            Log.i(TAG, "motion resolution low=$croppedViewport viewport=${sceneW}x${sceneH} fbo=${fboWidth}x$fboHeight")
+        }
+        val extentX = sceneW.toFloat() / fboWidth
+        val extentY = sceneH.toFloat() / fboHeight
+        // 依赖运动历史的 TAA / FSR 在低档裁切期间让路：跳过其解析 pass，
+        // 由最终合成直接放大有效区；恢复上限后历史从当前帧重新累积。
+        val bypassMotionPost = croppedViewport && (mode == AaMode.TAA || mode == AaMode.FSR)
         // 后处理着色器按需创建；创建失败时相关模式自动退回「关闭」路径（SSAA 仍保留超采样降采样）。
         val postReady = (mode == AaMode.TAA || mode == AaMode.FSR || mode == AaMode.FXAA ||
             mode == AaMode.SSAA) && ensurePostPrograms()
-        val useTaa = postReady && mode == AaMode.TAA
-        val useFsr = postReady && mode == AaMode.FSR
+        val useTaa = postReady && mode == AaMode.TAA && !bypassMotionPost
+        val useFsr = postReady && mode == AaMode.FSR && !bypassMotionPost
         val useFxaa = postReady && (mode == AaMode.FXAA || mode == AaMode.SSAA)
         // TAA 靠亚像素抖动换采样密度；其余模式都是纯空间滤波，不需要抖动。
+        // 低档裁切期间不抖动：视口缩小本身就不该再叠亚像素偏移。
         val projection = if (useTaa) {
             val (jx, jy) = nextJitter()
             applyJitter(snap.projection, jx, jy)
@@ -745,13 +829,17 @@ class OpticalArchiveRenderer(
 
         // 1. 离屏 HDR 场景绘制
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboId)
-        GLES30.glViewport(0, 0, fboWidth, fboHeight)
+        GLES30.glViewport(0, 0, sceneW, sceneH)
         // 清屏色必须与雾色一致：远处背景架会淡入雾色，若清屏用更暗的 background，
         // 深色主题下架体轮廓会在天空上露出一圈锯齿状黑块（上游 Qt 的黑块同源）。
         // 透明主题的玻璃场景沿用原来的 background 清屏。
         val clear = if (useGlass) snap.backgroundColor else snap.fogColor
         GLES30.glClearColor(clear.x, clear.y, clear.z, 1f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
+
+        // CD 盒侧面曲名覆盖层先写入深度缓冲，再画地板 / 架体 / 焦点卡：
+        // 这样不透明盒体能正确遮挡后方封条，半透明外盖也会自然叠在曲名之上。
+        if (spineTitlesEnabledState) drawSpineTitles(snap)
 
         if (useGlass) {
             // 透明主题：独立的一套模型 / 着色器 / 图集，与莱茵主题互不干扰。
@@ -802,6 +890,7 @@ class OpticalArchiveRenderer(
             bindTexture(GLES30.GL_TEXTURE7, GLES30.GL_TEXTURE_2D, whiteTex)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(finalProgram, "useAa"), 0f)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(finalProgram, "skipAcrylic"), 1f)
+            setSceneExtent(extentX, extentY)
             drawFullscreenQuad()
 
             // 2b. AA 解析：TAA（时域累积 + 轻量锐化）/ FSR（FXAA 预滤波 + EASU + RCAS）/
@@ -821,6 +910,7 @@ class OpticalArchiveRenderer(
             bindTexture(GLES30.GL_TEXTURE7, GLES30.GL_TEXTURE_2D, aaTex)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(finalProgram, "useAa"), 1f)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(finalProgram, "skipAcrylic"), 0f)
+            setSceneExtent(extentX, extentY)
             drawFullscreenQuad()
             // 只有 TAA 维护历史：其他模式清掉有效标记，之后切回 TAA 时从当前帧重新积累。
             prevViewProj = if (useTaa) unjitteredViewProj else null
@@ -835,6 +925,7 @@ class OpticalArchiveRenderer(
             bindTexture(GLES30.GL_TEXTURE7, GLES30.GL_TEXTURE_2D, whiteTex)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(finalProgram, "useAa"), 0f)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(finalProgram, "skipAcrylic"), 0f)
+            setSceneExtent(extentX, extentY)
             drawFullscreenQuad()
             prevViewProj = null
             taaHistoryValid = false
@@ -852,6 +943,7 @@ class OpticalArchiveRenderer(
         }
 
         fpsFrames++
+        renderedFrameCount++
         val now = System.nanoTime()
         lastFrameAtNs = now
         if (now - fpsTimerNs >= 500_000_000L) {
@@ -861,8 +953,8 @@ class OpticalArchiveRenderer(
         }
 
         // 场景还在动就继续要下一帧；完全静止时不再请求，视图进入 0 FPS。
-        // FPS 采样本身不触发任何请求。
-        if (controller.needsFrame()) {
+        // 首次启动自动画质检测期间强制持续出帧以采样帧率。
+        if (controller.needsFrame() || autoBenchmarkActive) {
             requestRedraw()
         }
     }
@@ -899,6 +991,13 @@ class OpticalArchiveRenderer(
             sealColorBySong.clear()
             activeSealColor = null
             activeCoverRef = null
+            // 封条曲名纹理的纸底色取自封面平均色：封面清空后旧封条纹理一并失效。
+            if (spineTexBySong.isNotEmpty()) {
+                val ids = spineTexBySong.values.toIntArray()
+                GLES30.glDeleteTextures(ids.size, ids, 0)
+                spineTexBySong.clear()
+            }
+            spineKeyBySong.clear()
         }
         pendingCoverBitmap?.let { bmp ->
             pendingCoverBitmap = null
@@ -946,6 +1045,12 @@ class OpticalArchiveRenderer(
             }
             activeLabelContent = null
             labelContentBySong.clear()
+            if (spineTexBySong.isNotEmpty()) {
+                val ids = spineTexBySong.values.toIntArray()
+                GLES30.glDeleteTextures(ids.size, ids, 0)
+                spineTexBySong.clear()
+            }
+            spineKeyBySong.clear()
         }
         // 每帧只生成有限张标签：位图渲染 + 上传 + mip 链都不便宜，切换栏位时不能一帧全做完。
         var renders = 0
@@ -1027,6 +1132,9 @@ class OpticalArchiveRenderer(
         activeLabelTex = 0
         labelTexBySong.clear()
         pendingLabels.clear()
+        // 旧 GL 上下文里的封条曲名纹理句柄与缓存全部作废，由后续标签/封面请求重新生成。
+        spineTexBySong.clear()
+        spineKeyBySong.clear()
         labelContentBySong.values.forEach { content ->
             pendingLabels.add(LabelRequest(content.coverId, content.title, content.artist, content.kind, content.id))
         }
@@ -1251,12 +1359,7 @@ class OpticalArchiveRenderer(
             }
 
             // Disc print & silver body
-            val cachedSongTex = if (actor.coverId >= 0) coverTexBySong[actor.coverId] ?: 0 else 0
-            val coverTexToUse = when {
-                cachedSongTex != 0 -> cachedSongTex
-                actor.isSelected && activeCoverTex != 0 -> activeCoverTex
-                else -> placeholderCoverTex
-            }
+            val coverTexToUse = coverTextureFor(actor)
             bindTexture(GLES30.GL_TEXTURE5, GLES30.GL_TEXTURE_2D, coverTexToUse)
             setCullForDoubleSided(true)
 
@@ -1388,6 +1491,89 @@ class OpticalArchiveRenderer(
         if (actor.coverId >= 0) sealColorBySong[actor.coverId]?.let { return it }
         if (actor.isSelected) activeSealColor?.let { return it }
         return defaultSealColor
+    }
+
+    /** 该卡片可用的封面纹理：自己的封面优先，选中卡片回落到当前播放曲目封面。 */
+    private fun coverTextureFor(actor: CardActorState): Int {
+        val cachedSongTex = if (actor.coverId >= 0) coverTexBySong[actor.coverId] ?: 0 else 0
+        return when {
+            cachedSongTex != 0 -> cachedSongTex
+            actor.isSelected && activeCoverTex != 0 -> activeCoverTex
+            else -> placeholderCoverTex
+        }
+    }
+
+    /** 详情进度（0..1）对应的透明主题盘面封面淡入系数（与相机 detailProgress 同一曲线）。 */
+    private fun detailCoverFade(detail: Float): Float {
+        val c = ((detail - 0.25f) / 0.55f).coerceIn(0f, 1f)
+        return c * c * c * (10f + c * (-15f + 6f * c))
+    }
+
+    /**
+     * 为当前视野前景卡片按需生成封条曲名纹理（每帧最多 2 张，避免切栏时卡顿）。
+     * 标题来自已登记的曲目标签内容，纸底色取封面平均色（与封条底色保持一致）。
+     */
+    private fun ensureSpineTextures(snap: SceneFrameSnapshot) {
+        var generated = 0
+        var pending = false
+        for (actor in snap.heroActors) {
+            if (actor.coverId < 0) continue
+            val title = labelContentBySong[actor.coverId]?.title
+                ?: (if (actor.isSelected) activeLabelContent?.title else null)
+                ?: continue
+            val paper = sealColorFor(actor)
+            val key = "$title|${(paper[0] * 255f).toInt()}|${(paper[1] * 255f).toInt()}|${(paper[2] * 255f).toInt()}"
+            val existing = spineTexBySong[actor.coverId]
+            if (existing != null && spineKeyBySong[actor.coverId] == key) continue
+            if (generated >= MAX_SPINE_UPLOADS_PER_FRAME) {
+                pending = true
+                continue
+            }
+            val tex = renderSpineTexture(existing ?: 0, title, paper)
+            if (tex != 0) {
+                spineTexBySong[actor.coverId] = tex
+                spineKeyBySong[actor.coverId] = key
+                generated++
+            }
+        }
+        if (generated > 0 || pending) requestRedraw()
+    }
+
+    private fun renderSpineTexture(existingTex: Int, title: String, paper: FloatArray): Int {
+        return runCatching {
+            val bitmap = LabelGlyphs.renderSpine(title, paper)
+            val texId = uploadBitmapToGlTexture(existingTex, bitmap)
+            bitmap.recycle()
+            texId
+        }.getOrElse { error ->
+            Log.w(TAG, "封条曲名纹理生成失败", error)
+            existingTex
+        }
+    }
+
+    /** 在当前场景深度缓冲之上绘制 CD 盒侧面曲名覆盖层（两种主题共用）。 */
+    private fun drawSpineTitles(snap: SceneFrameSnapshot) {
+        if (spineProgram == 0 || spineVertCount <= 0) return
+        var began = false
+        for (actor in snap.heroActors) {
+            if (actor.coverId < 0) continue
+            val tex = spineTexBySong[actor.coverId] ?: continue
+            if (!began) {
+                GLES30.glUseProgram(spineProgram)
+                GLES30.glBindBufferBase(GLES30.GL_UNIFORM_BUFFER, 0, globalUbo)
+                GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+                GLES30.glDepthFunc(GLES30.GL_LEQUAL)
+                GLES30.glDepthMask(true)
+                GLES30.glDisable(GLES30.GL_BLEND)
+                GLES30.glDisable(GLES30.GL_CULL_FACE)
+                GLES30.glBindVertexArray(spineVao)
+                setupInstanceAttribs(heroSingleInstanceVbo)
+                began = true
+            }
+            uploadSingleInstance(actor.model, 0f, 0f, actor.theme, 0f)
+            bindTexture(GLES30.GL_TEXTURE4, GLES30.GL_TEXTURE_2D, tex)
+            GLES30.glDrawArraysInstanced(GLES30.GL_TRIANGLES, 0, spineVertCount, 1)
+        }
     }
 
     private fun createGlassResources(glass: GlassAssets) {
@@ -1539,15 +1725,22 @@ class OpticalArchiveRenderer(
         for (actor in snap.heroActors) {
             uploadSingleInstance(actor.model, actor.quality, actor.clarity, actor.theme, spineMode)
             val heroFlag = if (actor.isSelected) 1f else 0f
+            // 透明主题资料库盘片保持纯色颜料；详情页当前 CD 随 detail 进度淡入封面印花。
+            val coverFade = if (actor.isSelected) detailCoverFade(snap.detail) else 0f
             GLES30.glBindVertexArray(glassVao)
             setupInstanceAttribs(heroSingleInstanceVbo)
             for (part in glass.parts) {
                 when (part.name) {
                     "Glass_Disc" -> {
-                        // 透明主题不画封面：盘片与封条同一套颜料，只显示颜色。
+                        if (coverFade > 0.001f) {
+                            bindTexture(GLES30.GL_TEXTURE5, GLES30.GL_TEXTURE_2D, coverTextureFor(actor))
+                        } else {
+                            bindTexture(GLES30.GL_TEXTURE5, GLES30.GL_TEXTURE_2D, placeholderCoverTex)
+                        }
                         uploadGlassSurface(
                             part,
                             type = 17f,
+                            coverWeight = coverFade,
                             sealColor = sealColorFor(actor),
                             cosDisc = cos(actor.discAngle),
                             sinDisc = sin(actor.discAngle),
@@ -1604,13 +1797,15 @@ class OpticalArchiveRenderer(
         for (actor in snap.heroActors) {
             uploadSingleInstance(actor.model, actor.quality, actor.clarity, actor.theme, spineMode)
             val heroFlag = if (actor.isSelected) 1f else 0f
+            // 详情态当前 CD 的玻璃外盖在盘面圆环内平滑镂空，让封面印花清晰透出。
+            val coverCutout = if (actor.isSelected) detailCoverFade(snap.detail) else 0f
             GLES30.glBindVertexArray(glassVao)
             setupInstanceAttribs(heroSingleInstanceVbo)
             glass.parts.firstOrNull { it.name == "Glass_Glass" }?.let { part ->
                 uploadGlassSurface(
                     part,
                     type = 15f,
-                    coverWeight = 0f,
+                    coverWeight = coverCutout,
                     discPlane = glass.discPlane,
                     discRadiusSquared = glass.discRadiusSquared,
                     heroFlag = heroFlag,
@@ -1779,6 +1974,13 @@ class OpticalArchiveRenderer(
             GLES30.glUniform1i(GLES30.glGetUniformLocation(rackProgram, "lightAtlas"), 3)
             GLES30.glUniform1i(GLES30.glGetUniformLocation(rackProgram, "normalAtlas"), 6)
         }
+
+        if (spineProgram != 0) {
+            GLES30.glUseProgram(spineProgram)
+            val sgIdx = GLES30.glGetUniformBlockIndex(spineProgram, "GlobalBlock")
+            if (sgIdx >= 0) GLES30.glUniformBlockBinding(spineProgram, sgIdx, 0)
+            GLES30.glUniform1i(GLES30.glGetUniformLocation(spineProgram, "spineTex"), 4)
+        }
     }
 
     private fun createBuffersAndGeometry(loaded: BakedAssets) {
@@ -1846,6 +2048,10 @@ class OpticalArchiveRenderer(
         // CD 盒正面的曲目标签（贴纸）：与封面圆盘一样，单实例 + 独立 VAO，自带 UV。
         val (lVao, lVbo, lCnt) = createStaticMeshVao(DiscGeometry.musicLabelPlane())
         labelPlaneVao = lVao; labelPlaneVbo = lVbo; labelPlaneCount = lCnt
+
+        // CD 盒侧面的曲名覆盖平面（仅当设置开启时绘制）。
+        val (sVao, sVbo, sCnt) = createStaticMeshVao(DiscGeometry.spinePlane())
+        spineVao = sVao; spineVbo = sVbo; spineVertCount = sCnt
     }
 
     private fun setupVertexAttribs() {
@@ -2003,6 +2209,11 @@ class OpticalArchiveRenderer(
     private fun bindTexture(unit: Int, target: Int, texId: Int) {
         GLES30.glActiveTexture(unit)
         GLES30.glBindTexture(target, texId)
+    }
+
+    private fun setSceneExtent(x: Float, y: Float) {
+        val loc = GLES30.glGetUniformLocation(finalProgram, "sceneExtent")
+        if (loc >= 0) GLES30.glUniform2f(loc, x, y)
     }
 
     private fun drawFullscreenQuad() {

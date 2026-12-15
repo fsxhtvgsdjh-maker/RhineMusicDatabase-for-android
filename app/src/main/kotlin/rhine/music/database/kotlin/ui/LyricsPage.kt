@@ -31,8 +31,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -321,11 +323,21 @@ fun LyricsPage(
             }
         }
 
-        Box(
-            modifier = Modifier
+        val rootModifier = if (colors.isGlass) {
+            // 透明主题：半透明深蓝渐变让 3D 场景透出，底部播放区与操作面板再叠液态玻璃。
+            Modifier
                 .fillMaxSize()
-                .background(colors.paper),
-        ) {
+                .background(
+                    Brush.verticalGradient(
+                        0f to colors.paper.copy(alpha = 0.68f),
+                        0.42f to colors.paper.copy(alpha = 0.84f),
+                        1f to colors.paper.copy(alpha = 0.93f),
+                    ),
+                )
+        } else {
+            Modifier.fillMaxSize().background(colors.paper)
+        }
+        Box(modifier = rootModifier) {
             // 页面内容：下拉关闭时整体下移。
             Box(
                 modifier = Modifier
@@ -371,6 +383,21 @@ fun LyricsPage(
                     onDrag = { delta -> applyBodyDrag(delta) },
                     onRelease = { releasePull() },
                 )
+
+                if (colors.isGlass) {
+                    // 悬浮液态玻璃播放坞（参考上游 iOS 沉浸页单枚玻璃胶囊）
+                    Box(
+                        modifier = Modifier
+                            .offset((14f * unit).dp, ((contentBottom + 14f) * unit).dp)
+                            .size((365f * unit).dp, (192f * unit).dp)
+                            .liquidGlass(
+                                RoundedCornerShape((30f * unit).dp),
+                                base = colors.paper,
+                                opacity = 0.66f,
+                                borderWidth = (1f * unit).dp,
+                            ),
+                    )
+                }
 
                 LyricsPlayer(
                     colors = colors,
@@ -529,17 +556,27 @@ private fun WideLyricsPage(
     }
     Box(modifier = Modifier.fillMaxSize()) {
         // 右侧歌词面板
-        Box(
-            modifier = Modifier
-                .offset(((x - 24f) * u).dp, (260f * u).dp)
-                .size(((W - (x - 24f) - 35f) * u).dp, (696f * u).dp)
-                .background(colors.paper.copy(alpha = 0.95f))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
-                ),
-        )
+        val panelModifier = Modifier
+            .offset(((x - 24f) * u).dp, (260f * u).dp)
+            .size(((W - (x - 24f) - 35f) * u).dp, (696f * u).dp)
+            .then(
+                if (colors.isGlass) {
+                    Modifier.liquidGlass(
+                        RoundedCornerShape((22f * u).dp),
+                        base = colors.paper,
+                        opacity = 0.76f,
+                        borderWidth = (1.2f * u).dp,
+                    )
+                } else {
+                    Modifier.background(colors.paper.copy(alpha = 0.95f))
+                },
+            )
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+            )
+        Box(modifier = panelModifier)
         WideText(
             text = track?.title.orEmpty().ifBlank { "未在播放" },
             x = x,
@@ -574,19 +611,21 @@ private fun WideLyricsPage(
             centered = true,
             onClick = onClose,
         )
-        WideActionButton(
-            label = "歌词偏移 ⌃",
-            x = x,
-            y = 914f,
-            w = 144f,
-            h = 32f,
-            colors = colors,
-            fonts = fonts,
-            u = u,
-            size = 13f,
-            centered = true,
-            onClick = { sheetOpen = !sheetOpen },
-        )
+        if (lyrics.lines.isNotEmpty()) {
+            WideActionButton(
+                label = "歌词偏移 ⌃",
+                x = x,
+                y = 914f,
+                w = 144f,
+                h = 32f,
+                colors = colors,
+                fonts = fonts,
+                u = u,
+                size = 13f,
+                centered = true,
+                onClick = { sheetOpen = !sheetOpen },
+            )
+        }
         WideActionButton(
             label = "回到当前句",
             x = x + usable - 125f,
@@ -1233,13 +1272,23 @@ private fun LyricsOptionsSheet(
 ) {
     val sheetTop = max(LYRICS_SHEET_TOP_MIN, pageHeight - LYRICS_BOTTOM_INSET - LYRICS_SHEET_BLOCK)
     Box(modifier = Modifier.fillMaxSize()) {
-        Box(
-            modifier = Modifier
-                .offset(y = (sheetTop * unit).dp)
-                .fillMaxWidth()
-                .height(((pageHeight - sheetTop) * unit).dp)
-                .background(colors.surface),
-        )
+        val sheetModifier = Modifier
+            .offset(y = (sheetTop * unit).dp)
+            .fillMaxWidth()
+            .height(((pageHeight - sheetTop) * unit).dp)
+            .then(
+                if (colors.isGlass) {
+                    Modifier.liquidGlass(
+                        RoundedCornerShape(topStart = (24f * unit).dp, topEnd = (24f * unit).dp),
+                        base = colors.paper,
+                        opacity = 0.86f,
+                        borderWidth = (1f * unit).dp,
+                    )
+                } else {
+                    Modifier.background(colors.surface)
+                },
+            )
+        Box(modifier = sheetModifier)
         Box(
             modifier = Modifier
                 .offset((20f * unit).dp, (sheetTop * unit).dp)
@@ -1297,8 +1346,18 @@ private fun LyricsButton(
         modifier = Modifier
             .offset((left * unit).dp, (top * unit).dp)
             .size((width * unit).dp, (height * unit).dp)
-            .background(colors.surface)
-            .border((0.7f * unit).dp, colors.line)
+            .then(
+                if (colors.isGlass) {
+                    Modifier.liquidGlass(
+                        RoundedCornerShape((height * unit / 2f).dp),
+                        base = colors.paper,
+                        opacity = 0.52f,
+                        borderWidth = (0.8f * unit).dp,
+                    )
+                } else {
+                    Modifier.background(colors.surface).border((0.7f * unit).dp, colors.line)
+                },
+            )
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,

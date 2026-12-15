@@ -24,11 +24,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -149,6 +151,39 @@ fun WideActionButton(
     onClick: () -> Unit,
 ) {
     val density = LocalDensity.current
+    if (colors.isGlass) {
+        // 透明主题：胶囊圆角玻璃按钮，主操作使用冰空蓝强调色。
+        val shape = RoundedCornerShape((h * u / 2f).dp)
+        val fg = if (primary) colors.paper else colors.ink
+        Box(
+            modifier = Modifier
+                .offset((x * u).dp, (y * u).dp)
+                .size((w * u).dp, (h * u).dp)
+                .clip(shape)
+                .background(if (primary) colors.amber else Color.White.copy(alpha = 0.08f))
+                .then(
+                    if (primary) Modifier
+                    else Modifier.border((1f * u).dp, Color.White.copy(alpha = 0.22f), shape),
+                )
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onClick,
+                ),
+            contentAlignment = if (centered) Alignment.Center else Alignment.CenterStart,
+        ) {
+            Text(
+                text = label,
+                color = fg,
+                fontFamily = if (primary) fonts.demibold else fonts.regular,
+                fontSize = with(density) { (size * u).dp.toSp() },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = if (centered) Modifier else Modifier.offset(x = (14f * u).dp),
+            )
+        }
+        return
+    }
     val fg = if (primary) colors.paper else colors.ink
     Box(
         modifier = Modifier
@@ -210,6 +245,7 @@ fun WideArchiveHud(
     val col = W * 0.5234375f
     val total = tracks.size
     val hasSelection = total > 0 && tracks.getOrNull(selectedIdx) != null
+    val maskAlpha = if (colors.isGlass) 0.72f else 0.88f
     fun stepTab(dir: Int) {
         if (tabTitles.isEmpty()) return
         val next = (activeTabIndex + dir + tabTitles.size) % tabTitles.size
@@ -224,7 +260,7 @@ fun WideArchiveHud(
                 .background(
                     Brush.horizontalGradient(
                         0f to Color.Transparent,
-                        1f to colors.paper.copy(alpha = 0.88f),
+                        1f to colors.paper.copy(alpha = maskAlpha),
                     ),
                 ),
         )
@@ -232,7 +268,7 @@ fun WideArchiveHud(
             modifier = Modifier
                 .offset((x * u).dp, 0.dp)
                 .size(((W - x) * u).dp, (984f * u).dp)
-                .background(colors.paper.copy(alpha = 0.88f))
+                .background(colors.paper.copy(alpha = maskAlpha))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -445,18 +481,28 @@ fun WideDetailSheet(
         onSongPanelTop(1.2f)
     }
     Box(modifier = Modifier.fillMaxSize()) {
-        // 右侧面板（半透明纸面，挡住背后的 3D 场景并消费触摸）
-        Box(
-            modifier = Modifier
-                .offset(((x - 24f) * u).dp, (260f * u).dp)
-                .size(((W - (x - 24f) - 35f) * u).dp, (696f * u).dp)
-                .background(colors.paper.copy(alpha = 0.95f))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
-                ),
-        )
+        // 右侧面板（半透明纸面，挡住背后的 3D 场景并消费触摸；透明主题改为圆角液态玻璃面板）
+        val panelModifier = Modifier
+            .offset(((x - 24f) * u).dp, (260f * u).dp)
+            .size(((W - (x - 24f) - 35f) * u).dp, (696f * u).dp)
+            .then(
+                if (colors.isGlass) {
+                    Modifier.liquidGlass(
+                        RoundedCornerShape((22f * u).dp),
+                        base = colors.paper,
+                        opacity = 0.76f,
+                        borderWidth = (1.2f * u).dp,
+                    )
+                } else {
+                    Modifier.background(colors.paper.copy(alpha = 0.95f))
+                },
+            )
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+            )
+        Box(modifier = panelModifier)
         // 卡片抬头：顶线、01 序号、档案标签、ID
         Box(
             modifier = Modifier
@@ -822,25 +868,34 @@ fun WideModalBox(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.42f))
+                .background(Color.Black.copy(alpha = if (colors.isGlass) 0.52f else 0.42f))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = modal.onBack,
                 ),
         )
-        Box(
-            modifier = Modifier
-                .offset((x * u).dp, (y * u).dp)
-                .size((modalW * u).dp, (h * u).dp)
-                .background(colors.surface)
-                .border((0.8f * u).dp, colors.line)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
-                ),
-        ) {
+        val cardModifier = Modifier
+            .offset((x * u).dp, (y * u).dp)
+            .size((modalW * u).dp, (h * u).dp)
+            .then(
+                if (colors.isGlass) {
+                    Modifier.liquidGlass(
+                        RoundedCornerShape((24f * u).dp),
+                        base = colors.paper,
+                        opacity = 0.80f,
+                        borderWidth = (1.2f * u).dp,
+                    )
+                } else {
+                    Modifier.background(colors.surface).border((0.8f * u).dp, colors.line)
+                },
+            )
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+            )
+        Box(modifier = cardModifier) {
             WideText(modal.caption, 53f, 37f, 11f, colors.muted, fonts, u, tracking = 0.6f)
             WideActionButton(
                 label = "← 返回",
@@ -903,18 +958,34 @@ fun WidePlayerBar(
     val songWidth = W * 0.23f - 62f
     val infoX = 102f
     val infoWidth = songWidth - 74f
+    val glass = colors.isGlass
+    val timelineLeft = if (glass) 34f else 0f
+    val timelineWidth = if (glass) W - 68f else W
+    val timelineTop = if (glass) 990f else 984f
     Box(modifier = Modifier.fillMaxSize()) {
-        // 播放条底
-        Box(
-            modifier = Modifier
+        // 播放条底：透明主题为一枚悬浮圆角液态玻璃条（参考上游 GlassPlayerBar）
+        val barModifier = if (glass) {
+            Modifier
+                .offset((12f * u).dp, (982f * u).dp)
+                .size(((W - 24f) * u).dp, (94f * u).dp)
+                .liquidGlass(
+                    RoundedCornerShape((28f * u).dp),
+                    base = colors.paper,
+                    opacity = 0.78f,
+                    borderWidth = (1.2f * u).dp,
+                )
+        } else {
+            Modifier
                 .offset(0.dp, (984f * u).dp)
                 .size((W * u).dp, (96f * u).dp)
                 .background(colors.paper)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
-                ),
+        }
+        Box(
+            modifier = barModifier.clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+            ),
         )
         // 封面 + 歌名（点按打开详情）
         if (cover != null && !cover.isRecycled) {
@@ -1014,6 +1085,7 @@ fun WidePlayerBar(
             modifier = Modifier
                 .offset(((centerX - 23f) * u).dp, ((centerY - 23f) * u).dp)
                 .size((46f * u).dp)
+                .then(if (glass) Modifier.clip(RoundedCornerShape(50)) else Modifier)
                 .background(colors.ink)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -1114,11 +1186,11 @@ fun WidePlayerBar(
             modifier = Modifier.offset(((W - 66f) * u).dp, (1012f * u).dp),
         )
         WideText("队列", W - 70f, 1041f, 11f, colors.ink, fonts, u)
-        // 进度线（顶部 3 单位）与时间
+        // 进度线（顶部 3 单位；透明主题收进玻璃条内）与时间
         Canvas(
             modifier = Modifier
-                .offset(0.dp, (984f * u).dp)
-                .size((W * u).dp, (14f * u).dp),
+                .offset((timelineLeft * u).dp, (timelineTop * u).dp)
+                .size((timelineWidth * u).dp, (14f * u).dp),
         ) {
             val lh = 3f * u
             drawRect(color = colors.line, topLeft = Offset(0f, 0f), size = Size(size.width, lh))
@@ -1128,8 +1200,8 @@ fun WidePlayerBar(
         }
         Box(
             modifier = Modifier
-                .offset(0.dp, (978f * u).dp)
-                .size((W * u).dp, (18f * u).dp)
+                .offset((timelineLeft * u).dp, ((timelineTop - 6f) * u).dp)
+                .size((timelineWidth * u).dp, (18f * u).dp)
                 .pointerInput(durationMs, onSeekTo) {
                     detectTapGestures { offset ->
                         if (durationMs > 0L && size.width > 0) {

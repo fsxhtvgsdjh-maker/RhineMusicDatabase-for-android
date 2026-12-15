@@ -34,6 +34,10 @@ object LabelGlyphs {
     /** 单行允许占用的最大宽度（Qt 的 954）。 */
     private const val MAX_TEXT_WIDTH = 954f
 
+    /** 透明主题 / 普通主题共用的封条（CD 盒侧面）标题纹理尺寸：窄长条，长边沿唱片盒高度方向。 */
+    const val SPINE_TEXTURE_WIDTH = 64
+    const val SPINE_TEXTURE_HEIGHT = 512
+
     /** 缩排时的最小字号（Qt 的 34）。 */
     private const val MIN_TEXT_SIZE = 34f
 
@@ -150,5 +154,62 @@ object LabelGlyphs {
     private fun measure(text: String, size: Float, paint: Paint): Float {
         paint.textSize = size
         return paint.measureText(text)
+    }
+
+    /**
+     * CD 盒侧面（封条）曲名纹理：纸底取封面平均色，曲名从底向上竖排（旋转 -90°），
+     * 底端保留与玻璃封条一致的刻度标。文字颜色按纸底明度自动取深墨或浅墨。
+     */
+    @Synchronized
+    fun renderSpine(title: String, paper: FloatArray): Bitmap {
+        val width = SPINE_TEXTURE_WIDTH
+        val height = SPINE_TEXTURE_HEIGHT
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val pr = (paper.getOrElse(0) { 0.82f } * 255f).toInt().coerceIn(0, 255)
+        val pg = (paper.getOrElse(1) { 0.78f } * 255f).toInt().coerceIn(0, 255)
+        val pb = (paper.getOrElse(2) { 0.72f } * 255f).toInt().coerceIn(0, 255)
+        canvas.drawColor(Color.rgb(pr, pg, pb))
+
+        val luminance = 0.299f * pr + 0.587f * pg + 0.114f * pb
+        val ink = if (luminance > 135f) Color.rgb(18, 15, 12) else Color.rgb(250, 246, 238)
+        val mark = if (luminance > 145f) Color.rgb(223, 113, 6) else Color.rgb(242, 172, 41)
+
+        // 底端刻度标（沿宽度 22%..78%，距底约 14px）。
+        val markPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = mark
+            style = Paint.Style.FILL
+        }
+        canvas.drawRect(width * 0.22f, height - 15f, width * 0.78f, height - 10f, markPaint)
+
+        // 曲名：自底向上竖排；字号尽量撑满封条宽度，过长时先缩字号再截断补省略号。
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = ink
+            style = Paint.Style.FILL
+            typeface = typefaceFor(Weight.BOLD)
+        }
+        val raw = title.trim().ifEmpty { "未命名曲目" }
+        val maxLength = height - 52f - 30f
+        var size = 42f
+        textPaint.textSize = size
+        while (textPaint.measureText(raw) > maxLength && size > 22f) {
+            size -= 1f
+            textPaint.textSize = size
+        }
+        var shown = raw
+        while (textPaint.measureText(shown) > maxLength && shown.length > 1) {
+            shown = shown.dropLast(1)
+        }
+        if (shown != raw) {
+            shown = shown.dropLast(1) + "…"
+        }
+        canvas.save()
+        canvas.translate(width / 2f, height - 46f)
+        canvas.rotate(-90f)
+        val metrics = textPaint.fontMetrics
+        val baseline = -(metrics.ascent + metrics.descent) / 2f
+        canvas.drawText(shown, 0f, baseline, textPaint)
+        canvas.restore()
+        return bitmap
     }
 }

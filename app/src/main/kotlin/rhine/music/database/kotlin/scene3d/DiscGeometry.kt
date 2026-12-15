@@ -146,6 +146,39 @@ object DiscGeometry {
     }
 
     /**
+     * CD 盒左侧面（封条）的曲名平面：贴在盒子左侧外表面（x = -2.506，略外于盒体 -2.5 与玻璃封条），
+     * 沿高度 y 0.02..3.68、深度 z -0.145..0.185 展开；u 沿深度、v 沿高度（v=0 在底端）。
+     */
+    fun spinePlane(): Mesh {
+        val x = -2.506f
+        val y0 = 0.02f
+        val y1 = 3.68f
+        val z0 = -0.145f
+        val z1 = 0.185f
+        val pts = arrayOf(
+            Triple(y0, z0, floatArrayOf(0f, 0f)),
+            Triple(y0, z1, floatArrayOf(1f, 0f)),
+            Triple(y1, z1, floatArrayOf(1f, 1f)),
+            Triple(y0, z0, floatArrayOf(0f, 0f)),
+            Triple(y1, z1, floatArrayOf(1f, 1f)),
+            Triple(y1, z0, floatArrayOf(0f, 1f)),
+        )
+        val data = FloatArray(pts.size * 8)
+        var cursor = 0
+        for ((vy, vz, uv) in pts) {
+            data[cursor++] = x
+            data[cursor++] = vy
+            data[cursor++] = vz
+            data[cursor++] = -1f
+            data[cursor++] = 0f
+            data[cursor++] = 0f
+            data[cursor++] = uv[0]
+            data[cursor++] = uv[1]
+        }
+        return Mesh(data)
+    }
+
+    /**
      * CD 盒正面的曲目标签（贴纸）平面。
      *
      * Qt 侧由两段拼成：

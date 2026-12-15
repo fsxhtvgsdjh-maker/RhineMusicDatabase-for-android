@@ -595,15 +595,36 @@ vec4 glassSurface(Surface material, sampler2D atlas, sampler2D coverTex, vec2 uv
             color = mix(color, substrate, bore);
         }
     } else if (material.flags.x == 17.0) {
-        // 纯色盘片：透明主题不画封面，颜料直接取封条底色，着色与封条同一套。
+        // 纯色盘片：透明主题资料库不画封面，颜料直接取封条底色，着色与封条同一套。
+        // 详情态（material.optics.w = 封面权重 0..1）平滑过渡为盘面印花：与 16 同一套银盘 + 封面印法，
+        // 随唱片角度旋转，退出详情时再淡回纯色盘。
         vec2 center = vec2(uv.x, 1.0 - uv.y) - 0.5;
         float radius = length(center) * 2.0;
         vec2 dir = center / max(length(center), 0.001);
         float sheen = pow(1.0 - abs(dot(dir, vec2(0.6, -0.8))), 3.0);
         vec3 pigment = linearColor(m.color.rgb);
-        color = pigment * illumination * 0.9 +
+        vec3 baseColor = pigment * illumination * 0.9 +
                 glassSealEmission(pigment) * (0.062 + 0.36 * opticalLight.x) * (0.90 + 0.20 * sheen);
-        color += vec3(0.47, 0.58, 0.76) * (0.010 * grazing + 0.012 * window * window);
+        baseColor += vec3(0.47, 0.58, 0.76) * (0.010 * grazing + 0.012 * window * window);
+        float coverFade = saturate(material.optics.w);
+        if (coverFade > 0.001) {
+            vec2 discUv = mat2(material.extra.z, -material.extra.w, material.extra.w, material.extra.z) * center + 0.5;
+            vec2 ray = (eye - n * ndv).xy;
+            vec2 transmittedUv = discUv + ray * (0.004 + 0.008 * smoothstep(0.32, 0.5, length(center)));
+            vec3 silverBase = linearColor(texture(atlas, vec2(0.0, 0.5) + clamp(transmittedUv, 0.006, 0.994) * 0.5).rgb);
+            float perimeter = smoothstep(1.0 - 0.19 * frost, 1.0, radius);
+            float hub = 1.0 - smoothstep(0.16, 0.32, radius);
+            vec3 silver = silverBase * (0.77 + 0.11 * sheen);
+            vec3 discColor = mix(silver, vec3(0.40, 0.46, 0.55), max(perimeter, hub) * frost) * illumination;
+            vec3 printColor = linearColor(texture(coverTex, discUv).rgb) * (0.48 + 0.82 * illumination);
+            // 在已有盘印采样上近似薄盖反光，随封面淡入，避免叠画一层透明片元。
+            printColor += vec3(0.47, 0.58, 0.76) * (0.008 * grazing + 0.012 * window * window);
+            float foil = smoothstep(0.972, 0.980, radius);
+            vec3 edgeColor = vec3(0.32, 0.38, 0.46) * (0.38 + sheen + 0.48 * grazing);
+            vec3 printed = mix(discColor, mix(printColor, edgeColor, foil), coverFade);
+            baseColor = mix(baseColor, printed, coverFade);
+        }
+        color = baseColor;
         // 印刷层止于孔口的窄倒角，裸露的孔壁按自身法线受光。
         if (radius < 0.136) {
             float bore = 1.0 - smoothstep(0.132, 0.136, radius);
@@ -836,6 +857,47 @@ void main() {
 }
 """
 
+    /** CD 盒侧面曲名覆盖层：实例化平面 + 曲名纹理（纸底与墨色均在 CPU 端生成）。 */
+    const val SPINE_VERT = """#version 300 es
+precision highp float;
+$COMMON_BLOCK
+layout(location = 0) in vec3 position;
+layout(location = 1) in vec3 normal;
+layout(location = 2) in vec2 uv;
+layout(location = 3) in vec4 model0;
+layout(location = 4) in vec4 model1;
+layout(location = 5) in vec4 model2;
+layout(location = 6) in vec4 model3;
+out vec2 v_uv;
+out float v_viewZ;
+void main() {
+    mat4 model = mat4(model0, model1, model2, model3);
+    vec4 world = model * vec4(position, 1.0);
+    vec4 eye = g.view * world;
+    gl_Position = correction * g.projection * eye;
+    v_uv = uv;
+    v_viewZ = -eye.z;
+}
+"""
+
+    const val SPINE_FRAG = """#version 300 es
+precision highp float;
+$COMMON_BLOCK
+uniform sampler2D spineTex;
+in vec2 v_uv;
+in float v_viewZ;
+out vec4 fragColor;
+void main() {
+    vec3 paper = linearColor(texture(spineTex, vec2(v_uv.x, 1.0 - v_uv.y)).rgb);
+    // 简洁受光：与封条纸张观感一致，沿高度带轻微明暗渐变。
+    float shade = mix(0.80, 1.04, saturate(v_uv.y));
+    vec3 rgb = paper * shade;
+    // 轻雾与场景统一，避免远处封条过亮。
+    rgb = mix(rgb, g.fogColor.rgb, smoothstep(g.fog.x, g.fog.y, v_viewZ));
+    fragColor = vec4(rgb, 1.0);
+}
+"""
+
     const val QUAD_VERT = """#version 300 es
 precision highp float;
 $COMMON_BLOCK
@@ -858,6 +920,8 @@ uniform sampler2D aaColor;
 uniform float useAa;
 /** 1 = 只输出色调映射结果、不做底部亚克力合成（TAA / FSR 的输入阶段）。 */
 uniform float skipAcrylic;
+/** 可变分辨率低档：场景有效光栅区占场景纹理的比例（1,1 = 全幅，低档按输出 60% 缩放）。 */
+uniform vec2 sceneExtent;
 in vec2 v_uv;
 out vec4 fragColor;
 
@@ -866,6 +930,17 @@ out vec4 fragColor;
 // 但每次调用省掉一次 uniform 读取 + 比较 + 选择，最终合成每像素要调 4~9 次。
 vec2 flipY(vec2 uv) {
     return vec2(uv.x, 1.0 - uv.y);
+}
+
+// 低档场景只栅格化在纹理左下角 origin 锚定的有效区里：按 extent 缩放采样，
+// 并把过滤采样夹在有效区内，避免边缘混入清屏色或上一帧残留（参考上游 sceneColorUV）。
+vec2 sceneUV(vec2 uv) {
+    vec2 extent = sceneExtent;
+    if (extent.x >= 0.999 && extent.y >= 0.999) {
+        return flipY(uv);
+    }
+    vec2 texelSize = 0.5 / vec2(textureSize(sceneColor, 0));
+    return clamp(flipY(uv) * extent, texelSize, extent - texelSize);
 }
 
 void main() {
@@ -879,13 +954,13 @@ void main() {
         // 因此 k 恒等于 1，这里只保留 k == 1 时的四点折叠（线性采样下等价 3×3 二项核）。
         vec2 texel = 1.0 / vec2(textureSize(sceneColor, 0));
         vec2 halfTexel = 0.5 * texel;
-        vec3 hdr = ((texture(sceneColor, flipY(v_uv + vec2(halfTexel.x, halfTexel.y))).rgb
-              + texture(sceneColor, flipY(v_uv + vec2(-halfTexel.x, halfTexel.y))).rgb
-              + texture(sceneColor, flipY(v_uv + vec2(halfTexel.x, -halfTexel.y))).rgb
-              + texture(sceneColor, flipY(v_uv + vec2(-halfTexel.x, -halfTexel.y))).rgb) * 4.0) / 16.0;
+        vec3 hdr = ((texture(sceneColor, sceneUV(v_uv + vec2(halfTexel.x, halfTexel.y))).rgb
+              + texture(sceneColor, sceneUV(v_uv + vec2(-halfTexel.x, halfTexel.y))).rgb
+              + texture(sceneColor, sceneUV(v_uv + vec2(halfTexel.x, -halfTexel.y))).rgb
+              + texture(sceneColor, sceneUV(v_uv + vec2(-halfTexel.x, -halfTexel.y))).rgb) * 4.0) / 16.0;
         // 透明主题的盘印在 HDR 缓冲里用负 alpha 标记：合成时保留原始清晰采样，不参与柔化。
         // 莱茵主题从不写负 alpha，这段对它恒不触发。
-        vec4 centerTap = texture(sceneColor, flipY(v_uv));
+        vec4 centerTap = texture(sceneColor, sceneUV(v_uv));
         if (centerTap.a < 0.0) {
             hdr = centerTap.rgb;
         }
@@ -897,11 +972,11 @@ void main() {
         float fade = smoothstep(backend.y - transition, backend.y, v_uv.y);
         if (fade > 0.0) {
             vec2 radius = vec2(20.0 * fade * g.viewport.x / 393.0) / vec2(textureSize(sceneColor, 0));
-            vec3 frosted = texture(sceneColor, flipY(clamp(v_uv, vec2(0.001), vec2(0.999)))).rgb * 0.24;
-            frosted += texture(sceneColor, flipY(clamp(v_uv + vec2(0.75, 0.35) * radius, vec2(0.001), vec2(0.999)))).rgb * 0.19;
-            frosted += texture(sceneColor, flipY(clamp(v_uv + vec2(-0.75, -0.35) * radius, vec2(0.001), vec2(0.999)))).rgb * 0.19;
-            frosted += texture(sceneColor, flipY(clamp(v_uv + vec2(-0.35, 0.75) * radius, vec2(0.001), vec2(0.999)))).rgb * 0.19;
-            frosted += texture(sceneColor, flipY(clamp(v_uv + vec2(0.35, -0.75) * radius, vec2(0.001), vec2(0.999)))).rgb * 0.19;
+            vec3 frosted = texture(sceneColor, sceneUV(clamp(v_uv, vec2(0.001), vec2(0.999)))).rgb * 0.24;
+            frosted += texture(sceneColor, sceneUV(clamp(v_uv + vec2(0.75, 0.35) * radius, vec2(0.001), vec2(0.999)))).rgb * 0.19;
+            frosted += texture(sceneColor, sceneUV(clamp(v_uv + vec2(-0.75, -0.35) * radius, vec2(0.001), vec2(0.999)))).rgb * 0.19;
+            frosted += texture(sceneColor, sceneUV(clamp(v_uv + vec2(-0.35, 0.75) * radius, vec2(0.001), vec2(0.999)))).rgb * 0.19;
+            frosted += texture(sceneColor, sceneUV(clamp(v_uv + vec2(0.35, -0.75) * radius, vec2(0.001), vec2(0.999)))).rgb * 0.19;
             frosted = outputColor(aces(frosted, mix(0.76, 0.98, theme)));
             float body = smoothstep(backend.y - transition * 0.35, backend.y + transition, v_uv.y);
             vec3 tint = mix(vec3(0.933, 0.925, 0.894), vec3(0.075, 0.110, 0.094), theme);

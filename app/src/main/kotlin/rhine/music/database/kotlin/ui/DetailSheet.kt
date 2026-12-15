@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -272,19 +273,45 @@ fun DetailSheet(
             }
         }
 
-        // 面板背景：顶边对齐 top，保留竖向渐变。
+        // 面板背景：顶边对齐 top，保留竖向渐变；透明主题为圆角液态玻璃面板。
+        val panelShape = RoundedCornerShape(topStart = (24f * unit).dp, topEnd = (24f * unit).dp)
         Box(
             modifier = Modifier
                 .offset(0.dp, (top * unit).dp)
                 .fillMaxWidth()
                 .height(((screenH - top) * unit).dp)
                 .background(
-                    Brush.verticalGradient(
-                        0.00f to Color.Transparent,
-                        0.12f to colors.paper.copy(alpha = 0.68f),
-                        0.32f to colors.paper.copy(alpha = 0.88f),
-                        1.00f to colors.paper.copy(alpha = 0.96f),
-                    ),
+                    if (colors.isGlass) {
+                        Brush.verticalGradient(
+                            0.00f to Color.Transparent,
+                            0.10f to colors.paper.copy(alpha = 0.56f),
+                            0.30f to colors.paper.copy(alpha = 0.80f),
+                            1.00f to colors.paper.copy(alpha = 0.92f),
+                        )
+                    } else {
+                        Brush.verticalGradient(
+                            0.00f to Color.Transparent,
+                            0.12f to colors.paper.copy(alpha = 0.68f),
+                            0.32f to colors.paper.copy(alpha = 0.88f),
+                            1.00f to colors.paper.copy(alpha = 0.96f),
+                        )
+                    },
+                    panelShape,
+                )
+                .then(
+                    if (colors.isGlass) {
+                        Modifier.border(
+                            (1f * unit).dp,
+                            Brush.verticalGradient(
+                                0f to Color.White.copy(alpha = 0.22f),
+                                0.12f to Color.Transparent,
+                                1f to Color.Transparent,
+                            ),
+                            panelShape,
+                        )
+                    } else {
+                        Modifier
+                    },
                 ),
         )
 

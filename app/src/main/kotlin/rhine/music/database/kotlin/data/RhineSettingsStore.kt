@@ -42,6 +42,10 @@ data class RhineAppSettings(
     val uiScalePercent: Int = 100,
     /** CD 盒正面图集分辨率：true = 高（2048²），false = 低（1024²）。 */
     val archiveAtlasHighRes: Boolean = false,
+    /** CD 盒侧面（封条）显示歌曲标题。 */
+    val spineTitle: Boolean = false,
+    /** 首次启动是否已完成设备性能检测并自动选择画面设置。 */
+    val autoPerformanceTuned: Boolean = false,
     val detailAutoplay: Boolean = false,
     val keepListOnSwitch: Boolean = false,
     val showLikedTab: Boolean = true,
@@ -62,6 +66,8 @@ data class RhineAppSettings(
     val startupAnimation: Boolean = true,
     val vsyncEnabled: Boolean = true,
     val renderScalePercent: Int = 85,
+    /** 可变分辨率：运动中按输出 60% 绘制 3D 场景，停稳后恢复上限。 */
+    val dynamicResolution: Boolean = true,
     val aaMode: AaMode = AaMode.OFF,
     val aaScalePercent: Int = 125,
     /** FSR 的 RCAS 锐化强度（百分比，0 = 不锐化，100 = 最锐）。 */
@@ -106,6 +112,8 @@ data class RhineAppSettings(
         bodianCookie = bodianCookie,
         songCacheLimitMb = songCacheLimitMb,
         checkUpdateOnStartup = checkUpdateOnStartup,
+        // 恢复默认只重置画面设置，不重新触发「首次启动自动检测」。
+        autoPerformanceTuned = true,
     )
 }
 
@@ -149,6 +157,8 @@ class RhineSettingsStore(context: Context) {
             playlistTrackOrder = PlaylistTrackOrder.fromId(prefs.getString(KEY_PLAYLIST_TRACK_ORDER, PlaylistTrackOrder.ASC.id)),
             uiScalePercent = prefs.getInt(KEY_UI_SCALE, 100).coerceIn(70, 150),
             archiveAtlasHighRes = prefs.getBoolean(KEY_ARCHIVE_ATLAS_HI, false),
+            spineTitle = prefs.getBoolean(KEY_SPINE_TITLE, false),
+            autoPerformanceTuned = prefs.getBoolean(KEY_AUTO_PERFORMANCE_TUNED, false),
             detailAutoplay = prefs.getBoolean(KEY_DETAIL_AUTOPLAY, false),
             keepListOnSwitch = prefs.getBoolean(KEY_KEEP_LIST_ON_SWITCH, false),
             showLikedTab = prefs.getBoolean(KEY_SHOW_LIKED, true),
@@ -170,6 +180,7 @@ class RhineSettingsStore(context: Context) {
             startupAnimation = prefs.getBoolean(KEY_STARTUP_ANIMATION, true),
             vsyncEnabled = prefs.getBoolean(KEY_VSYNC, true),
             renderScalePercent = prefs.getInt(KEY_RENDER_SCALE, 85).coerceIn(50, 100),
+            dynamicResolution = prefs.getBoolean(KEY_DYNAMIC_RESOLUTION, true),
             aaMode = AaMode.fromId(prefs.getString(KEY_AA_MODE, AaMode.OFF.id)),
             aaScalePercent = prefs.getInt(KEY_AA_SCALE, 125).coerceIn(100, 200),
             fsrSharpnessPercent = prefs.getInt(KEY_FSR_SHARPNESS, 50).coerceIn(0, 100),
@@ -211,6 +222,8 @@ class RhineSettingsStore(context: Context) {
             .putString(KEY_PLAYLIST_TRACK_ORDER, settings.playlistTrackOrder.id)
             .putInt(KEY_UI_SCALE, settings.uiScalePercent)
             .putBoolean(KEY_ARCHIVE_ATLAS_HI, settings.archiveAtlasHighRes)
+            .putBoolean(KEY_SPINE_TITLE, settings.spineTitle)
+            .putBoolean(KEY_AUTO_PERFORMANCE_TUNED, settings.autoPerformanceTuned)
             .putBoolean(KEY_DETAIL_AUTOPLAY, settings.detailAutoplay)
             .putBoolean(KEY_KEEP_LIST_ON_SWITCH, settings.keepListOnSwitch)
             .putBoolean(KEY_SHOW_LIKED, settings.showLikedTab)
@@ -226,6 +239,7 @@ class RhineSettingsStore(context: Context) {
             .putBoolean(KEY_STARTUP_ANIMATION, settings.startupAnimation)
             .putBoolean(KEY_VSYNC, settings.vsyncEnabled)
             .putInt(KEY_RENDER_SCALE, settings.renderScalePercent)
+            .putBoolean(KEY_DYNAMIC_RESOLUTION, settings.dynamicResolution)
             .putString(KEY_AA_MODE, settings.aaMode.id)
             .putInt(KEY_AA_SCALE, settings.aaScalePercent)
             .putInt(KEY_FSR_SHARPNESS, settings.fsrSharpnessPercent)
@@ -264,6 +278,8 @@ class RhineSettingsStore(context: Context) {
         const val KEY_PLAYLIST_TRACK_ORDER = "playlist_track_order"
         const val KEY_UI_SCALE = "ui_scale_percent"
         const val KEY_ARCHIVE_ATLAS_HI = "archive_atlas_high_res"
+        const val KEY_SPINE_TITLE = "cd_spine_title"
+        const val KEY_AUTO_PERFORMANCE_TUNED = "auto_performance_tuned"
         const val KEY_DETAIL_AUTOPLAY = "detail_autoplay"
         const val KEY_KEEP_LIST_ON_SWITCH = "keep_list_on_switch"
         const val KEY_SHOW_LIKED = "archive_show_liked"
@@ -280,6 +296,7 @@ class RhineSettingsStore(context: Context) {
         const val KEY_STARTUP_ANIMATION = "startup_animation"
         const val KEY_VSYNC = "vsync_enabled"
         const val KEY_RENDER_SCALE = "render_scale_percent"
+        const val KEY_DYNAMIC_RESOLUTION = "dynamic_resolution"
         const val KEY_AA_MODE = "aa_mode"
         const val KEY_AA_SCALE = "aa_scale_percent"
         const val KEY_FSR_SHARPNESS = "fsr_sharpness_percent"

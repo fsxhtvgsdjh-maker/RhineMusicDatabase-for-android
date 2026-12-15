@@ -50,6 +50,45 @@ class FinalShaderTest {
     }
 
     @Test
+    fun `final shader scales scene samples for low resolution viewport`() {
+        assertTrue("必须声明低档有效光照区 uniform", frag.contains("uniform vec2 sceneExtent;"))
+        assertTrue("场景采样必须经 sceneUV 按 extent 缩放并夹紧", frag.contains("vec2 sceneUV(vec2 uv)"))
+        assertTrue("四点折叠采样必须走 sceneUV", frag.contains("texture(sceneColor, sceneUV(v_uv + vec2(halfTexel.x, halfTexel.y)))"))
+        assertTrue("亚克力采样必须走 sceneUV", frag.contains("texture(sceneColor, sceneUV(clamp(v_uv, vec2(0.001), vec2(0.999))))"))
+        val src = File("src/main/kotlin/rhine/music/database/kotlin/scene3d/OpticalArchiveRenderer.kt")
+        if (!src.isFile) return
+        val text = src.readText()
+        assertTrue("渲染器必须按输出尺寸计算低档视口", text.contains("motionRenderViewport(fboWidth, fboHeight, viewWidth, viewHeight, snap.motionRenderLow)"))
+        assertTrue("最终合成必须上传 sceneExtent", text.contains("setSceneExtent(extentX, extentY)"))
+        assertTrue("低档裁切时 TAA / FSR 让路", text.contains("val bypassMotionPost = croppedViewport && (mode == AaMode.TAA || mode == AaMode.FSR)"))
+    }
+
+    @Test
+    fun `glass shader prints cover on selected disc in detail`() {
+        val glass = OpticalShaders.GLASS_FRAG
+        assertTrue("纯色盘片分支必须支持封面权重淡入", glass.contains("float coverFade = saturate(material.optics.w);"))
+        assertTrue("盘面需混合银盘印花与封条底色", glass.contains("vec3 printed = mix(discColor, mix(printColor, edgeColor, foil), coverFade);"))
+        assertTrue("盘面印花需随封面权重淡入", glass.contains("baseColor = mix(baseColor, printed, coverFade);"))
+        val src = File("src/main/kotlin/rhine/music/database/kotlin/scene3d/OpticalArchiveRenderer.kt")
+        if (!src.isFile) return
+        val text = src.readText()
+        assertTrue("透明主题详情态盘片封面权重必须随 detail 进度淡入", text.contains("val coverFade = if (actor.isSelected) detailCoverFade(snap.detail) else 0f"))
+        assertTrue("详情态盘片需绑定当前卡片封面纹理", text.contains("coverTextureFor(actor)"))
+        assertTrue("详情态玻璃外盖需在盘面圆环内平滑镂空", text.contains("val coverCutout = if (actor.isSelected) detailCoverFade(snap.detail) else 0f"))
+        assertTrue("外盖镂空权重需传给玻璃材质", text.contains("coverWeight = coverCutout"))
+    }
+
+    @Test
+    fun `detail mode transition keeps smooth enter and exit layers`() {
+        val src = File("src/main/kotlin/rhine/music/database/kotlin/MainActivity.kt")
+        if (!src.isFile) return
+        val text = src.readText()
+        assertTrue("详情层必须按过渡进度淡入淡出", text.contains("val detailUiProgress by detailTransition.animateFloat"))
+        assertTrue("详情退出后仍需保留到淡出动画结束", text.contains("if (!showLyricsPage && detailUiProgress > 0.001f)"))
+        assertTrue("资料库底层需随详情过渡淡出淡入", text.contains("alpha = (1f - detailUiProgress).coerceIn(0f, 1f)"))
+    }
+
+    @Test
     fun `renderer still hardcodes the constants the removal depends on`() {
         val src = File("src/main/kotlin/rhine/music/database/kotlin/scene3d/OpticalArchiveRenderer.kt")
         if (!src.isFile) return // 单测工作目录不是模块根时跳过，不做假失败

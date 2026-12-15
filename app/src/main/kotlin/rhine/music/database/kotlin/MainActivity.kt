@@ -3,6 +3,7 @@ package rhine.music.database.kotlin
 import kotlinx.coroutines.NonCancellable
 import android.Manifest
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -11,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.util.LruCache
 import androidx.activity.ComponentActivity
@@ -20,12 +22,18 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -140,6 +148,8 @@ import rhine.music.database.kotlin.protocol.SirenApiClient
 import rhine.music.database.kotlin.protocol.SinglePlayMode
 import rhine.music.database.kotlin.protocol.SoundQuality
 import rhine.music.database.kotlin.protocol.ThemeMode
+import rhine.music.database.kotlin.scene3d.AutoQuality
+import rhine.music.database.kotlin.scene3d.AutoQualityPreset
 import rhine.music.database.kotlin.scene3d.OpticalArchiveGlView
 import rhine.music.database.kotlin.scene3d.OpticalSceneController
 import rhine.music.database.kotlin.scene3d.SceneColumnSpec
@@ -632,7 +642,9 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val cachedTrackKeys = remember(cachedSongs) { cachedSongs.map { it.trackKey }.toSet() }
     val trackListState = rememberLazyListState()
-    val colors = remember(effectiveDark) { RhineColors.of(effectiveDark) }
+    val colors = remember(effectiveDark, settings.archiveTheme) {
+        if (settings.archiveTheme == ArchiveTheme.GLASS) RhineColors.glass() else RhineColors.of(effectiveDark)
+    }
 
     fun refreshCacheSummary() {
         val dirBytes = context.cacheDir?.listFiles()
@@ -655,6 +667,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         controller.reducedMotion = settings.motionMode == MotionMode.REDUCED
         controller.animationSpeed = settings.animationSpeed.scale
         controller.cdRotationSpeed = settings.cdRotationSpeed.scale
+        controller.setDynamicResolution(settings.dynamicResolution)
         glViewRef?.renderer?.let { r ->
             r.renderScalePercent = settings.renderScalePercent
             r.aaMode = settings.aaMode
@@ -664,7 +677,80 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             r.archiveMaskAlpha = settings.archiveMaskPercent / 100f
             r.glassTheme = settings.archiveTheme == ArchiveTheme.GLASS
             r.glassBoxOpacity = ((100 - settings.glassBoxTransparencyPercent) / 40f).coerceIn(0f, 2.5f)
+            r.spineTitlesEnabled = settings.spineTitle
             r.vsyncEnabled = settings.vsyncEnabled
+        }
+    }
+
+    // 首次启动：关闭垂直同步实测各候选画质档的未封顶帧率，自动选择可稳定 60 FPS 的最佳画面设置。
+    LaunchedEffect(Unit) {
+        if (settings.autoPerformanceTuned) return@LaunchedEffect
+        var waitTicks = 0
+        while (glViewRef?.renderer == null && waitTicks < 100) {
+            delay(50)
+            waitTicks++
+        }
+        val renderer = glViewRef?.renderer ?: return@LaunchedEffect
+        waitTicks = 0
+        while (renderer.renderedFrameCount < 3 && waitTicks < 120) {
+            delay(50)
+            waitTicks++
+        }
+        if (renderer.renderedFrameCount < 1) return@LaunchedEffect
+        val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val memInfo = ActivityManager.MemoryInfo().also { activityManager?.getMemoryInfo(it) }
+        val cores = Runtime.getRuntime().availableProcessors()
+        val ramMb = if (memInfo.totalMem > 0L) (memInfo.totalMem / 1_048_576L).toInt() else 0
+        val measurements = mutableListOf<Pair<AutoQualityPreset, Double>>()
+        renderer.autoBenchmarkActive = true
+        renderer.vsyncEnabled = false
+        controller.setDynamicResolution(false)
+        try {
+            for (preset in AutoQuality.presets) {
+                val before = renderer.renderedFrameCount
+                renderer.renderScalePercent = preset.renderScalePercent
+                renderer.aaMode = preset.aaMode
+                renderer.aaScalePercent = preset.aaScalePercent
+                // 预热：等待新 FBO / 后处理着色器编译生效并有至少 4 帧输出。
+                val warmStart = SystemClock.elapsedRealtime()
+                var guard = 0
+                while (guard < 60 && (
+                        renderer.renderedFrameCount < before + 4 ||
+                            SystemClock.elapsedRealtime() - warmStart < 140
+                        )
+                ) {
+                    delay(20)
+                    guard++
+                }
+                val frames0 = renderer.renderedFrameCount
+                val time0 = SystemClock.elapsedRealtimeNanos()
+                delay(380)
+                val frames1 = renderer.renderedFrameCount
+                val time1 = SystemClock.elapsedRealtimeNanos()
+                val seconds = (time1 - time0) / 1_000_000_000.0
+                val fps = if (seconds > 0.05) (frames1 - frames0) / seconds else 0.0
+                measurements += preset to fps
+                if (fps >= AutoQuality.HEADROOM_FPS) break
+            }
+        } finally {
+            val chosen = AutoQuality.choose(measurements, renderer.rendererInfo, cores, ramMb)
+            renderer.vsyncEnabled = true
+            renderer.autoBenchmarkActive = false
+            updateSettings {
+                it.copy(
+                    renderScalePercent = chosen.renderScalePercent,
+                    aaMode = chosen.aaMode,
+                    aaScalePercent = chosen.aaScalePercent,
+                    dynamicResolution = true,
+                    autoPerformanceTuned = true,
+                )
+            }
+            controller.setDynamicResolution(true)
+            val summary = measurements.joinToString { (preset, fps) ->
+                "${preset.renderScalePercent}%/${preset.aaMode.id}=${"%.0f".format(fps)}"
+            }
+            Log.i("RhineAutoQuality", "renderer=${renderer.rendererInfo} cores=$cores ramMb=$ramMb $summary -> ${chosen.label}")
+            settingsBanner = "已检测设备性能，自动选择画面设置：${chosen.label}"
         }
     }
 
@@ -1244,6 +1330,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         }
         selectedIdx = nextIndex
         controller.selectTrack(nextIndex)
+        controller.requestArchivePlaybackScroll()
         loadAndPlayTrack(nextIndex, autoPlay = true)
         if (userInitiated && !settings.keepListOnSwitch) {
             detailTargetPlaying = true
@@ -2603,7 +2690,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             onStepPlayback = { delta -> stepPlayback(delta) }, onPositionMs = { value -> positionMs = value }, onToggleLikeTrack = { track -> toggleLike(track) }, likeFailEvents = likeFailEvents,
             onPlaybackMode = { value -> updateSettings { it.copy(playbackMode = value) } }, onShowQueue = { showQueue = true }, onAdjustLyricOffset = { delta -> adjustLyricOffset(delta) },
             onRefetchLyrics = { refetchLyrics() }, onShowLyricsPage = { value -> showLyricsPage = value },
-            wideDrawChrome = isDetail,
+            wideDrawChrome = false,
         )
     }
     }
@@ -2619,6 +2706,22 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         } else {
             null
         }
+        // 详情模式过渡：进入淡入 + 轻微滑入；退出时详情 HUD 淡出、资料库淡入，
+        // 同时 3D CD 盒在底层平滑收起（参考原项目详情页过渡节奏，减弱动效时直接切换）。
+        val reducedDetailMotion = settings.motionMode == MotionMode.REDUCED
+        val detailTransition = updateTransition(targetState = isDetail && !showLyricsPage, label = "detailTransition")
+        val detailUiProgress by detailTransition.animateFloat(
+            transitionSpec = {
+                if (targetState) {
+                    tween(if (reducedDetailMotion) 0 else 300, easing = FastOutSlowInEasing)
+                } else {
+                    tween(if (reducedDetailMotion) 0 else 520, easing = LinearOutSlowInEasing)
+                }
+            },
+            label = "detailUiProgress",
+        ) { if (it) 1f else 0f }
+        val detailSlideX = with(LocalDensity.current) { 34.dp.toPx() }
+        val detailSlideY = with(LocalDensity.current) { 24.dp.toPx() }
         CompositionLocalProvider(LocalWideStage provides wideStage) {
         AndroidView(
             factory = { ctx ->
@@ -2630,27 +2733,48 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             modifier = Modifier.fillMaxSize(),
         )
 
-        if (isDetail && !showLyricsPage) {
-            DetailHudHost(
-                colors = colors, fonts = fonts, detailTrack = detailTrack, detailIdx = detailIdx, archiveTracks = archiveTracks, currentAlbumName = currentAlbumName,
-                currentTrackTitle = currentTrackTitle,
-                detailIsPlayingTrack = detailIsPlayingTrack, currentQualityTag = currentQualityTag, isPlaying = isPlaying, playbackLoading = playbackLoading,
-                positionMs = positionMs, durationMs = durationMs, playbackMode = settings.playbackMode, neteaseLikedKeys = neteaseLikedKeys,
-                supportsLibraryActions = supportsLibraryActions, supportsComments = supportsComments, detailBody = detailBody, settings = settings,
-                controller = controller, audioPlayer = audioPlayer, uiSounds = uiSounds, onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) },
-                onLoadAndPlayTrackIn = { idx, autoPlay, list -> loadAndPlayTrack(idx, autoPlay, overrideList = list) },
-                onStepPlayback = { delta -> stepPlayback(delta) }, onToggleLikeTrack = { track -> toggleLike(track) }, likeFailEvents = likeFailEvents,
-                onRefreshUserPlaylists = { refreshUserPlaylists() }, onEnqueueTrack = { track, playNext -> enqueueTrack(track, playNext) },
-                onOpenArtistForTrack = { track -> openArtistForTrack(track) }, onOpenCommentsTrack = { track -> openComments(track) },
-                onIsDetail = { value -> isDetail = value }, onPlaybackMode = { value -> updateSettings { it.copy(playbackMode = value) } }, onPositionMs = { value -> positionMs = value },
-                onShowQueue = { showQueue = true }, onShowLyricsPage = { showLyricsPage = true }, onPlaylistPickerTrack = { track -> playlistPickerTrack = track },
-                canCache = detailCanCache, isCached = detailCacheEntry != null, cacheBusy = detailCacheBusy,
-                onToggleCache = { toggleDetailCache(detailTrack, detailCacheEntry) },
-                onRemoveFromPlaylist = { track -> removeTrackFromCurrentPlaylist(track) },
-                playlistFailEvents = playlistFailEvents,
-            )
-        } else {
-            Column(modifier = Modifier.fillMaxSize()) {
+        if (!showLyricsPage && detailUiProgress > 0.001f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(1f)
+                    .graphicsLayer {
+                        alpha = detailUiProgress.coerceIn(0f, 1f)
+                        if (wideNow) {
+                            translationX = (1f - detailUiProgress) * detailSlideX
+                        } else {
+                            translationY = (1f - detailUiProgress) * detailSlideY
+                        }
+                    },
+            ) {
+                DetailHudHost(
+                    colors = colors, fonts = fonts, detailTrack = detailTrack, detailIdx = detailIdx, archiveTracks = archiveTracks, currentAlbumName = currentAlbumName,
+                    currentTrackTitle = currentTrackTitle,
+                    detailIsPlayingTrack = detailIsPlayingTrack, currentQualityTag = currentQualityTag, isPlaying = isPlaying, playbackLoading = playbackLoading,
+                    positionMs = positionMs, durationMs = durationMs, playbackMode = settings.playbackMode, neteaseLikedKeys = neteaseLikedKeys,
+                    supportsLibraryActions = supportsLibraryActions, supportsComments = supportsComments, detailBody = detailBody, settings = settings,
+                    controller = controller, audioPlayer = audioPlayer, uiSounds = uiSounds, onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) },
+                    onLoadAndPlayTrackIn = { idx, autoPlay, list -> loadAndPlayTrack(idx, autoPlay, overrideList = list) },
+                    onStepPlayback = { delta -> stepPlayback(delta) }, onToggleLikeTrack = { track -> toggleLike(track) }, likeFailEvents = likeFailEvents,
+                    onRefreshUserPlaylists = { refreshUserPlaylists() }, onEnqueueTrack = { track, playNext -> enqueueTrack(track, playNext) },
+                    onOpenArtistForTrack = { track -> openArtistForTrack(track) }, onOpenCommentsTrack = { track -> openComments(track) },
+                    onIsDetail = { value -> isDetail = value }, onPlaybackMode = { value -> updateSettings { it.copy(playbackMode = value) } }, onPositionMs = { value -> positionMs = value },
+                    onShowQueue = { showQueue = true }, onShowLyricsPage = { showLyricsPage = true }, onPlaylistPickerTrack = { track -> playlistPickerTrack = track },
+                    canCache = detailCanCache, isCached = detailCacheEntry != null, cacheBusy = detailCacheBusy,
+                    onToggleCache = { toggleDetailCache(detailTrack, detailCacheEntry) },
+                    onRemoveFromPlaylist = { track -> removeTrackFromCurrentPlaylist(track) },
+                    playlistFailEvents = playlistFailEvents,
+                )
+            }
+        }
+
+        if (!(showLyricsPage && !wideNow) && detailUiProgress < 0.999f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = (1f - detailUiProgress).coerceIn(0f, 1f) },
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -2775,6 +2899,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     onActiveNavTab = { tab -> activeNavTab = tab }, onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) },
                     onStepPlayback = { delta -> stepPlayback(delta) },
                 )
+                }
             }
         }
 
@@ -3909,6 +4034,9 @@ private fun SettingsTabHost(
                 onUpdateSettings { it.copy(glassBoxTransparencyPercent = nextVal) }
                 onSettingsBanner("CD 盒透明度已调整为 $nextVal%")
             },
+            onSelectSpineTitle = { enabled ->
+                onUpdateSettings { it.copy(spineTitle = enabled) }
+            },
             onStepArchiveMask = { delta ->
                 val nextVal = (settings.archiveMaskPercent + delta).coerceIn(0, 100)
                 onUpdateSettings { it.copy(archiveMaskPercent = nextVal) }
@@ -3930,6 +4058,9 @@ private fun SettingsTabHost(
                     .let { if (it >= 0) it else 3 }
                 val nextScale = renderScaleSteps[(curIdx + dir).coerceIn(0, renderScaleSteps.lastIndex)]
                 onUpdateSettings { it.copy(renderScalePercent = nextScale) }
+            },
+            onSelectDynamicResolution = { enabled ->
+                onUpdateSettings { it.copy(dynamicResolution = enabled) }
             },
             onSelectAaMode = { next ->
                 onUpdateSettings { it.copy(aaMode = next) }

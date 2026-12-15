@@ -69,8 +69,23 @@ data class RhineColors(
     val muted: Color,
     val line: Color,
     val amber: Color,
+    /** 透明（玻璃）主题：使用深蓝底 + 冰空蓝强调色的玻璃配色。 */
+    val isGlass: Boolean = false,
 ) {
     companion object {
+        /** 透明主题配色（对齐上游 ResponsiveHudCanvas::glass 调色板）。 */
+        fun glass(): RhineColors = RhineColors(
+            isDark = true,
+            paper = Color(0xFF0E1420),
+            surface = Color(0xFF182132),
+            raised = Color(0xFF212D42),
+            ink = Color(0xFFECF1F8),
+            muted = Color(0xFF9AA8BE),
+            line = Color(0xFF32425E),
+            amber = Color(0xFF6EB4FF),
+            isGlass = true,
+        )
+
         fun of(isDark: Boolean): RhineColors = if (isDark) {
             RhineColors(
                 isDark = true,
