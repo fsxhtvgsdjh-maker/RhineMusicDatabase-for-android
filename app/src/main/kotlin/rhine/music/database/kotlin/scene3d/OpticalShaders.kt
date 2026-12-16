@@ -971,14 +971,9 @@ void main() {
         float transition = max(backend.z, 0.001);
         float fade = smoothstep(backend.y - transition, backend.y, v_uv.y);
         if (fade > 0.0) {
-            // 衬底只需要轻微柔化：半径压到 3dp，避免大偏移采样把 3D 内容复制成错位“重影”，
-            // 同时保留列表/详情面板背后的纸色衬底（浅色主题下文字可读性依赖它）。
-            vec2 radius = vec2(3.0 * fade * g.viewport.x / 393.0) / vec2(textureSize(sceneColor, 0));
-            vec3 frosted = texture(sceneColor, sceneUV(clamp(v_uv, vec2(0.001), vec2(0.999)))).rgb * 0.24;
-            frosted += texture(sceneColor, sceneUV(clamp(v_uv + vec2(0.75, 0.35) * radius, vec2(0.001), vec2(0.999)))).rgb * 0.19;
-            frosted += texture(sceneColor, sceneUV(clamp(v_uv + vec2(-0.75, -0.35) * radius, vec2(0.001), vec2(0.999)))).rgb * 0.19;
-            frosted += texture(sceneColor, sceneUV(clamp(v_uv + vec2(-0.35, 0.75) * radius, vec2(0.001), vec2(0.999)))).rgb * 0.19;
-            frosted += texture(sceneColor, sceneUV(clamp(v_uv + vec2(0.35, -0.75) * radius, vec2(0.001), vec2(0.999)))).rgb * 0.19;
+            // 衬底只用原始场景色做纸色混合：不再做强偏移的多抽头采样，
+            // 从根源上消除「3D 内容被复制成多个错位副本」的重影。
+            vec3 frosted = texture(sceneColor, sceneUV(clamp(v_uv, vec2(0.001), vec2(0.999)))).rgb;
             frosted = outputColor(aces(frosted, mix(0.76, 0.98, theme)));
             float body = smoothstep(backend.y - transition * 0.35, backend.y + transition, v_uv.y);
             vec3 tint = mix(vec3(0.933, 0.925, 0.894), vec3(0.075, 0.110, 0.094), theme);

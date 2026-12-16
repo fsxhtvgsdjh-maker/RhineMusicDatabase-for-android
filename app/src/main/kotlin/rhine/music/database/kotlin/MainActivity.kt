@@ -165,7 +165,6 @@ import rhine.music.database.kotlin.ui.LyricsPage
 import rhine.music.database.kotlin.ui.DiscoverCategory
 import rhine.music.database.kotlin.ui.DiscoverEntry
 import rhine.music.database.kotlin.ui.DiscoverEntryKind
-import rhine.music.database.kotlin.ui.CompactOverviewHud
 import rhine.music.database.kotlin.ui.DiscoverScreen
 import rhine.music.database.kotlin.ui.DiscoverTab
 import rhine.music.database.kotlin.ui.DiscoverTool
@@ -3118,38 +3117,47 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     onConfirm = { key, idx -> confirmCollectionOverview(key, idx) },
                 )
             } else {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    CompactOverviewHud(
-                        colors = colors,
-                        fonts = fonts,
-                        controller = controller,
-                        onCancel = { cancelCollectionOverview() },
-                        onConfirm = { key, idx -> confirmCollectionOverview(key, idx) },
-                        modifier = Modifier.weight(1f),
-                    )
-                    BottomPlayerHost(
-                        colors = colors, fonts = fonts, currentTrackTitle = currentTrackTitle, currentTrackSubtitle = currentTrackSubtitle, currentCoverBmp = currentCoverBmp,
-                        isPlaying = isPlaying, activeNavTab = activeNavTab,
-                        selectedIdx = selectedIdx, controller = controller, audioPlayer = audioPlayer, durationMs = durationMs,
-                        onDetailTargetPlaying = { value -> detailTargetPlaying = value },
-                        onAlignArchiveToPlaying = { alignArchiveToPlaying() },
-                        onIsDetail = { value ->
-                            if (value && collectionOverview != null) {
+                // 竖屏俯瞰与横屏同版式：3D 标签 + 歌单/专辑筛选 + 确认，底部保留播放条。
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val unitDp = if (maxHeight.value > 0f) maxHeight.value / 1080f else 0f
+                    val portraitStage = if (unitDp > 0f) WideStage(unitDp, maxWidth.value / unitDp) else null
+                    if (portraitStage != null) {
+                        WideOverviewHud(
+                            colors = colors,
+                            fonts = fonts,
+                            stage = portraitStage,
+                            controller = controller,
+                            onCancel = { cancelCollectionOverview() },
+                            onConfirm = { key, idx -> confirmCollectionOverview(key, idx) },
+                            portrait = true,
+                        )
+                    }
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Spacer(Modifier.weight(1f))
+                        BottomPlayerHost(
+                            colors = colors, fonts = fonts, currentTrackTitle = currentTrackTitle, currentTrackSubtitle = currentTrackSubtitle, currentCoverBmp = currentCoverBmp,
+                            isPlaying = isPlaying, activeNavTab = activeNavTab,
+                            selectedIdx = selectedIdx, controller = controller, audioPlayer = audioPlayer, durationMs = durationMs,
+                            onDetailTargetPlaying = { value -> detailTargetPlaying = value },
+                            onAlignArchiveToPlaying = { alignArchiveToPlaying() },
+                            onIsDetail = { value ->
+                                if (value && collectionOverview != null) {
+                                    collectionOverview = null
+                                    controller.cancelOverview()
+                                }
+                                isDetail = value
+                            },
+                            onShowQueue = { showQueue = true },
+                            onActiveNavTab = { tab ->
+                                if (overview.sourceTab != null) discoverStartTab = overview.sourceTab
                                 collectionOverview = null
                                 controller.cancelOverview()
-                            }
-                            isDetail = value
-                        },
-                        onShowQueue = { showQueue = true },
-                        onActiveNavTab = { tab ->
-                            if (overview.sourceTab != null) discoverStartTab = overview.sourceTab
-                            collectionOverview = null
-                            controller.cancelOverview()
-                            activeNavTab = tab
-                        },
-                        onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) },
-                        onStepPlayback = { delta -> stepPlayback(delta) },
-                    )
+                                activeNavTab = tab
+                            },
+                            onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) },
+                            onStepPlayback = { delta -> stepPlayback(delta) },
+                        )
+                    }
                 }
             }
         }
