@@ -1085,6 +1085,7 @@ data class SettingsCallbacks(
     val onClearAudioCache: () -> Unit,
     val onSelectSongCacheLimit: (Int) -> Unit,
     val onOpenCachedSongs: () -> Unit,
+    val onImportLocalAudio: () -> Unit,
     val onClearSongCache: () -> Unit,
     val onClearCache: () -> Unit,
     val onClearSearchHistory: () -> Unit,
@@ -1847,7 +1848,7 @@ fun SettingsScreen(
                             ) {
                                 val statusText = when (settings.platform) {
                                     MusicPlatform.SIREN -> "塞壬直连 · 已缓存 $loadedTrackCount 首"
-                                    MusicPlatform.LOCAL -> "MediaStore 本机扫描 · $loadedTrackCount 首"
+                                    MusicPlatform.LOCAL -> "MediaStore + 导入 · $loadedTrackCount 首"
                                     else -> if (isPlatformLoggedIn) {
                                         "已登录: $accountDisplayLabel"
                                     } else {
@@ -1889,6 +1890,18 @@ fun SettingsScreen(
                             subtitle = if (writable) "共 $playlistCount 个歌单 · 新建、重命名、删除" else "共 $playlistCount 个歌单 · 仅查看",
                             actionLabel = if (writable) "管理歌单" else "查看歌单",
                             onClick = callbacks.onOpenPlaylistManager,
+                        )
+                    }
+
+                    if (settings.platform == MusicPlatform.LOCAL) {
+                        Spacer(Modifier.height(8.dp))
+                        SettingActionRow(
+                            colors = colors,
+                            fonts = fonts,
+                            title = "导入本地音频",
+                            subtitle = "从系统文件选择器选择音频文件，复制到应用私有目录并加入本地音乐",
+                            actionLabel = "导入",
+                            onClick = callbacks.onImportLocalAudio,
                         )
                     }
 
@@ -2685,7 +2698,7 @@ fun PlatformPickerOverlay(
                         MusicPlatform.KUGOU -> "gateway.kugou.com Android 签名 · 榜单与试听直连"
                         MusicPlatform.BODIAN -> "bd-api.kuwo.cn 直连 · 榜单、搜索、试听与扫码登录"
                         MusicPlatform.SIREN -> "Monster Siren 官网曲库直连（免费全量音轨）"
-                        MusicPlatform.LOCAL -> "Android MediaStore 扫描本机音乐与内嵌封面"
+                        MusicPlatform.LOCAL -> "Android MediaStore 扫描 + 导入本地音频与内嵌封面"
                     }
                     Row(
                         modifier = Modifier

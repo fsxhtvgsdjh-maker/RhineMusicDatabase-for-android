@@ -52,7 +52,7 @@ Android 实机截图（竖屏）：
 
 ## 下载与安装
 
-前往 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载最新的 `RMDKOTLIN.V4.0-android-arm64-v8a-signed.apk` 侧载安装。
+前往 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载最新的 `RMDKOTLIN.V4.1-android-arm64-v8a-signed.apk` 侧载安装。
 
 - **系统要求**：Android 9.0（API 28）及以上、`arm64-v8a`、OpenGL ES 3.0+。
 - **音频后端**：Media3 / ExoPlayer 1.5.1；`RhineMediaService` 前台媒体服务维护通知栏、锁屏元数据与音频焦点调度。
@@ -107,6 +107,7 @@ Android 实机截图（竖屏）：
 ### 本地音乐
 
 - [x] MediaStore 扫描本机音频与内嵌封面
+- [x] 从系统文件选择器导入本地音频，复制到应用私有目录并加入本地音乐（支持 MP3 / FLAC / M4A / OGG / Opus / WAV）
 - [x] 无标签时按「歌手 - 歌名」推断检索词，跨来源补封面 / 歌词而不修改原文件
 - [x] 离线环境下本地曲目、封面与歌词正常播放
 
@@ -168,7 +169,14 @@ Qt 实现收在 `legacy-qt/`，**当前布局下无法直接构建**：`CMakeLis
 
 完整逐版记录见 [HANDOVER.md](HANDOVER.md)。近期：
 
-### `V4.0`（当前发布版）
+### `V4.1`（当前发布版）
+
+- **本地音乐新增「导入本地音频」**：设置 → 01 音乐平台 切到「本地音乐」后出现「导入」入口，从系统文件选择器多选音频复制到应用私有目录（`files/imported_audio`）并加入本地歌曲列表；不修改原文件、不依赖媒体读取权限，重名自动编号，非音频文件会被拒绝。
+- **多格式与标签 / 封面**：复制时用 `MediaMetadataRetriever` 校验并在缺扩展名时按 MIME 补齐，实测 MP3 / FLAC / M4A(AAC) / OGG(Vorbis) / Opus / WAV 均可导入并播放；读取内嵌标题、歌手、专辑、时长与内嵌封面，缺失时回退文件名 /「本地音乐」/「本地设备」。
+- **播放与缓存**：导入的本地文件以 `file://` 直接播放并提取内嵌封面，`file://` / `content://` 等本地来源不再写入在线流式缓存。
+- 兼容 V4.0 的全部内容（见下）。
+
+### `V4.0`
 
 - **竖屏「选择专辑」俯瞰与横屏同版式**：去掉底部四槽列表，改为 3D 场景标签（`编号 + AL/PL + 歌单名 + 分割线 + 曲目数`，选中排琥珀色）、顶部 `选择专辑 / RHINE LAB / ← 返回`、右上「歌单 / 专辑」折角筛选、右下「确认 →」；标签按竖屏宽度收窄并限制在选中排上下各 2 排，底部播放条与导航保留。
 - **彻底关闭亚克力衬底的位移采样**：最终合成的底部衬底改为单点取样 + 纸色混合，删除全部按半径偏移的五抽头采样，从根上消除“同一 3D 内容被复制成多份”的重影；浅色主题下 HUD 的纸色衬底保留。

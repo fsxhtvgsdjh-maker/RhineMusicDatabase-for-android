@@ -43,11 +43,14 @@ private class SongCacheRoutingDataSource(
     @Throws(IOException::class)
     override fun open(dataSpec: DataSpec): Long {
         closeDelegate()
+        // 本地文件（导入音频 / MediaStore 音频）直接读上游，不写进在线播放的流式缓存。
+        val scheme = dataSpec.uri.scheme?.lowercase()
+        val isLocalSource = scheme == "file" || scheme == "content" || scheme == "asset" || scheme == "android.resource"
         val key = dataSpec.key ?: SongCacheEngine.keyForUrl(dataSpec.uri.toString())
-        val factory = if (key != null && SongCacheKeys.isSongKey(key)) {
-            manualFactory ?: upstreamFactory
-        } else {
-            streamingFactory ?: upstreamFactory
+        val factory = when {
+            isLocalSource -> upstreamFactory
+            key != null && SongCacheKeys.isSongKey(key) -> manualFactory ?: upstreamFactory
+            else -> streamingFactory ?: upstreamFactory
         }
         val created = factory.createDataSource()
         transferListener?.let { created.addTransferListener(it) }

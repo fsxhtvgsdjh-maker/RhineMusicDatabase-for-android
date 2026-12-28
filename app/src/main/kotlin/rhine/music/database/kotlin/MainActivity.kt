@@ -790,6 +790,31 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         }
     }
 
+    var localImporting by remember { mutableStateOf(false) }
+    val localImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty() && !localImporting) {
+            localImporting = true
+            settingsBanner = "正在导入 ${uris.size} 首本地音频…"
+            scope.launch {
+                try {
+                    val summary = localScanner.importAudio(uris)
+                    localTracks = localScanner.scanTracks()
+                    settingsBanner = when {
+                        summary.imported == 0 && summary.failed > 0 -> "导入失败：未能识别选中的音频文件"
+                        summary.failed > 0 -> "已导入 ${summary.imported} 首本地音频，${summary.failed} 首失败"
+                        else -> "已导入 ${summary.imported} 首本地音频"
+                    }
+                } catch (err: Throwable) {
+                    settingsBanner = "导入本地音频失败：${err.message ?: "未知错误"}"
+                } finally {
+                    localImporting = false
+                }
+            }
+        }
+    }
+
     val currentFallbackTracks = when (settings.platform) {
         MusicPlatform.NETEASE -> neteaseDailyTracks
         MusicPlatform.QQ -> qqHotTracks
@@ -809,7 +834,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     MusicTrack(
                         id = "local-empty",
                         title = "未发现本地音频文件",
-                        artist = "请确认已授予音频读取权限",
+                        artist = "请授予音频权限，或在 设置 → 01 音乐平台 导入本地音频",
                         album = "本地设备",
                         platform = MusicPlatform.LOCAL,
                     ),
@@ -1029,7 +1054,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     suspend fun fetchTrackCoverBitmap(track: MusicTrack): Bitmap? {
         coverCache.get(track.cacheKey)?.let { if (!it.isRecycled) return it }
         val bmp = when {
-            track.platform == MusicPlatform.LOCAL -> localScanner.loadEmbeddedCover(track.localCoverSongId, track.albumId)
+            track.platform == MusicPlatform.LOCAL -> localScanner.loadEmbeddedCover(track.localCoverSongId, track.albumId, track.directAudioUrl)
             track.coverUrl.isNotEmpty() -> downloadScaledCover(track.coverUrl)
             else -> null
         }
@@ -2463,10 +2488,10 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             }
 
             MusicPlatform.LOCAL -> {
+                // 先扫描一次：应用私有目录里导入的本地音频不依赖媒体读取权限。
+                scope.launch { localTracks = localScanner.scanTracks() }
                 val granted = ContextCompat.checkSelfPermission(context, audioPermName) == PackageManager.PERMISSION_GRANTED
-                if (granted) {
-                    scope.launch { localTracks = localScanner.scanTracks() }
-                } else {
+                if (!granted) {
                     permissionLauncher.launch(audioPermName)
                 }
             }
@@ -3296,6 +3321,11 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                                         settingsBanner = "手动缓存上限 $next MiB"
                                     },
                                     onOpenCachedSongs = { showCachedPage = true },
+                                    onImportLocalAudio = {
+                                        if (!localImporting) {
+                                            localImportLauncher.launch(arrayOf("audio/*", "application/octet-stream", "application/x-flac"))
+                                        }
+                                    },
                                     onClearSongCache = { clearAllCached() },
                                     // 这些浮层都在根层渲染、由本文件的 BackHandler 关闭；
                                     // 开着时必须先关浮层，而不是把被盖住的二级设置页退掉。
@@ -4353,6 +4383,7 @@ private fun SettingsTabHost(
     onRefreshUserPlaylists: () -> Unit,
     onSelectSongCacheLimit: (Int) -> Unit,
     onOpenCachedSongs: () -> Unit,
+    onImportLocalAudio: () -> Unit,
     onClearSongCache: () -> Unit,
     thirdLevelOpen: Boolean,
     wideModal: WideModalInfo? = null,
@@ -4577,6 +4608,7 @@ private fun SettingsTabHost(
             },
             onSelectSongCacheLimit = { next -> onSelectSongCacheLimit(next) },
             onOpenCachedSongs = { onOpenCachedSongs() },
+            onImportLocalAudio = { onImportLocalAudio() },
             onClearSongCache = { onClearSongCache() },
             onClearSearchHistory = {
                 historyStore.clearSearch()
