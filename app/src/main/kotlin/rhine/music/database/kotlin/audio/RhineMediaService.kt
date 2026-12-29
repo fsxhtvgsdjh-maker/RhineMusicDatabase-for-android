@@ -49,6 +49,23 @@ import java.io.File
 class RhineMediaService : MediaSessionService() {
     companion object {
         val fadeProcessor = FadeAudioProcessor()
+        val dspProcessor = RhineDspAudioProcessor()
+
+        /** 当前「手动暂停/恢复与起播」淡入淡出时长（0..1000 ms，对齐上游默认 240 ms）。 */
+        @Volatile
+        var fadeDurationMs: Long = 240L
+
+        /** 实时 DSP 诊断快照，供设置页与性能面板读取。 */
+        val dspStats: StateFlow<DspStatsSnapshot> get() = dspProcessor.stats
+
+        private const val KEY_AUDIO_ENGINE = "audio_engine_mode"
+        private const val KEY_DSP_ENABLED_CFG = "dsp_tuning_mode"
+
+        fun applyDspState(enabled: Boolean, config: DspConfig) {
+            fadeDurationMs = config.fadeDurationMs.coerceIn(0, 1000).toLong()
+            dspProcessor.update(enabled, config)
+            mainHandler.post { activeService?.applyReferencePitch(enabled, config) }
+        }
 
         /** 系统媒体按键「下一首」回调（由 RhineAudioPlayer 注册）。 */
         @Volatile
@@ -484,6 +501,17 @@ class RhineMediaService : MediaSessionService() {
             )
             .setHandleAudioBecomingNoisy(true)
             .build()
+        val initConfig = currentDspConfigSnapshot()
+        val initEngineOn = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_AUDIO_ENGINE, "default") == "rhine_dsp"
+        fadeDurationMs = initConfig.fadeDurationMs.coerceIn(0, 1000).toLong()
+        dspProcessor.update(initEngineOn, initConfig)
+        val want432 = initEngineOn && !initConfig.bypass && initConfig.tuning432 && dac == null
+        lastApplied432 = want432
+        if (want432) {
+            val ratio = 432f / 440f
+            runCatching { exo.playbackParameters = androidx.media3.common.PlaybackParameters(ratio, ratio) }
+        }
         exo.addListener(object : Player.Listener {
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (playWhenReady) lastPlayReadyAtMs = System.currentTimeMillis()
@@ -517,7 +545,7 @@ class RhineMediaService : MediaSessionService() {
     ): AudioSink {
         if (dac == null) {
             return DefaultAudioSink.Builder(context)
-                .setAudioProcessors(arrayOf(fadeProcessor))
+                .setAudioProcessors(arrayOf(dspProcessor, fadeProcessor))
                 .setEnableFloatOutput(preferSource)
                 .build()
         }
@@ -597,7 +625,28 @@ class RhineMediaService : MediaSessionService() {
         // 直通链路音量必须钉在 1.0，否则 PCM 被改写；退出直通要回到用户存的音量，
         // 而不是直通期间那个 1.0。
         next.volume = if (directOutputActive) 1f else storedVolume(this, volume)
+        applyReferencePitch(
+            enabled = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_AUDIO_ENGINE, "default") == "rhine_dsp",
+            config = currentDspConfigSnapshot(),
+        )
         refreshForegroundState()
+    }
+
+    private var lastApplied432: Boolean? = null
+
+    private fun currentDspConfigSnapshot(): DspConfig =
+        rhine.music.database.kotlin.data.RhineSettingsStore.loadDspConfigSnapshot(this)
+
+    private fun applyReferencePitch(enabled: Boolean, config: DspConfig) {
+        val player = exoPlayer ?: return
+        val want432 = enabled && !config.bypass && config.tuning432 && !directOutputActive
+        if (lastApplied432 == want432) return
+        lastApplied432 = want432
+        val ratio = if (want432) 432f / 440f else 1f
+        runCatching {
+            player.playbackParameters = androidx.media3.common.PlaybackParameters(ratio, ratio)
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {

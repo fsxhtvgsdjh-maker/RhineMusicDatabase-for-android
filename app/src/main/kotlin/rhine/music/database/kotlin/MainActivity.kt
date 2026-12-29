@@ -5,9 +5,11 @@ import android.Manifest
 import android.app.Activity
 import android.app.ActivityManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -44,7 +46,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -87,6 +91,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import rhine.music.database.kotlin.audio.DspConfig
 import rhine.music.database.kotlin.audio.RhineAudioPlayer
 import rhine.music.database.kotlin.audio.RhineMediaService
 import rhine.music.database.kotlin.audio.CachedAudioExporter
@@ -126,7 +131,9 @@ import rhine.music.database.kotlin.protocol.ArchiveLane2Mode
 import rhine.music.database.kotlin.protocol.ArchiveTheme
 import rhine.music.database.kotlin.protocol.ArchiveLane3Mode
 import rhine.music.database.kotlin.protocol.ArchiveSearchSlotMode
+import rhine.music.database.kotlin.protocol.AudioEngineMode
 import rhine.music.database.kotlin.protocol.AudioOutputPolicy
+import rhine.music.database.kotlin.protocol.BootAnimationStyle
 import rhine.music.database.kotlin.protocol.BodianApiClient
 import rhine.music.database.kotlin.protocol.CdDetailScope
 import rhine.music.database.kotlin.protocol.KugouApiClient
@@ -586,6 +593,10 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     var heroCdCount by remember { mutableIntStateOf(1) }
     var rackCdCount by remember { mutableIntStateOf(0) }
     var showInitOverlay by remember { mutableStateOf(settings.startupAnimation) }
+    /** 选择自研声学引擎时弹出的可爱版支持原作者提示框。 */
+    var showSupportAuthorDialog by remember { mutableStateOf(false) }
+    /** 连续多次点击 ENTER SYSTEM 跳过完整开屏后弹出的简短版切换提示。 */
+    var showShortBootHintDialog by remember { mutableStateOf(false) }
     /** GL 上下文重建清空封面纹理后的代数：变化时把可见封面重新预取一遍。 */
     var coverGeneration by remember { mutableIntStateOf(0) }
     var cacheSummaryText by remember { mutableStateOf("统计本地封面与临时缓存中…") }
@@ -700,6 +711,13 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
 
     LaunchedEffect(effectiveDark) {
         controller.setThemeDark(effectiveDark)
+    }
+
+    LaunchedEffect(settings.audioEngineMode, settings.dspConfig) {
+        RhineMediaService.applyDspState(
+            enabled = settings.audioEngineMode == AudioEngineMode.RHINE_DSP,
+            config = settings.dspConfig,
+        )
     }
 
     LaunchedEffect(settings, glViewRef) {
@@ -2930,6 +2948,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     DisposableEffect(Unit) {
         uiSounds.preload()
         audioPlayer.onStateChanged = { playing ->
+            if (playing) uiSounds.cancelStartupVoice()
             isPlaying = playing
             controller.isPlaying = playing
         }
@@ -3113,8 +3132,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
 
     LaunchedEffect(showInitOverlay) {
         if (showInitOverlay) {
-            // 开屏时间轴由场景控制器持有；BootOverlay 读到 BootTimeline.DURATION 后回调关闭浮层。
-            controller.startBoot()
+            // 开屏时间轴由场景控制器持有；BootOverlay 读到对应时长后回调关闭浮层。
+            controller.startBoot(settings.bootAnimationStyle)
             uiSounds.playStartupVoice()
         }
     }
@@ -3600,7 +3619,9 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                                     neteaseClient = neteaseClient, qqClient = qqClient, kugouClient = kugouClient, bodianClient = bodianClient, systemDark = systemDark,
                                     onSettingsBanner = { text -> settingsBanner = text }, onShowPlatformPicker = { showPlatformPicker = true },
                                     onShowLoginOverlay = { showLoginOverlay = true }, onShowPlaylistManager = { showPlaylistManager = true },
-                                    onShowInitOverlay = { showInitOverlay = true }, onActiveNavTab = { tab -> activeNavTab = tab }, onSearchHistory = { list -> searchHistory = list },
+                                    onShowInitOverlay = { showInitOverlay = true },
+                                    onShowSupportAuthorDialog = { showSupportAuthorDialog = true },
+                                    onActiveNavTab = { tab -> activeNavTab = tab }, onSearchHistory = { list -> searchHistory = list },
                                     onPlayHistory = { list -> playHistory = list }, onAudioCacheBytes = { bytes -> audioCacheBytes = bytes },
                                     onOnlineSearchResults = { list -> onlineSearchResults = list }, onNeteaseLikedIds = { ids ->
                                         neteaseLikedIds = ids
@@ -3794,7 +3815,104 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
 
         if (showInitOverlay) {
             InitOverlayHost(
-                controller = controller, colors = colors, fonts = fonts, onShowInitOverlay = { value -> showInitOverlay = value },
+                controller = controller,
+                style = settings.bootAnimationStyle,
+                nickname = settings.neteaseAccount?.nickname.orEmpty(),
+                colors = colors,
+                fonts = fonts,
+                onShowInitOverlay = { value -> showInitOverlay = value },
+                onFullBootSkipped = {
+                    val nextCount = settings.bootSkipCount + 1
+                    if (nextCount >= 3) {
+                        updateSettings { it.copy(bootSkipCount = 0) }
+                        showShortBootHintDialog = true
+                    } else {
+                        updateSettings { it.copy(bootSkipCount = nextCount) }
+                    }
+                },
+            )
+        }
+
+        if (showSupportAuthorDialog) {
+            AlertDialog(
+                onDismissRequest = { showSupportAuthorDialog = false },
+                containerColor = colors.paper,
+                titleContentColor = colors.ink,
+                textContentColor = colors.ink,
+                title = {
+                    Text(
+                        text = "解锁自研声学引擎啦 ♪",
+                        fontFamily = fonts.bold,
+                        fontSize = 16.sp,
+                        color = colors.ink,
+                    )
+                },
+                text = {
+                    Text(
+                        text = "哒哒～(｡•ᴗ•｡)✧\n这套超好听的 Rhine DSP 声学引擎、Flick 调音链路，还有酷酷的莱茵界面灵感，都是上游原作者 MikeQu223 爆肝打磨出来的喔！\n\n如果它有悄悄戳中你的耳朵，有空去 GitHub 给原作者点颗小星星吧 ⭐\n你的每一份喜欢，都会变成原作者继续更新的能量小电池哟 (つ´ω`)つ♡",
+                        fontFamily = fonts.regular,
+                        fontSize = 13.sp,
+                        lineHeight = 20.sp,
+                        color = colors.ink.copy(alpha = 0.88f),
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = { showSupportAuthorDialog = false }) {
+                        Text("收到啦，开心调音 ♪", color = colors.amber, fontFamily = fonts.bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        showSupportAuthorDialog = false
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/MikeQu223/Rhine-Music-Database")),
+                            )
+                        }
+                    }) {
+                        Text("去给原作者点星星 ⭐", color = colors.muted, fontFamily = fonts.regular)
+                    }
+                },
+            )
+        }
+
+        if (showShortBootHintDialog) {
+            AlertDialog(
+                onDismissRequest = { showShortBootHintDialog = false },
+                containerColor = colors.paper,
+                titleContentColor = colors.ink,
+                textContentColor = colors.ink,
+                title = {
+                    Text(
+                        text = "跳过好几次啦，要不要换个轻快的开屏？",
+                        fontFamily = fonts.bold,
+                        fontSize = 16.sp,
+                        color = colors.ink,
+                    )
+                },
+                text = {
+                    Text(
+                        text = "检测到你已经多次点击 ENTER SYSTEM 跳过完整开屏动画（约 22 秒）啦。\n\n我们保留了原来的简短开屏动画（约 3 秒扫描版），切换后进界面会更快哦！之后随时可以在「设置 → 05 终端偏好 → 开屏动画版本」里切回来。",
+                        fontFamily = fonts.regular,
+                        fontSize = 13.sp,
+                        lineHeight = 20.sp,
+                        color = colors.ink.copy(alpha = 0.88f),
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        updateSettings { it.copy(bootAnimationStyle = BootAnimationStyle.SHORT, bootSkipCount = 0) }
+                        settingsBanner = "开屏动画已切换为「简短开屏动画（约 3 秒）」"
+                        showShortBootHintDialog = false
+                    }) {
+                        Text("切到简短版", color = colors.amber, fontFamily = fonts.bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showShortBootHintDialog = false }) {
+                        Text("继续用完整版", color = colors.muted, fontFamily = fonts.regular)
+                    }
+                },
             )
         }
         }
@@ -4665,6 +4783,7 @@ private fun SettingsTabHost(
     onShowLoginOverlay: () -> Unit,
     onShowPlaylistManager: () -> Unit,
     onShowInitOverlay: () -> Unit,
+    onShowSupportAuthorDialog: () -> Unit,
     onActiveNavTab: (MainNavTab) -> Unit,
     onSearchHistory: (List<String>) -> Unit,
     onPlayHistory: (List<SessionTrack>) -> Unit,
@@ -4777,6 +4896,27 @@ private fun SettingsTabHost(
                 RhineMediaService.requestOutputPolicyRebuild()
                 onSettingsBanner("输出格式已切换为「${next.label}」")
             },
+            onSelectAudioEngineMode = { next ->
+                onUpdateSettings { it.copy(audioEngineMode = next) }
+                RhineMediaService.applyDspState(next == AudioEngineMode.RHINE_DSP, settings.dspConfig)
+                if (next == AudioEngineMode.RHINE_DSP) {
+                    onShowSupportAuthorDialog()
+                    onSettingsBanner("已启用自研声学引擎（Rhine DSP）")
+                } else {
+                    onSettingsBanner("已切换回默认音频链路（Media3）")
+                }
+            },
+            onUpdateDspConfig = { transform ->
+                val nextDsp = transform(settings.dspConfig)
+                onUpdateSettings { it.copy(dspConfig = nextDsp) }
+                RhineMediaService.applyDspState(settings.audioEngineMode == AudioEngineMode.RHINE_DSP, nextDsp)
+            },
+            onResetDspConfig = {
+                val reset = DspConfig()
+                onUpdateSettings { it.copy(dspConfig = reset) }
+                RhineMediaService.applyDspState(settings.audioEngineMode == AudioEngineMode.RHINE_DSP, reset)
+                onSettingsBanner("声学调音参数已重置为平直默认")
+            },
             onSelectAlternateSource = { enabled ->
                 onUpdateSettings { it.copy(alternateSource = enabled) }
             },
@@ -4842,10 +4982,14 @@ private fun SettingsTabHost(
             onSelectStartupAnimation = { enabled ->
                 onUpdateSettings { it.copy(startupAnimation = enabled) }
             },
+            onSelectBootAnimationStyle = { next ->
+                onUpdateSettings { it.copy(bootAnimationStyle = next, bootSkipCount = 0) }
+                onSettingsBanner("开屏动画已切换为「${next.label}」")
+            },
             onReplayInit = {
                 onActiveNavTab(MainNavTab.ARCHIVE)
                 // 浮层正在播时 showInitOverlay 不变，LaunchedEffect 不会重跑，这里直接重置时间轴。
-                controller.startBoot()
+                controller.startBoot(settings.bootAnimationStyle)
                 onShowInitOverlay()
             },
             onSelectVsync = { enabled ->
@@ -5681,18 +5825,24 @@ private fun PerformanceHudHost(
 @Composable
 private fun InitOverlayHost(
     controller: OpticalSceneController,
+    style: BootAnimationStyle,
+    nickname: String,
     colors: RhineColors,
     fonts: RhineFonts,
     onShowInitOverlay: (Boolean) -> Unit,
+    onFullBootSkipped: () -> Unit,
 ) {
     BootOverlay(
         bootElapsed = { controller.bootElapsed },
         bootActive = { controller.bootActive },
+        style = style,
+        nickname = nickname,
         colors = colors,
         fonts = fonts,
         onSkip = {
             controller.skipBoot()
             onShowInitOverlay(false)
+            if (style == BootAnimationStyle.FULL) onFullBootSkipped()
         },
         onFinished = { onShowInitOverlay(false) },
     )

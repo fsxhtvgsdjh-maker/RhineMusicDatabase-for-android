@@ -76,6 +76,28 @@ enum class AudioOutputPolicy(val id: String, val label: String) {
     }
 }
 
+/** 音频处理引擎（对齐上游 v2.3.25 Flick DSP / Rhine DSP 声学调音引擎）。 */
+enum class AudioEngineMode(val id: String, val label: String) {
+    DEFAULT("default", "默认链路（Media3）"),
+    RHINE_DSP("rhine_dsp", "自研声学引擎（Rhine DSP）"),
+    ;
+
+    companion object {
+        fun fromId(id: String?): AudioEngineMode = entries.firstOrNull { it.id == id } ?: DEFAULT
+    }
+}
+
+/** 开屏动画版本：默认完整版（约 22 秒，对齐上游 v2.3.25），可选简短版（约 3 秒圆圈扫描）。 */
+enum class BootAnimationStyle(val id: String, val label: String) {
+    FULL("full", "完整开屏动画（约 22 秒）"),
+    SHORT("short", "简短开屏动画（约 3 秒）"),
+    ;
+
+    companion object {
+        fun fromId(id: String?): BootAnimationStyle = entries.firstOrNull { it.id == id } ?: FULL
+    }
+}
+
 enum class SinglePlayMode(val id: String, val label: String) {
     REPLACE("replace", "替换为所在列表"),
     APPEND("append", "仅添加当前单曲"),

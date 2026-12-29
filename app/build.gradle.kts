@@ -55,6 +55,7 @@ val syncRhineAssets = tasks.register<SyncRhineAssetsTask>("syncRhineAssets") {
                 "glass/glass-surface.png",
                 "slots.json",
                 "boot-lettering-art.json",
+                "boot-tracks.json",
                 // light 字重全项目零引用（RhineFonts 只用 regular/demibold/bold），不再打包。
                 "RhineMiSans-regular.otf",
                 "RhineMiSans-demibold.otf",
@@ -78,8 +79,8 @@ android {
         applicationId = "com.rmdkotlin.app"
         minSdk = 28
         targetSdk = 36
-        versionCode = 155
-        versionName = "V4.3"
+        versionCode = 156
+        versionName = "V4.4"
         ndk {
             abiFilters += "arm64-v8a"
         }

@@ -35,8 +35,10 @@ class UiSoundFeedback(context: Context) {
         .build()
 
     private val soundIds = HashMap<String, Int>()
-    private var startupVoiceIndex = 0
     private var lastCueMs = 0L
+    private var lastSurfaceCueMs = 0L
+    private var startupQuietUntilMs = 0L
+    private var lastStartupStreamId = 0
     private var released = false
 
     // SoundPool.load(AssetFileDescriptor) 是异步解码，描述符必须保持打开到
@@ -67,27 +69,52 @@ class UiSoundFeedback(context: Context) {
         }
     }
 
-    /** 归档列表选中反馈音（音乐播放中不触发）。 */
+    /** 归档列表选中反馈音（音乐播放中、界面开合 280ms 或启动语音 7s 静音期内不触发）。 */
     fun playSelection() {
         if (musicActive) return
+        val now = SystemClock.elapsedRealtime()
+        if (now < startupQuietUntilMs || (lastSurfaceCueMs > 0L && now - lastSurfaceCueMs < SURFACE_QUIET_MS)) return
         playCue(ASSET_SELECTION, 1f)
     }
 
-    /** 面板打开过渡音。 */
+    /** 面板打开过渡音（启动语音 7s 静音期内不打断）。 */
     fun playSurfaceOpen() {
+        if (musicActive || SystemClock.elapsedRealtime() < startupQuietUntilMs) return
+        lastSurfaceCueMs = SystemClock.elapsedRealtime()
         playCue(ASSET_TRANSITION, 1f)
     }
 
     /** 面板关闭过渡音。 */
     fun playSurfaceClose() {
+        if (musicActive || SystemClock.elapsedRealtime() < startupQuietUntilMs) return
+        lastSurfaceCueMs = SystemClock.elapsedRealtime()
         playCue(ASSET_TRANSITION, 1f)
     }
 
-    /** 启动语音：1~2 号片段 35% 音量，3~8 号片段 5% 音量。 */
+    /**
+     * 启动语音（对齐上游 v2.3.25 `UiSoundFeedback.cpp`）：
+     * - 8 条语音已统一响度，均以正常音量播放；
+     * - 概率分布：1/2 号各 35%，3~8 号各 5%；
+     * - 触发后保留 7000ms 单声道语音静音保护窗。
+     */
     fun playStartupVoice() {
-        val index = nextStartupVoiceIndex()
-        val volume = if (index <= 2) 0.35f else 0.05f
-        playCue("startup-voice-$index.wav", volume)
+        if (!enabled || released || musicActive) return
+        val index = pickStartupVoiceIndex(kotlin.random.Random.nextInt(STARTUP_PROBABILITY_BUCKET_COUNT))
+        val streamId = playCue("startup-voice-$index.wav", 1f)
+        if (streamId != 0) {
+            lastStartupStreamId = streamId
+            startupQuietUntilMs = SystemClock.elapsedRealtime() + STARTUP_QUIET_MS
+        }
+    }
+
+    /** 起播音乐时立即中止启动语音与保护窗。 */
+    fun cancelStartupVoice() {
+        startupQuietUntilMs = 0L
+        val sid = lastStartupStreamId
+        lastStartupStreamId = 0
+        if (sid != 0 && !released) {
+            runCatching { soundPool.stop(sid) }
+        }
     }
 
     /** 释放 SoundPool（幂等）。 */
@@ -127,37 +154,36 @@ class UiSoundFeedback(context: Context) {
         }
     }
 
-    private fun playCue(name: String, volume: Float) {
-        if (!enabled || released) return
+    private fun playCue(name: String, volume: Float): Int {
+        if (!enabled || released) return 0
         val now = SystemClock.elapsedRealtime()
-        if (now - lastCueMs < MIN_CUE_GAP_MS) return
+        if (now - lastCueMs < MIN_CUE_GAP_MS) return 0
         var id = soundIds[name]
         val failed = id != null && synchronized(loadLock) { failedLoads.contains(id) }
         if (id == null || id == 0 || failed) {
             preload()
             id = soundIds[name]
         }
-        if (id == null || id == 0) return
-        if (synchronized(loadLock) { failedLoads.contains(id) }) return
+        if (id == null || id == 0) return 0
+        if (synchronized(loadLock) { failedLoads.contains(id) }) return 0
         lastCueMs = now
-        try {
+        return try {
             soundPool.play(id, volume, volume, 1, 0, 1f)
         } catch (e: Throwable) {
-            // 忽略播放异常
+            0
         }
     }
 
-    private fun nextStartupVoiceIndex(): Int {
-        startupVoiceIndex = (startupVoiceIndex % STARTUP_VOICE_COUNT) + 1
-        return startupVoiceIndex
-    }
-
-    private companion object {
-        const val ASSET_DIR = "ui-audio"
-        const val ASSET_SELECTION = "archive-select.wav"
-        const val ASSET_TRANSITION = "window-transition.wav"
-        const val MIN_CUE_GAP_MS = 52L
-        const val STARTUP_VOICE_COUNT = 8
+    companion object {
+        internal const val STARTUP_PROBABILITY_BUCKET_COUNT = 100
+        private const val ORIGINAL_STARTUP_PROBABILITY_PERCENT = 35
+        private const val NEW_STARTUP_PROBABILITY_PERCENT = 5
+        private const val SURFACE_QUIET_MS = 280L
+        private const val STARTUP_QUIET_MS = 7000L
+        private const val ASSET_DIR = "ui-audio"
+        private const val ASSET_SELECTION = "archive-select.wav"
+        private const val ASSET_TRANSITION = "window-transition.wav"
+        private const val MIN_CUE_GAP_MS = 52L
         val ASSET_NAMES = arrayOf(
             ASSET_SELECTION,
             ASSET_TRANSITION,
@@ -170,5 +196,15 @@ class UiSoundFeedback(context: Context) {
             "startup-voice-7.wav",
             "startup-voice-8.wav",
         )
+
+        /** 概率桶 [0, 100) → 语音编号 1..8（1/2 号各 35%，3..8 号各 5%）。 */
+        internal fun pickStartupVoiceIndex(bucket: Int): Int {
+            val b = bucket.coerceIn(0, STARTUP_PROBABILITY_BUCKET_COUNT - 1)
+            return when {
+                b < ORIGINAL_STARTUP_PROBABILITY_PERCENT -> 1
+                b < 2 * ORIGINAL_STARTUP_PROBABILITY_PERCENT -> 2
+                else -> 3 + (b - 2 * ORIGINAL_STARTUP_PROBABILITY_PERCENT) / NEW_STARTUP_PROBABILITY_PERCENT
+            }
+        }
     }
 }

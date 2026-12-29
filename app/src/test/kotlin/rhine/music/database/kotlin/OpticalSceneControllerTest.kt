@@ -6,12 +6,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import rhine.music.database.kotlin.data.RhineAppSettings
 import rhine.music.database.kotlin.protocol.AnimationSpeed
+import rhine.music.database.kotlin.protocol.BootAnimationStyle
 import rhine.music.database.kotlin.protocol.CdDetailScope
 import rhine.music.database.kotlin.scene3d.OpticalSceneController
 import rhine.music.database.kotlin.scene3d.SceneColumnSpec
 import rhine.music.database.kotlin.scene3d.Vec3
 import rhine.music.database.kotlin.scene3d.isArchiveSceneOccluded
 import rhine.music.database.kotlin.ui.BootTimeline
+import rhine.music.database.kotlin.ui.FullBootTimeline
 import rhine.music.database.kotlin.ui.MainNavTab
 import kotlin.math.abs
 
@@ -230,7 +232,7 @@ class OpticalSceneControllerTest {
     @Test
     fun bootClockRunsAndStopsAtDuration() {
         val controller = controllerWith("a" to 30)
-        controller.startBoot()
+        controller.startBoot(BootAnimationStyle.SHORT)
         assertTrue(controller.bootActive)
         assertEquals(0.0, controller.bootElapsed, 1e-9)
 
@@ -244,9 +246,26 @@ class OpticalSceneControllerTest {
     }
 
     @Test
+    fun fullBootDefaultsToUpstream22sAndFreezesUntilRevealStart() {
+        val controller = controllerWith("a" to 30)
+        controller.startBoot() // 默认完整版
+        assertTrue(controller.bootActive)
+        assertEquals(FullBootTimeline.DURATION, controller.bootDuration, 1e-9)
+        controller.fastForwardForTest(1.0)
+        val frozen = controller.selectedActorZ()
+        controller.fastForwardForTest(19.0)
+        assertTrue("20.0 秒仍在完整开屏中", controller.bootActive)
+        assertEquals("21.16 秒前 3D 场景应冻结", frozen, controller.selectedActorZ(), 1e-4f)
+
+        controller.fastForwardForTest(2.5)
+        assertFalse("超过 21.92 秒应自动结束", controller.bootActive)
+        assertEquals(FullBootTimeline.DURATION, controller.bootElapsed, 1e-9)
+    }
+
+    @Test
     fun bootHoldsSceneFrozenUntilRevealStart() {
         val controller = controllerWith("a" to 30)
-        controller.startBoot()
+        controller.startBoot(BootAnimationStyle.SHORT)
         controller.fastForwardForTest(1.0)
         val frozen = controller.selectedActorZ()
         controller.fastForwardForTest(1.0)
@@ -260,7 +279,7 @@ class OpticalSceneControllerTest {
     @Test
     fun skipBootEndsTheAnimationImmediately() {
         val controller = controllerWith("a" to 30)
-        controller.startBoot()
+        controller.startBoot(BootAnimationStyle.SHORT)
         controller.fastForwardForTest(1.0)
         val frozen = controller.selectedActorZ()
         controller.skipBoot()

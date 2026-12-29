@@ -45,9 +45,11 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
@@ -75,6 +77,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import rhine.music.database.kotlin.audio.AutoEqParser
+import rhine.music.database.kotlin.audio.DspConfig
+import rhine.music.database.kotlin.audio.DspCrossfeedMode
+import rhine.music.database.kotlin.audio.DspEqPreset
+import rhine.music.database.kotlin.audio.DspSpaceMode
+import rhine.music.database.kotlin.audio.DspTuningMode
 import rhine.music.database.kotlin.audio.PlaybackFailurePolicy
 import rhine.music.database.kotlin.audio.RhineMediaService
 import rhine.music.database.kotlin.audio.UsbDacOutput
@@ -86,8 +94,11 @@ import rhine.music.database.kotlin.protocol.ArchiveTheme
 import rhine.music.database.kotlin.protocol.ArchiveLane2Mode
 import rhine.music.database.kotlin.protocol.ArchiveLane3Mode
 import rhine.music.database.kotlin.protocol.ArchiveSearchSlotMode
+import rhine.music.database.kotlin.protocol.AudioEngineMode
 import rhine.music.database.kotlin.protocol.AudioOutputPolicy
+import rhine.music.database.kotlin.protocol.BootAnimationStyle
 import rhine.music.database.kotlin.protocol.CdDetailScope
+import kotlin.math.roundToInt
 import rhine.music.database.kotlin.protocol.MotionMode
 import rhine.music.database.kotlin.protocol.SinglePlayMode
 import rhine.music.database.kotlin.protocol.SoundQuality
@@ -1116,6 +1127,9 @@ data class SettingsCallbacks(
     val onOpenPlaylistManager: () -> Unit,
     val onSelectQuality: (SoundQuality) -> Unit,
     val onSelectAudioOutputPolicy: (AudioOutputPolicy) -> Unit,
+    val onSelectAudioEngineMode: (AudioEngineMode) -> Unit = {},
+    val onUpdateDspConfig: ((DspConfig) -> DspConfig) -> Unit = {},
+    val onResetDspConfig: () -> Unit = {},
     val onSelectAlternateSource: (Boolean) -> Unit,
     val onSelectPlaybackFailurePolicy: (PlaybackFailurePolicy) -> Unit,
     val onSelectSinglePlayMode: (SinglePlayMode) -> Unit,
@@ -1140,6 +1154,7 @@ data class SettingsCallbacks(
     val onSelectSpineTitle: (Boolean) -> Unit,
     val onStepArchiveMask: (Int) -> Unit,
     val onSelectStartupAnimation: (Boolean) -> Unit,
+    val onSelectBootAnimationStyle: (BootAnimationStyle) -> Unit = {},
     val onReplayInit: () -> Unit,
     val onSelectUiSounds: (Boolean) -> Unit,
     val onSelectVsync: (Boolean) -> Unit,
@@ -1890,7 +1905,9 @@ fun SettingsScreen(
                     SettingsCategoryRow(colors, fonts, "01", "音乐平台", "ACCESS",
                         settings.platform.displayName + if (isPlatformLoggedIn) " · 已登录" else " · 未登录") { settingsSection = "access" }
                     SettingsCategoryRow(colors, fonts, "02", "音频", "AUDIO",
-                        settings.soundQuality.label + " · " + settings.audioOutputPolicy.label) { settingsSection = "audio" }
+                        settings.soundQuality.label + " · " +
+                            if (settings.audioEngineMode == AudioEngineMode.RHINE_DSP) "Rhine DSP" else settings.audioOutputPolicy.label,
+                    ) { settingsSection = "audio" }
                     SettingsCategoryRow(colors, fonts, "03", "播放", "PLAYBACK",
                         settings.singlePlayMode.label + " · 歌单" + settings.playlistTrackOrder.label) { settingsSection = "playback" }
                     SettingsCategoryRow(colors, fonts, "04", "资料库显示", "ARCHIVE",
@@ -2102,8 +2119,444 @@ fun SettingsScreen(
                         colors = colors,
                         fonts = fonts,
                         title = "媒体服务内核",
-                        valueLabel = "MediaSession + FadePCM",
+                        valueLabel = if (settings.audioEngineMode == AudioEngineMode.RHINE_DSP) {
+                            "MediaSession + RhineDSP"
+                        } else {
+                            "MediaSession + FadePCM"
+                        },
                     )
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "音频引擎",
+                        subtitle = "切换至自研声学引擎可开启均衡器、BS2B 串馈、声场与动态处理（直通模式自动旁路）",
+                        valueLabel = settings.audioEngineMode.label,
+                        options = AudioEngineMode.entries.map { it.label },
+                        selectedIndex = settings.audioEngineMode.ordinal,
+                        onSelect = { callbacks.onSelectAudioEngineMode(AudioEngineMode.entries[it]) },
+                    )
+                    SettingStepperRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "淡入淡出时长",
+                        subtitle = "手动暂停、恢复及起播的渐变过渡（默认 240 ms，直通模式关闭）",
+                        valueLabel = "${settings.dspConfig.fadeDurationMs} ms",
+                        onDecrement = {
+                            callbacks.onUpdateDspConfig {
+                                it.copy(fadeDurationMs = (it.fadeDurationMs - 40).coerceIn(0, 1000))
+                            }
+                        },
+                        onIncrement = {
+                            callbacks.onUpdateDspConfig {
+                                it.copy(fadeDurationMs = (it.fadeDurationMs + 40).coerceIn(0, 1000))
+                            }
+                        },
+                    )
+                    if (settings.audioEngineMode == AudioEngineMode.RHINE_DSP) {
+                        val dsp = settings.dspConfig
+                        val dspStats by RhineMediaService.dspStats.collectAsState()
+                        var showAutoEqDialog by remember { mutableStateOf(false) }
+                        var autoEqInput by remember { mutableStateOf("") }
+                        var autoEqError by remember { mutableStateOf("") }
+
+                        Spacer(Modifier.height(6.dp))
+                        TerminalSectionHeader(colors, fonts, "DSP", "声学调音", "ACOUSTIC TUNING")
+                        SettingChoiceRow(
+                            colors = colors,
+                            fonts = fonts,
+                            title = "引擎状态",
+                            subtitle = dsp.summary(),
+                            valueLabel = when {
+                                settings.audioOutputPolicy == AudioOutputPolicy.USB_DAC -> "直通自动旁路"
+                                dsp.bypass -> "已旁路"
+                                dspStats.active -> "运行中 · ${dspStats.peakDbfsLabel}"
+                                else -> "待机（未启用效果）"
+                            },
+                        )
+                        SettingDropdownRow(
+                            colors = colors,
+                            fonts = fonts,
+                            title = "调音视图",
+                            valueLabel = dsp.tuningMode.label,
+                            options = DspTuningMode.entries.map { it.label },
+                            selectedIndex = dsp.tuningMode.ordinal,
+                            onSelect = { idx ->
+                                callbacks.onUpdateDspConfig { it.copy(tuningMode = DspTuningMode.entries[idx]) }
+                            },
+                        )
+                        SettingDropdownRow(
+                            colors = colors,
+                            fonts = fonts,
+                            title = "效果旁路",
+                            subtitle = "临时直通对比调音前后听感，不清空参数",
+                            valueLabel = if (dsp.bypass) "已旁路（原声）" else "处理开启",
+                            options = listOf("处理开启", "已旁路（原声）"),
+                            selectedIndex = if (dsp.bypass) 1 else 0,
+                            onSelect = { idx ->
+                                callbacks.onUpdateDspConfig { it.copy(bypass = idx == 1) }
+                            },
+                        )
+                        SettingDropdownRow(
+                            colors = colors,
+                            fonts = fonts,
+                            title = "均衡器预设",
+                            subtitle = if (dsp.isAutoEqActive) {
+                                "AutoEq 已启用：${dsp.autoEqName.ifBlank { "自定义参数" }}（${dsp.autoEqBands.size} 段）"
+                            } else {
+                                "内置 10 段图形均衡或导入 AutoEq 参数"
+                            },
+                            valueLabel = dsp.eqPreset.label,
+                            options = DspEqPreset.entries.map { it.label },
+                            selectedIndex = dsp.eqPreset.ordinal,
+                            onSelect = { idx ->
+                                val preset = DspEqPreset.entries[idx]
+                                callbacks.onUpdateDspConfig { cur ->
+                                    when (preset) {
+                                        DspEqPreset.CUSTOM -> cur.copy(eqPreset = preset)
+                                        DspEqPreset.OFF -> cur.copy(eqPreset = preset, autoEqBands = emptyList(), autoEqName = "", autoEqPreampDb = 0f)
+                                        else -> cur.copy(
+                                            eqPreset = preset,
+                                            bandGainsDb = preset.gainsDb.toList(),
+                                            autoEqBands = emptyList(),
+                                            autoEqName = "",
+                                            autoEqPreampDb = 0f,
+                                        )
+                                    }
+                                }
+                            },
+                        )
+                        SettingStepperRow(
+                            colors = colors,
+                            fonts = fonts,
+                            title = "前级增益",
+                            subtitle = "高于 0 dB 时自动开启防削波限幅",
+                            valueLabel = "${if (dsp.preampDb > 0) "+" else ""}${dsp.preampDb} dB",
+                            onDecrement = { callbacks.onUpdateDspConfig { it.copy(preampDb = (it.preampDb - 1).coerceIn(-12, 12)) } },
+                            onIncrement = { callbacks.onUpdateDspConfig { it.copy(preampDb = (it.preampDb + 1).coerceIn(-12, 12)) } },
+                        )
+                        SettingStepperRow(
+                            colors = colors,
+                            fonts = fonts,
+                            title = "低频（80 Hz）",
+                            valueLabel = "${if (dsp.lowDb > 0) "+" else ""}${dsp.lowDb} dB",
+                            onDecrement = { callbacks.onUpdateDspConfig { it.copy(lowDb = (it.lowDb - 1).coerceIn(-12, 12)) } },
+                            onIncrement = { callbacks.onUpdateDspConfig { it.copy(lowDb = (it.lowDb + 1).coerceIn(-12, 12)) } },
+                        )
+                        SettingStepperRow(
+                            colors = colors,
+                            fonts = fonts,
+                            title = "中频（1 kHz）",
+                            valueLabel = "${if (dsp.midDb > 0) "+" else ""}${dsp.midDb} dB",
+                            onDecrement = { callbacks.onUpdateDspConfig { it.copy(midDb = (it.midDb - 1).coerceIn(-12, 12)) } },
+                            onIncrement = { callbacks.onUpdateDspConfig { it.copy(midDb = (it.midDb + 1).coerceIn(-12, 12)) } },
+                        )
+                        SettingStepperRow(
+                            colors = colors,
+                            fonts = fonts,
+                            title = "高频（12 kHz）",
+                            valueLabel = "${if (dsp.highDb > 0) "+" else ""}${dsp.highDb} dB",
+                            onDecrement = { callbacks.onUpdateDspConfig { it.copy(highDb = (it.highDb - 1).coerceIn(-12, 12)) } },
+                            onIncrement = { callbacks.onUpdateDspConfig { it.copy(highDb = (it.highDb + 1).coerceIn(-12, 12)) } },
+                        )
+                        SettingDropdownRow(
+                            colors = colors,
+                            fonts = fonts,
+                            title = "耳机串馈（BS2B）",
+                            subtitle = "柔和混合左右声道，减轻耳机听音疲劳",
+                            valueLabel = dsp.crossfeed.label,
+                            options = DspCrossfeedMode.entries.map { it.label },
+                            selectedIndex = dsp.crossfeed.ordinal,
+                            onSelect = { idx ->
+                                callbacks.onUpdateDspConfig { it.copy(crossfeed = DspCrossfeedMode.entries[idx]) }
+                            },
+                        )
+                        SettingDropdownRow(
+                            colors = colors,
+                            fonts = fonts,
+                            title = "立体声空间",
+                            valueLabel = dsp.spaceMode.label,
+                            options = DspSpaceMode.entries.map { it.label },
+                            selectedIndex = dsp.spaceMode.ordinal,
+                            onSelect = { idx ->
+                                callbacks.onUpdateDspConfig { it.copy(spaceMode = DspSpaceMode.entries[idx]) }
+                            },
+                        )
+                        SettingDropdownRow(
+                            colors = colors,
+                            fonts = fonts,
+                            title = "动态压缩",
+                            subtitle = "收窄动态范围，轻声部分更清晰",
+                            valueLabel = if (dsp.compressor) "开启" else "关闭",
+                            options = listOf("开启", "关闭"),
+                            selectedIndex = if (dsp.compressor) 0 else 1,
+                            onSelect = { idx -> callbacks.onUpdateDspConfig { it.copy(compressor = idx == 0) } },
+                        )
+                        SettingDropdownRow(
+                            colors = colors,
+                            fonts = fonts,
+                            title = "防削波保护",
+                            subtitle = "瞬间峰值限幅，避免增益过大产生破音",
+                            valueLabel = if (dsp.antiClipping) "开启" else "关闭",
+                            options = listOf("开启", "关闭"),
+                            selectedIndex = if (dsp.antiClipping) 0 else 1,
+                            onSelect = { idx -> callbacks.onUpdateDspConfig { it.copy(antiClipping = idx == 0) } },
+                        )
+                        SettingStepperRow(
+                            colors = colors,
+                            fonts = fonts,
+                            title = "音量增强",
+                            subtitle = "100% 为原声电平，最高 200%",
+                            valueLabel = "${dsp.boostPercent}%",
+                            onDecrement = { callbacks.onUpdateDspConfig { it.copy(boostPercent = (it.boostPercent - 10).coerceIn(100, 200)) } },
+                            onIncrement = { callbacks.onUpdateDspConfig { it.copy(boostPercent = (it.boostPercent + 10).coerceIn(100, 200)) } },
+                        )
+                        SettingDropdownRow(
+                            colors = colors,
+                            fonts = fonts,
+                            title = "432 Hz 调音",
+                            subtitle = "按 432/440 比例微调参考音高（非直通模式生效）",
+                            valueLabel = if (dsp.tuning432) "432 Hz" else "440 Hz（标准）",
+                            options = listOf("440 Hz（标准）", "432 Hz"),
+                            selectedIndex = if (dsp.tuning432) 1 else 0,
+                            onSelect = { idx -> callbacks.onUpdateDspConfig { it.copy(tuning432 = idx == 1) } },
+                        )
+                        if (dsp.tuningMode == DspTuningMode.ADVANCED) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "10 段均衡器（-20 ~ +20 dB）",
+                                color = colors.muted,
+                                fontFamily = fonts.demibold,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
+                            )
+                            DspConfig.FREQUENCIES.forEachIndexed { idx, hz ->
+                                val curGain = if (dsp.eqPreset == DspEqPreset.CUSTOM) {
+                                    dsp.bandGainsDb.getOrElse(idx) { 0 }
+                                } else {
+                                    dsp.eqPreset.gainsDb[idx]
+                                }
+                                val freqLabel = if (hz >= 1000) "${hz / 1000} kHz" else "$hz Hz"
+                                SettingSliderRow(
+                                    colors = colors,
+                                    fonts = fonts,
+                                    title = freqLabel,
+                                    subtitle = DspConfig.BAND_DESCRIPTIONS[idx],
+                                    valueLabel = "${if (curGain > 0) "+" else ""}$curGain dB",
+                                    fraction = ((curGain + 20) / 40f).coerceIn(0f, 1f),
+                                    onFraction = { f ->
+                                        val nextDb = (f * 40f - 20f).roundToInt().coerceIn(-20, 20)
+                                        callbacks.onUpdateDspConfig { cur ->
+                                            val list = MutableList(10) { i ->
+                                                if (cur.eqPreset == DspEqPreset.CUSTOM) cur.bandGainsDb.getOrElse(i) { 0 } else cur.eqPreset.gainsDb[i]
+                                            }
+                                            list[idx] = nextDb
+                                            cur.copy(
+                                                eqPreset = DspEqPreset.CUSTOM,
+                                                bandGainsDb = list,
+                                                autoEqBands = emptyList(),
+                                                autoEqName = "",
+                                            )
+                                        }
+                                    },
+                                )
+                            }
+                            if (dsp.spaceMode == DspSpaceMode.CUSTOM) {
+                                SettingSliderRow(
+                                    colors = colors,
+                                    fonts = fonts,
+                                    title = "声场宽度",
+                                    valueLabel = String.format("%.2f×", dsp.width),
+                                    fraction = (dsp.width / 2f).coerceIn(0f, 1f),
+                                    onFraction = { f -> callbacks.onUpdateDspConfig { it.copy(width = (f * 2f).coerceIn(0f, 2f)) } },
+                                )
+                                SettingSliderRow(
+                                    colors = colors,
+                                    fonts = fonts,
+                                    title = "左右声道平衡",
+                                    valueLabel = String.format("%+.2f", dsp.balance),
+                                    fraction = ((dsp.balance + 1f) / 2f).coerceIn(0f, 1f),
+                                    onFraction = { f -> callbacks.onUpdateDspConfig { it.copy(balance = (f * 2f - 1f).coerceIn(-1f, 1f)) } },
+                                )
+                                SettingSliderRow(
+                                    colors = colors,
+                                    fonts = fonts,
+                                    title = "房间混响比例",
+                                    valueLabel = "${(dsp.roomMix * 100f).roundToInt()}%",
+                                    fraction = dsp.roomMix.coerceIn(0f, 1f),
+                                    onFraction = { f -> callbacks.onUpdateDspConfig { it.copy(roomMix = f.coerceIn(0f, 1f)) } },
+                                )
+                                SettingSliderRow(
+                                    colors = colors,
+                                    fonts = fonts,
+                                    title = "空间延迟",
+                                    valueLabel = "${dsp.delayMs.roundToInt()} ms",
+                                    fraction = ((dsp.delayMs - 10f) / 1590f).coerceIn(0f, 1f),
+                                    onFraction = { f -> callbacks.onUpdateDspConfig { it.copy(delayMs = (10f + f * 1590f).coerceIn(10f, 1600f)) } },
+                                )
+                                SettingSliderRow(
+                                    colors = colors,
+                                    fonts = fonts,
+                                    title = "混响反馈",
+                                    valueLabel = "${(dsp.feedback * 100f).roundToInt()}%",
+                                    fraction = (dsp.feedback / 0.95f).coerceIn(0f, 1f),
+                                    onFraction = { f -> callbacks.onUpdateDspConfig { it.copy(feedback = (f * 0.95f).coerceIn(0f, 0.95f)) } },
+                                )
+                            }
+                            if (dsp.compressor) {
+                                SettingStepperRow(
+                                    colors = colors,
+                                    fonts = fonts,
+                                    title = "压缩阈值",
+                                    valueLabel = "${dsp.thresholdDb.roundToInt()} dB",
+                                    onDecrement = { callbacks.onUpdateDspConfig { it.copy(thresholdDb = (it.thresholdDb - 1f).coerceIn(-48f, 0f)) } },
+                                    onIncrement = { callbacks.onUpdateDspConfig { it.copy(thresholdDb = (it.thresholdDb + 1f).coerceIn(-48f, 0f)) } },
+                                )
+                                SettingStepperRow(
+                                    colors = colors,
+                                    fonts = fonts,
+                                    title = "压缩比",
+                                    valueLabel = String.format("%.1f:1", dsp.ratio),
+                                    onDecrement = { callbacks.onUpdateDspConfig { it.copy(ratio = (it.ratio - 0.5f).coerceIn(1f, 20f)) } },
+                                    onIncrement = { callbacks.onUpdateDspConfig { it.copy(ratio = (it.ratio + 0.5f).coerceIn(1f, 20f)) } },
+                                )
+                                SettingStepperRow(
+                                    colors = colors,
+                                    fonts = fonts,
+                                    title = "补偿增益",
+                                    valueLabel = "${dsp.makeupDb.roundToInt()} dB",
+                                    onDecrement = { callbacks.onUpdateDspConfig { it.copy(makeupDb = (it.makeupDb - 1f).coerceIn(0f, 24f)) } },
+                                    onIncrement = { callbacks.onUpdateDspConfig { it.copy(makeupDb = (it.makeupDb + 1f).coerceIn(0f, 24f)) } },
+                                )
+                            }
+                            SettingDropdownRow(
+                                colors = colors,
+                                fonts = fonts,
+                                title = "峰值限幅器",
+                                valueLabel = if (dsp.limiter) "开启" else "关闭",
+                                options = listOf("开启", "关闭"),
+                                selectedIndex = if (dsp.limiter) 0 else 1,
+                                onSelect = { idx -> callbacks.onUpdateDspConfig { it.copy(limiter = idx == 0) } },
+                            )
+                            if (dsp.effectiveLimiter) {
+                                SettingStepperRow(
+                                    colors = colors,
+                                    fonts = fonts,
+                                    title = "限幅天花板",
+                                    valueLabel = String.format("%.1f dB", dsp.ceilingDb),
+                                    onDecrement = { callbacks.onUpdateDspConfig { it.copy(ceilingDb = (it.ceilingDb - 0.2f).coerceIn(-12f, 0f)) } },
+                                    onIncrement = { callbacks.onUpdateDspConfig { it.copy(ceilingDb = (it.ceilingDb + 0.2f).coerceIn(-12f, 0f)) } },
+                                )
+                                SettingStepperRow(
+                                    colors = colors,
+                                    fonts = fonts,
+                                    title = "限幅恢复",
+                                    valueLabel = "${dsp.recoveryMs.roundToInt()} ms",
+                                    onDecrement = { callbacks.onUpdateDspConfig { it.copy(recoveryMs = (it.recoveryMs - 10f).coerceIn(5f, 500f)) } },
+                                    onIncrement = { callbacks.onUpdateDspConfig { it.copy(recoveryMs = (it.recoveryMs + 10f).coerceIn(5f, 500f)) } },
+                                )
+                            }
+                            SettingActionRow(
+                                colors = colors,
+                                fonts = fonts,
+                                title = "导入 AutoEq 配置",
+                                subtitle = "粘贴 ParametricEQ.txt（Preamp + Filter ON PK/LS/HS）",
+                                actionLabel = "粘贴导入",
+                                onClick = {
+                                    autoEqError = ""
+                                    showAutoEqDialog = true
+                                },
+                            )
+                        }
+                        SettingActionRow(
+                            colors = colors,
+                            fonts = fonts,
+                            title = "重置声学调音",
+                            subtitle = "恢复默认平直参数（不影响音频引擎开关）",
+                            actionLabel = "Reset DSP",
+                            onClick = callbacks.onResetDspConfig,
+                        )
+                        SettingActionRow(
+                            colors = colors,
+                            fonts = fonts,
+                            title = "支持原作者 MikeQu223",
+                            subtitle = "声学引擎与 UI 灵感源自上游 Rhine-Music-Database（MIT Flick DSP）",
+                            actionLabel = "GitHub ↗",
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/MikeQu223/Rhine-Music-Database")),
+                                    )
+                                }
+                            },
+                        )
+
+                        if (showAutoEqDialog) {
+                            AlertDialog(
+                                onDismissRequest = { showAutoEqDialog = false },
+                                containerColor = colors.paper,
+                                titleContentColor = colors.ink,
+                                textContentColor = colors.ink,
+                                title = {
+                                    Text("导入 AutoEq ParametricEQ", fontFamily = fonts.bold, fontSize = 16.sp, color = colors.ink)
+                                },
+                                text = {
+                                    Column {
+                                        Text(
+                                            "粘贴包含 Preamp 与 Filter 行的文本：",
+                                            fontFamily = fonts.regular,
+                                            fontSize = 12.sp,
+                                            color = colors.muted,
+                                        )
+                                        Spacer(Modifier.height(8.dp))
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 120.dp, max = 220.dp)
+                                                .border(0.8.dp, colors.line, RoundedCornerShape(8.dp))
+                                                .padding(10.dp),
+                                        ) {
+                                            BasicTextField(
+                                                value = autoEqInput,
+                                                onValueChange = { autoEqInput = it; autoEqError = "" },
+                                                textStyle = TextStyle(color = colors.ink, fontFamily = fonts.regular, fontSize = 11.5.sp),
+                                                cursorBrush = SolidColor(colors.amber),
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
+                                        if (autoEqError.isNotBlank()) {
+                                            Spacer(Modifier.height(6.dp))
+                                            Text(autoEqError, fontFamily = fonts.regular, fontSize = 11.sp, color = colors.amber)
+                                        }
+                                    }
+                                },
+                                confirmButton = {
+                                    TextButton(onClick = {
+                                        val parsed = AutoEqParser.parse(autoEqInput)
+                                        if (parsed == null) {
+                                            autoEqError = "格式无法识别，请确认包含 Preamp 与有效的 Filter ON PK/LS/HS 行。"
+                                        } else {
+                                            callbacks.onUpdateDspConfig {
+                                                it.copy(
+                                                    eqPreset = DspEqPreset.CUSTOM,
+                                                    autoEqBands = parsed.bands,
+                                                    autoEqPreampDb = parsed.preampDb,
+                                                    autoEqName = "AutoEq (${parsed.bands.size} 段)",
+                                                )
+                                            }
+                                            showAutoEqDialog = false
+                                        }
+                                    }) {
+                                        Text("应用", color = colors.amber, fontFamily = fonts.bold)
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { showAutoEqDialog = false }) {
+                                        Text("取消", color = colors.muted, fontFamily = fonts.regular)
+                                    }
+                                },
+                            )
+                        }
+                    }
 
                     // 03 播放 / PLAYBACK
                 }
@@ -2351,6 +2804,16 @@ fun SettingsScreen(
                         options = listOf("开启", "关闭"),
                         selectedIndex = if (settings.startupAnimation) 0 else 1,
                         onSelect = { callbacks.onSelectStartupAnimation(it == 0) },
+                    )
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "开屏动画版本",
+                        subtitle = "完整版还原上游 22 秒五幕演出；也可切换为 3 秒简短扫描版",
+                        valueLabel = settings.bootAnimationStyle.label,
+                        options = BootAnimationStyle.entries.map { it.label },
+                        selectedIndex = settings.bootAnimationStyle.ordinal,
+                        onSelect = { callbacks.onSelectBootAnimationStyle(BootAnimationStyle.entries[it]) },
                     )
                     SettingActionRow(
                         colors = colors,
@@ -2623,6 +3086,25 @@ fun SettingsScreen(
                         options = listOf("开启", "关闭"),
                         selectedIndex = if (settings.renderProfiling) 0 else 1,
                         onSelect = { callbacks.onSelectRenderProfiling(it == 0) },
+                    )
+                    val dspDiag by RhineMediaService.dspStats.collectAsState()
+                    SettingChoiceRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "声学引擎（DSP）",
+                        subtitle = if (dspDiag.enabled && dspDiag.active) {
+                            "${dspDiag.sampleRateHz} Hz · ${dspDiag.channels}ch · ${dspDiag.activeBands} 段 · 削波 ${dspDiag.clippingCount} · 耗时 ${"%.0f".format(dspDiag.lastTimeUs)} µs"
+                        } else if (settings.audioEngineMode == AudioEngineMode.RHINE_DSP) {
+                            "已启用自研声学引擎，等待音频处理帧"
+                        } else {
+                            "当前使用默认 Media3 音频链路"
+                        },
+                        valueLabel = when {
+                            dspDiag.enabled && dspDiag.active -> "活跃 · ${dspDiag.peakDbfsLabel}"
+                            dspDiag.enabled && dspDiag.bypass -> "已旁路"
+                            settings.audioEngineMode == AudioEngineMode.RHINE_DSP -> "待机"
+                            else -> "默认链路"
+                        },
                     )
 
                     // 10 配置管理 / CONFIG

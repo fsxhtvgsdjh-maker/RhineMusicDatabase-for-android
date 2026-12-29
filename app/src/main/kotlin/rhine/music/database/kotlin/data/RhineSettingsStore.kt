@@ -3,6 +3,12 @@ package rhine.music.database.kotlin.data
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
+import rhine.music.database.kotlin.audio.AutoEqParser
+import rhine.music.database.kotlin.audio.DspConfig
+import rhine.music.database.kotlin.audio.DspCrossfeedMode
+import rhine.music.database.kotlin.audio.DspEqPreset
+import rhine.music.database.kotlin.audio.DspSpaceMode
+import rhine.music.database.kotlin.audio.DspTuningMode
 import rhine.music.database.kotlin.audio.PlaybackFailurePolicy
 import rhine.music.database.kotlin.audio.SongCacheEngine
 import rhine.music.database.kotlin.protocol.AaMode
@@ -11,7 +17,9 @@ import rhine.music.database.kotlin.protocol.ArchiveTheme
 import rhine.music.database.kotlin.protocol.ArchiveLane2Mode
 import rhine.music.database.kotlin.protocol.ArchiveLane3Mode
 import rhine.music.database.kotlin.protocol.ArchiveSearchSlotMode
+import rhine.music.database.kotlin.protocol.AudioEngineMode
 import rhine.music.database.kotlin.protocol.AudioOutputPolicy
+import rhine.music.database.kotlin.protocol.BootAnimationStyle
 import rhine.music.database.kotlin.protocol.CdDetailScope
 import rhine.music.database.kotlin.protocol.MotionMode
 import rhine.music.database.kotlin.protocol.MusicPlatform
@@ -31,6 +39,10 @@ data class RhineAppSettings(
     val bodianCookie: String = "",
     val soundQuality: SoundQuality = SoundQuality.LOSSLESS,
     val audioOutputPolicy: AudioOutputPolicy = AudioOutputPolicy.SYSTEM,
+    /** 音频处理引擎：默认 Media3，可选上游同步自研声学引擎（Rhine DSP）。 */
+    val audioEngineMode: AudioEngineMode = AudioEngineMode.DEFAULT,
+    /** Rhine DSP 声学调音参数。 */
+    val dspConfig: DspConfig = DspConfig(),
     val alternateSource: Boolean = false,
     /** 加载失败后的处理方式：自动重试约 20 秒仍失败时，是继续等待还是切到已缓存歌曲。 */
     val playbackFailurePolicy: PlaybackFailurePolicy = PlaybackFailurePolicy.USE_CACHED,
@@ -69,6 +81,10 @@ data class RhineAppSettings(
     val isDark: Boolean = true,
     val archiveMaskPercent: Int = 50,
     val startupAnimation: Boolean = true,
+    /** 开屏动画版本：默认完整版（约 22 秒，对齐上游 v2.3.25），可选简短版（约 3 秒）。 */
+    val bootAnimationStyle: BootAnimationStyle = BootAnimationStyle.FULL,
+    /** 完整开屏动画连续点击「ENTER SYSTEM ↗」跳过次数，达到阈值提示可切换简短版。 */
+    val bootSkipCount: Int = 0,
     val vsyncEnabled: Boolean = true,
     val renderScalePercent: Int = 85,
     /** 可变分辨率：运动中按输出百分比绘制 3D 场景，停稳后恢复上限。 */
@@ -166,6 +182,8 @@ class RhineSettingsStore(context: Context) {
             bodianCookie = vault.decrypt(prefs.getString(KEY_BODIAN_COOKIE, "").orEmpty()),
             soundQuality = SoundQuality.fromLevel(prefs.getString(KEY_QUALITY, SoundQuality.LOSSLESS.apiLevel)),
             audioOutputPolicy = AudioOutputPolicy.fromId(prefs.getString(KEY_AUDIO_OUTPUT, AudioOutputPolicy.SYSTEM.id)),
+            audioEngineMode = AudioEngineMode.fromId(prefs.getString(KEY_AUDIO_ENGINE, AudioEngineMode.DEFAULT.id)),
+            dspConfig = loadDspConfig(prefs),
             alternateSource = prefs.getBoolean(KEY_ALTERNATE_SOURCE, false),
             playbackFailurePolicy = PlaybackFailurePolicy.fromId(
                 prefs.getString(KEY_PLAYBACK_FAILURE_POLICY, PlaybackFailurePolicy.USE_CACHED.id),
@@ -198,6 +216,10 @@ class RhineSettingsStore(context: Context) {
             isDark = legacyDark,
             archiveMaskPercent = prefs.getInt(KEY_ARCHIVE_MASK, 50).coerceIn(0, 100),
             startupAnimation = prefs.getBoolean(KEY_STARTUP_ANIMATION, true),
+            bootAnimationStyle = BootAnimationStyle.fromId(
+                prefs.getString(KEY_BOOT_ANIMATION_STYLE, BootAnimationStyle.FULL.id),
+            ),
+            bootSkipCount = prefs.getInt(KEY_BOOT_SKIP_COUNT, 0).coerceAtLeast(0),
             vsyncEnabled = prefs.getBoolean(KEY_VSYNC, true),
             renderScalePercent = prefs.getInt(KEY_RENDER_SCALE, 85).coerceIn(50, 100),
             dynamicResolution = prefs.getBoolean(KEY_DYNAMIC_RESOLUTION, true),
@@ -236,6 +258,42 @@ class RhineSettingsStore(context: Context) {
             .putString(KEY_BODIAN_COOKIE, vault.encrypt(settings.bodianCookie))
             .putString(KEY_QUALITY, settings.soundQuality.apiLevel)
             .putString(KEY_AUDIO_OUTPUT, settings.audioOutputPolicy.id)
+            .putString(KEY_AUDIO_ENGINE, settings.audioEngineMode.id)
+            .putString(KEY_DSP_TUNING_MODE, settings.dspConfig.tuningMode.id)
+            .putBoolean(KEY_DSP_BYPASS, settings.dspConfig.bypass)
+            .putString(KEY_DSP_EQ, settings.dspConfig.eqPreset.id)
+            .putString(KEY_DSP_BANDS, settings.dspConfig.bandGainsDb.joinToString(","))
+            .putInt(KEY_DSP_PREAMP, settings.dspConfig.preampDb)
+            .putInt(KEY_DSP_LOW, settings.dspConfig.lowDb)
+            .putInt(KEY_DSP_MID, settings.dspConfig.midDb)
+            .putInt(KEY_DSP_HIGH, settings.dspConfig.highDb)
+            .putString(KEY_DSP_CROSSFEED, settings.dspConfig.crossfeed.id)
+            .putString(KEY_DSP_SPACE, settings.dspConfig.spaceMode.id)
+            .putFloat(KEY_DSP_BALANCE, settings.dspConfig.balance)
+            .putFloat(KEY_DSP_WIDTH, settings.dspConfig.width)
+            .putFloat(KEY_DSP_ROOM_MIX, settings.dspConfig.roomMix)
+            .putFloat(KEY_DSP_DELAY_MS, settings.dspConfig.delayMs)
+            .putFloat(KEY_DSP_DAMP, settings.dspConfig.damp)
+            .putFloat(KEY_DSP_FILTER_HZ, settings.dspConfig.filterHz)
+            .putFloat(KEY_DSP_ROOM_SIZE, settings.dspConfig.roomSize)
+            .putFloat(KEY_DSP_FEEDBACK, settings.dspConfig.feedback)
+            .putBoolean(KEY_DSP_COMPRESSOR, settings.dspConfig.compressor)
+            .putFloat(KEY_DSP_THRESHOLD, settings.dspConfig.thresholdDb)
+            .putFloat(KEY_DSP_RATIO, settings.dspConfig.ratio)
+            .putFloat(KEY_DSP_ATTACK, settings.dspConfig.attackMs)
+            .putFloat(KEY_DSP_RELEASE, settings.dspConfig.releaseMs)
+            .putFloat(KEY_DSP_MAKEUP, settings.dspConfig.makeupDb)
+            .putBoolean(KEY_DSP_LIMITER, settings.dspConfig.limiter)
+            .putBoolean(KEY_DSP_ANTI_CLIP, settings.dspConfig.antiClipping)
+            .putFloat(KEY_DSP_INPUT_DB, settings.dspConfig.inputDb)
+            .putFloat(KEY_DSP_CEILING_DB, settings.dspConfig.ceilingDb)
+            .putFloat(KEY_DSP_RECOVERY_MS, settings.dspConfig.recoveryMs)
+            .putInt(KEY_DSP_BOOST, settings.dspConfig.boostPercent)
+            .putBoolean(KEY_DSP_432, settings.dspConfig.tuning432)
+            .putInt(KEY_DSP_FADE_MS, settings.dspConfig.fadeDurationMs)
+            .putString(KEY_DSP_AUTOEQ_BANDS, AutoEqParser.encodeBands(settings.dspConfig.autoEqBands))
+            .putFloat(KEY_DSP_AUTOEQ_PREAMP, settings.dspConfig.autoEqPreampDb)
+            .putString(KEY_DSP_AUTOEQ_NAME, settings.dspConfig.autoEqName)
             .putBoolean(KEY_ALTERNATE_SOURCE, settings.alternateSource)
             .putString(KEY_PLAYBACK_FAILURE_POLICY, settings.playbackFailurePolicy.id)
             .putString(KEY_SINGLE_PLAY_MODE, settings.singlePlayMode.id)
@@ -260,6 +318,8 @@ class RhineSettingsStore(context: Context) {
             .putBoolean(KEY_DARK, settings.isDark)
             .putInt(KEY_ARCHIVE_MASK, settings.archiveMaskPercent)
             .putBoolean(KEY_STARTUP_ANIMATION, settings.startupAnimation)
+            .putString(KEY_BOOT_ANIMATION_STYLE, settings.bootAnimationStyle.id)
+            .putInt(KEY_BOOT_SKIP_COUNT, settings.bootSkipCount)
             .putBoolean(KEY_VSYNC, settings.vsyncEnabled)
             .putInt(KEY_RENDER_SCALE, settings.renderScalePercent)
             .putBoolean(KEY_DYNAMIC_RESOLUTION, settings.dynamicResolution)
@@ -297,6 +357,42 @@ class RhineSettingsStore(context: Context) {
         private const val KEY_BODIAN_COOKIE = "bodian_cookie"
         private const val KEY_QUALITY = "sound_quality"
         private const val KEY_AUDIO_OUTPUT = "audio_output_policy"
+        private const val KEY_AUDIO_ENGINE = "audio_engine_mode"
+        private const val KEY_DSP_TUNING_MODE = "dsp_tuning_mode"
+        private const val KEY_DSP_BYPASS = "dsp_bypass"
+        private const val KEY_DSP_EQ = "dsp_eq"
+        private const val KEY_DSP_BANDS = "dsp_bands"
+        private const val KEY_DSP_PREAMP = "dsp_preamp"
+        private const val KEY_DSP_LOW = "dsp_low"
+        private const val KEY_DSP_MID = "dsp_mid"
+        private const val KEY_DSP_HIGH = "dsp_high"
+        private const val KEY_DSP_CROSSFEED = "dsp_crossfeed"
+        private const val KEY_DSP_SPACE = "dsp_space"
+        private const val KEY_DSP_BALANCE = "dsp_fx_balance"
+        private const val KEY_DSP_WIDTH = "dsp_fx_width"
+        private const val KEY_DSP_ROOM_MIX = "dsp_fx_mix"
+        private const val KEY_DSP_DELAY_MS = "dsp_fx_delay"
+        private const val KEY_DSP_DAMP = "dsp_fx_damp"
+        private const val KEY_DSP_FILTER_HZ = "dsp_fx_filter"
+        private const val KEY_DSP_ROOM_SIZE = "dsp_fx_size"
+        private const val KEY_DSP_FEEDBACK = "dsp_fx_feedback"
+        private const val KEY_DSP_COMPRESSOR = "dsp_compressor"
+        private const val KEY_DSP_THRESHOLD = "dsp_threshold"
+        private const val KEY_DSP_RATIO = "dsp_ratio"
+        private const val KEY_DSP_ATTACK = "dsp_attack"
+        private const val KEY_DSP_RELEASE = "dsp_release"
+        private const val KEY_DSP_MAKEUP = "dsp_makeup"
+        private const val KEY_DSP_LIMITER = "dsp_limiter"
+        private const val KEY_DSP_ANTI_CLIP = "dsp_protect"
+        private const val KEY_DSP_INPUT_DB = "dsp_input"
+        private const val KEY_DSP_CEILING_DB = "dsp_ceiling"
+        private const val KEY_DSP_RECOVERY_MS = "dsp_recovery"
+        private const val KEY_DSP_BOOST = "dsp_boost"
+        private const val KEY_DSP_432 = "dsp_432"
+        private const val KEY_DSP_FADE_MS = "dsp_fade_ms"
+        private const val KEY_DSP_AUTOEQ_BANDS = "dsp_autoeq_bands"
+        private const val KEY_DSP_AUTOEQ_PREAMP = "dsp_autoeq_preamp"
+        private const val KEY_DSP_AUTOEQ_NAME = "dsp_autoeq_name"
         private const val KEY_ALTERNATE_SOURCE = "alternate_source"
         private const val KEY_PLAYBACK_FAILURE_POLICY = "playback_failure_policy"
         private const val KEY_SINGLE_PLAY_MODE = "single_play_mode"
@@ -320,6 +416,8 @@ class RhineSettingsStore(context: Context) {
         private const val KEY_DARK = "theme_dark"
         private const val KEY_ARCHIVE_MASK = "archive_mask_percent"
         private const val KEY_STARTUP_ANIMATION = "startup_animation"
+        private const val KEY_BOOT_ANIMATION_STYLE = "boot_animation_style"
+        private const val KEY_BOOT_SKIP_COUNT = "boot_skip_count"
         private const val KEY_VSYNC = "vsync_enabled"
         private const val KEY_RENDER_SCALE = "render_scale_percent"
         private const val KEY_DYNAMIC_RESOLUTION = "dynamic_resolution"
@@ -350,5 +448,55 @@ class RhineSettingsStore(context: Context) {
         fun loadArchiveAtlasHighRes(context: Context): Boolean =
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .getBoolean(KEY_ARCHIVE_ATLAS_HI, false)
+
+        fun loadDspConfigSnapshot(context: Context): DspConfig =
+            loadDspConfig(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE))
+
+        private fun loadDspConfig(prefs: SharedPreferences): DspConfig {
+            val rawBands = prefs.getString(KEY_DSP_BANDS, "").orEmpty()
+            val parsedBands = if (rawBands.isBlank()) {
+                List(10) { 0 }
+            } else {
+                val parts = rawBands.split(',')
+                List(10) { i -> parts.getOrNull(i)?.toIntOrNull()?.coerceIn(-20, 20) ?: 0 }
+            }
+            return DspConfig(
+                tuningMode = DspTuningMode.fromId(prefs.getString(KEY_DSP_TUNING_MODE, DspTuningMode.BASIC.id)),
+                bypass = prefs.getBoolean(KEY_DSP_BYPASS, false),
+                eqPreset = DspEqPreset.fromId(prefs.getString(KEY_DSP_EQ, DspEqPreset.OFF.id)),
+                bandGainsDb = parsedBands,
+                preampDb = prefs.getInt(KEY_DSP_PREAMP, 0).coerceIn(-24, 24),
+                lowDb = prefs.getInt(KEY_DSP_LOW, 0).coerceIn(-20, 20),
+                midDb = prefs.getInt(KEY_DSP_MID, 0).coerceIn(-20, 20),
+                highDb = prefs.getInt(KEY_DSP_HIGH, 0).coerceIn(-20, 20),
+                crossfeed = DspCrossfeedMode.fromId(prefs.getString(KEY_DSP_CROSSFEED, DspCrossfeedMode.OFF.id)),
+                spaceMode = DspSpaceMode.fromId(prefs.getString(KEY_DSP_SPACE, DspSpaceMode.OFF.id)),
+                balance = prefs.getFloat(KEY_DSP_BALANCE, 0f).coerceIn(-1f, 1f),
+                width = prefs.getFloat(KEY_DSP_WIDTH, 1f).coerceIn(0f, 2f),
+                roomMix = prefs.getFloat(KEY_DSP_ROOM_MIX, 0.25f).coerceIn(0f, 1f),
+                delayMs = prefs.getFloat(KEY_DSP_DELAY_MS, 240f).coerceIn(10f, 1600f),
+                damp = prefs.getFloat(KEY_DSP_DAMP, 0.35f).coerceIn(0f, 1f),
+                filterHz = prefs.getFloat(KEY_DSP_FILTER_HZ, 6800f).coerceIn(200f, 18000f),
+                roomSize = prefs.getFloat(KEY_DSP_ROOM_SIZE, 0.55f).coerceIn(0f, 1f),
+                feedback = prefs.getFloat(KEY_DSP_FEEDBACK, 0.35f).coerceIn(0f, 0.95f),
+                compressor = prefs.getBoolean(KEY_DSP_COMPRESSOR, false),
+                thresholdDb = prefs.getFloat(KEY_DSP_THRESHOLD, -18f).coerceIn(-36f, 0f),
+                ratio = prefs.getFloat(KEY_DSP_RATIO, 3f).coerceIn(1f, 12f),
+                attackMs = prefs.getFloat(KEY_DSP_ATTACK, 12f).coerceIn(1f, 100f),
+                releaseMs = prefs.getFloat(KEY_DSP_RELEASE, 140f).coerceIn(20f, 500f),
+                makeupDb = prefs.getFloat(KEY_DSP_MAKEUP, 0f).coerceIn(-20f, 20f),
+                limiter = prefs.getBoolean(KEY_DSP_LIMITER, false),
+                antiClipping = prefs.getBoolean(KEY_DSP_ANTI_CLIP, false),
+                inputDb = prefs.getFloat(KEY_DSP_INPUT_DB, 0f).coerceIn(0f, 12f),
+                ceilingDb = prefs.getFloat(KEY_DSP_CEILING_DB, -0.8f).coerceIn(-12f, -0.1f),
+                recoveryMs = prefs.getFloat(KEY_DSP_RECOVERY_MS, 80f).coerceIn(20f, 300f),
+                boostPercent = prefs.getInt(KEY_DSP_BOOST, 100).coerceIn(100, 200),
+                tuning432 = prefs.getBoolean(KEY_DSP_432, false),
+                fadeDurationMs = prefs.getInt(KEY_DSP_FADE_MS, 240).coerceIn(0, 1000),
+                autoEqBands = AutoEqParser.decodeBands(prefs.getString(KEY_DSP_AUTOEQ_BANDS, "").orEmpty()),
+                autoEqPreampDb = prefs.getFloat(KEY_DSP_AUTOEQ_PREAMP, 0f).coerceIn(-24f, 24f),
+                autoEqName = prefs.getString(KEY_DSP_AUTOEQ_NAME, "").orEmpty(),
+            )
+        }
     }
 }

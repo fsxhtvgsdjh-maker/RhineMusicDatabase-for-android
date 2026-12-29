@@ -52,7 +52,7 @@ Android 实机截图（竖屏）：
 
 ## 下载与安装
 
-前往 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载最新的 `RMDKOTLIN.V4.3-android-arm64-v8a-signed.apk` 侧载安装。
+前往 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载最新的 `RMDKOTLIN.V4.4-android-arm64-v8a-signed.apk` 侧载安装。
 
 - **系统要求**：Android 9.0（API 28）及以上、`arm64-v8a`、OpenGL ES 3.0+。
 - **音频后端**：Media3 / ExoPlayer 1.5.1；`RhineMediaService` 前台媒体服务维护通知栏、锁屏元数据与音频焦点调度。
@@ -170,7 +170,21 @@ Qt 实现收在 `legacy-qt/`，**当前布局下无法直接构建**：`CMakeLis
 
 完整逐版记录见 [HANDOVER.md](HANDOVER.md)。近期：
 
-### `V4.3`（当前发布版）
+### `V4.4`（当前发布版）
+
+- **同步上游 `v2.3.25` 音频链路与 Rhine DSP（纯 Kotlin 移植）**：
+  - 更新 `startup-voice-1..8.wav` 为上游统一响度版本，修正播放策略为 `35% / 35% / 5%×6` 概率桶全音量播放、7000 ms 启动静默窗 / 280 ms 界面切换静默窗，并在起播音乐时立即停止启动语音。
+  - 纯 Kotlin 移植上游 MIT Flick DSP 为 Media3 `RhineDspAudioProcessor`：支持至多 31 段 RBJ Biquad 均衡器（含极点稳定性校验）、BS2B 耳机串馈、立体声空间/延迟混响/宽度/平衡、音量增强（100%–200%）、立体声联动压缩器与峰值限幅/防削波保护；内置 `AutoEqParser`（`ParametricEQ.txt` 导入）；未启用或旁路时零拷贝透传。
+  - 支持 `432 Hz` 参考音高（非 USB 直通模式生效）与可调手动暂停/恢复/起播淡入淡出时长（`0–1000 ms`，默认 `240 ms`）；「设置 → 02 音频」新增「音频引擎」切换与基础/高级「声学调音」面板，「09 性能与诊断」增加实时 DSP 遥测行。
+- **自研声学引擎原作者支持提示**：
+  - 选择 `自研声学引擎（Rhine DSP）` 时弹出莱茵配色提示框，向用户致意上游原作者 `MikeQu223 / Rhine-Music-Database` 并提供真实 GitHub 仓库入口。
+- **完整 / 简短双开屏动画与跳过提示**：
+  - 新增上游 `v2.3.25` 完整版五幕开屏动画（约 21.92 秒，默认启用，支持 `ID CONFIRMED` 昵称显现），保留原约 3.28 秒圆圈扫描版为简短开屏动画；优化竖屏主舞台左右安全边距。
+  - 「设置 → 05 终端偏好」新增「开屏动画版本」下拉选项；在完整版下连续点击 `ENTER SYSTEM ↗` 跳过 3 次后弹出切换简短版提示（计数跨重启持久化）。
+- 单元测试 29 个套件 / 218 项全部通过；MuMu 12（Android 12）实机验证完整开屏五幕、3 次跳过提示、可爱版原作者弹窗与音乐播放下的实时 DSP 处理（零崩溃 / 零 GL 错误）。
+- 兼容 V4.3 的全部内容（见下）。
+
+### `V4.3`
 
 - **俯瞰视角（选择专辑）全面对齐上游 `v2.0.0` 3D 风格**：
   - 新增纯 Kotlin / OpenGL ES 3.0 的三维空间歌单标识（`Archive_HUD`，8 槽 `2048×256` R8 字形图集与逐槽 0..6 级防串色 mip 链）与三维全息索引标尺（`Archive_Index`，0–9 等宽数字条 + 菱形准星 + 四角直角定位框 + 引导条）。

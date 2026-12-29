@@ -173,7 +173,8 @@ class RhineAudioPlayer(context: Context) {
             .setMediaMetadata(metaBuilder.build())
             .build()
 
-        RhineMediaService.fadeProcessor.triggerFadeIn(260L)
+        val fadeMs = RhineMediaService.fadeDurationMs.coerceIn(0L, 1000L)
+        if (fadeMs > 0L) RhineMediaService.fadeProcessor.triggerFadeIn(fadeMs)
         runCatching {
             ctrl.setMediaItem(item, req.resumeAtMs.coerceAtLeast(0L))
             ctrl.prepare()
@@ -181,27 +182,32 @@ class RhineAudioPlayer(context: Context) {
         }
     }
 
-    /** 播放 / 暂停：暂停时先淡出再停，窗口内再次切换则取消暂停并淡入。 */
+    /** 播放 / 暂停：暂停时先淡出再停，窗口内再次切换则取消暂停并淡入（遵循可配置淡变时长）。 */
     fun togglePlayPause() {
         val ctrl = mediaController ?: return
+        val fadeMs = RhineMediaService.fadeDurationMs.coerceIn(0L, 1000L)
         val pending = pendingPause
         if (pending != null) {
             mainHandler.removeCallbacks(pending)
             pendingPause = null
-            RhineMediaService.fadeProcessor.triggerFadeIn(180L)
+            if (fadeMs > 0L) RhineMediaService.fadeProcessor.triggerFadeIn(fadeMs)
             if (!ctrl.isPlaying) {
                 runCatching { ctrl.play() }
             }
             return
         }
         if (ctrl.isPlaying) {
-            RhineMediaService.fadeProcessor.triggerFadeOut(160L)
-            val pauseTask = Runnable {
-                pendingPause = null
-                runCatching { mediaController?.pause() }
+            if (fadeMs > 0L) {
+                RhineMediaService.fadeProcessor.triggerFadeOut(fadeMs)
+                val pauseTask = Runnable {
+                    pendingPause = null
+                    runCatching { mediaController?.pause() }
+                }
+                pendingPause = pauseTask
+                mainHandler.postDelayed(pauseTask, fadeMs + 20L)
+            } else {
+                runCatching { ctrl.pause() }
             }
-            pendingPause = pauseTask
-            mainHandler.postDelayed(pauseTask, PAUSE_FADE_DELAY_MS)
         } else if (ctrl.mediaItemCount > 0) {
             // 错误（如网络中断）后手动恢复：取消自动重试，接手恢复动作。
             // 错误时 ExoPlayer 停在中断位置，prepare() 重新准备同一 MediaItem 即从该处续播；
@@ -210,7 +216,7 @@ class RhineAudioPlayer(context: Context) {
             if (ctrl.playbackState == Player.STATE_IDLE) {
                 runCatching { ctrl.prepare() }
             }
-            RhineMediaService.fadeProcessor.triggerFadeIn(180L)
+            if (fadeMs > 0L) RhineMediaService.fadeProcessor.triggerFadeIn(fadeMs)
             runCatching { ctrl.play() }
         }
     }

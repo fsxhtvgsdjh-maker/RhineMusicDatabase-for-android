@@ -1,7 +1,9 @@
 package rhine.music.database.kotlin.scene3d
 
+import rhine.music.database.kotlin.protocol.BootAnimationStyle
 import rhine.music.database.kotlin.protocol.CdDetailScope
 import rhine.music.database.kotlin.ui.BootTimeline
+import rhine.music.database.kotlin.ui.FullBootTimeline
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan
@@ -514,12 +516,22 @@ class OpticalSceneController {
     val motionRenderLow: Boolean
         get() = synchronized(lock) { motionResolution.low() && !bootActive }
 
-    /** 开屏时间轴（秒）：[startBoot] 归零，随场景帧推进，到 [BootTimeline.DURATION] 自动结束。 */
+    /** 开屏时间轴（秒）：[startBoot] 归零，随场景帧推进，到 [bootDuration] 自动结束。 */
     @Volatile
     var bootElapsed: Double = 0.0
         private set
 
-    /** 是否处于 4 秒开屏。 */
+    /** 当前开屏动画总时长（秒）：完整版 21.92 秒，简短版 3.28 秒。 */
+    @Volatile
+    var bootDuration: Double = FullBootTimeline.DURATION
+        private set
+
+    /** 当前开屏动画放行 3D 场景渐入的时刻（秒）。 */
+    @Volatile
+    var bootRevealStart: Double = FullBootTimeline.REVEAL_START
+        private set
+
+    /** 是否处于开屏动画。 */
     @Volatile
     var bootActive: Boolean = false
         private set
@@ -1544,14 +1556,16 @@ class OpticalSceneController {
     }
 
     /**
-     * 进入 4 秒开屏：2D 圆圈层接管整屏，3D 场景冻结到 [BootTimeline.REVEAL_START] 之后才按
-     * archive 视角暖场渐入。与 Qt 手机版一致，开屏期间不重播 3D 扫描波
+     * 进入开屏动画：默认上游完整版（约 21.92 秒），可选简短圆圈扫描版（约 3.28 秒）。
+     * 3D 场景冻结到 [bootRevealStart] 之后才按 archive 视角暖场渐入，开屏期间不重播 3D 扫描波
      * （scanTime / scanBlend 保持归档态默认值）。
      */
-    fun startBoot() {
+    fun startBoot(style: BootAnimationStyle = BootAnimationStyle.FULL) {
         synchronized(lock) {
             bootActive = true
             bootElapsed = 0.0
+            bootDuration = if (style == BootAnimationStyle.FULL) FullBootTimeline.DURATION else BootTimeline.DURATION
+            bootRevealStart = if (style == BootAnimationStyle.FULL) FullBootTimeline.REVEAL_START else BootTimeline.REVEAL_START
             reveal = 0.0
             scanTime = 29.1
             scanBlend = 0.0
@@ -1572,7 +1586,7 @@ class OpticalSceneController {
         synchronized(lock) {
             if (!bootActive) return@synchronized
             bootActive = false
-            bootElapsed = BootTimeline.DURATION
+            bootElapsed = bootDuration
         }
         requestInvalidate()
     }
@@ -1833,16 +1847,14 @@ class OpticalSceneController {
         // 否则相机会一直追着呼吸摆动，场景永远停不下来。
         val envActive = sceneAnimatingLocked()
         if (bootActive) {
-            // 开屏是固定 3.28 秒的墙钟动画（NativeSceneFrame：elapsed = time - m_bootStart），
+            // 开屏是固定墙钟动画（完整版 21.92 秒 / 简短版 3.28 秒），
             // 不随「其他动画播放速度」缩放；场景自身的动画仍按 seconds 推进。
             bootElapsed += rawSeconds
-            if (bootElapsed >= BootTimeline.DURATION) {
-                // NativeSceneFrame：elapsed >= 3.28 切回 archive。
-                bootElapsed = BootTimeline.DURATION
+            if (bootElapsed >= bootDuration) {
+                bootElapsed = bootDuration
                 bootActive = false
-            } else if (bootElapsed < BootTimeline.REVEAL_START) {
-                // 前段 3D 场景完全冻结（NativeSceneFrame：elapsed < 2.68 不调用 update）；
-                // 只按当前 reveal 刷新入场位移，避免重播时冻结帧与放行帧之间跳变。
+            } else if (bootElapsed < bootRevealStart) {
+                // 前段 3D 场景完全冻结；只按当前 reveal 刷新入场位移，避免重播时冻结帧与放行帧之间跳变。
                 entryZ = -ENTRY_DEPTH * (1.0 - reveal)
                 trackZ = entryZ + rail.value
                 return
