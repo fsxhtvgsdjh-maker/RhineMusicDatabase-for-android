@@ -1948,18 +1948,16 @@ class OpticalSceneController {
 
         pulses.removeAll { simTimeSec - it.time >= PULSE_LIFE }
         val aligningCopy = returning.any { it.returnY != null }
-        // 空闲 2.5 秒后才恢复呼吸；任何交互都会立刻把呼吸压回去
+        // 对齐上游 v2.3.25 NativeSceneUpdate.cpp:328-336：
+        // 普通模式空闲 2.5 秒后进入唱片呼吸；俯瞰模式持续呼吸并放大振幅与节奏（4.2× / 1.85×）。
+        val overviewBreathing = overviewTarget
         val idle = !reducedMotion && reveal > 0.0 && !targetDetailMode && detail < 0.01 &&
-            actorReturnY == null && !aligningCopy && simTimeSec - lastInteraction > IDLE_DELAY_SECONDS
-        // 呼吸与空闲增益属于环境量：只在场景本身有动画时推进，静止时原地冻结。
-        // 绝不突然把 idleGain 归零，否则重新动起来时画面会跳一下。
-        if (envActive) {
-            idleGain = lerp(
-                idleGain,
-                if (idle) 1.0 else 0.0,
-                1.0 - exp(-seconds * (if (idle) RATE_IDLE_ON else RATE_IDLE_OFF)),
-            )
-            if (!reducedMotion) breathingPhase += seconds
+            actorReturnY == null && !aligningCopy &&
+            (overviewBreathing || simTimeSec - lastInteraction > IDLE_DELAY_SECONDS)
+        val idleRate = if (idle) (if (overviewBreathing) 2.2 else RATE_IDLE_ON) else RATE_IDLE_OFF
+        idleGain = lerp(idleGain, if (idle) 1.0 else 0.0, 1.0 - exp(-seconds * idleRate))
+        if (!reducedMotion) {
+            breathingPhase += seconds * lerp(1.0, 1.85, overview)
         }
         pulseGain = lerp(
             pulseGain,
@@ -2473,6 +2471,12 @@ class OpticalSceneController {
         return false
     }
 
+    /** 资料库 / 俯瞰呼吸是否处于活跃期（详情态或减弱动效时不持续出帧）。 */
+    private fun ambientBreathingActiveLocked(): Boolean =
+        !reducedMotion && !bootActive && !targetDetailMode && detail < 0.01 && reveal > 0.0 &&
+            actorReturnY == null && !returning.any { it.returnY != null } &&
+            (overviewTarget || simTimeSec - lastInteraction > IDLE_DELAY_SECONDS || idleGain > 0.001)
+
     /**
      * 场景是否还需要出下一帧。
      *
@@ -2480,7 +2484,8 @@ class OpticalSceneController {
      * 环境量冻结后相机会继续收敛到冻结后的目标，收敛完才算真正静止。
      */
     private fun sceneActiveLocked(): Boolean =
-        sceneAnimatingLocked() || !cameraSettled || (dynamicResolutionEnabled && motionResolution.active())
+        sceneAnimatingLocked() || ambientBreathingActiveLocked() || !cameraSettled ||
+            (dynamicResolutionEnabled && motionResolution.active())
 
     /** 详情态镜头跟随的归位卡片（[advanceLocked] 与收敛判定共用同一判定）。 */
     private fun focusReturningLocked(): ReturningActor? {
@@ -3188,11 +3193,12 @@ class OpticalSceneController {
         val key = (lane.toLong() shl 32) or ((row * 2).toLong() and 0xFFFFFFFFL)
         fieldCache[key]?.let { return it }
         val height = archiveWave(row, lane, scanTime) * scanBlend
-        val strength = 0.25 + 0.75 * bell(lane - laneFocus.value, 0.55)
+        val strength = lerp(0.25 + 0.75 * bell(lane - laneFocus.value, 0.55), 1.0, overview)
+        val breathingScale = lerp(1.0, 4.2, overview)
         val breathing = (
             0.075 * sin(breathingPhase * 2.0 * PI / 8.0 + row * 0.3 - lane * 0.45) +
                 0.027 * sin(breathingPhase * 2.0 * PI / 13.0 - row * 0.17 + lane * 0.3)
-            ) * idleGain
+            ) * idleGain * breathingScale
         var ripple = 0.0
         if (!reducedMotion) {
             for (pulse in pulses) {

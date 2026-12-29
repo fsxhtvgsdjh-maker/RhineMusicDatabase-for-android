@@ -2413,10 +2413,15 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         settingsBanner = if (playNext) "已设为下一首播放" else "已加入播放队列"
     }
 
-    fun stepVolume(delta: Float) {
-        val next = (volume + delta).coerceIn(0f, 1f)
+    fun setVolume(value: Float) {
+        val next = value.coerceIn(0f, 1f)
         volume = next
+        audioPlayer.volume = next
         updateSettings { it.copy(volume = next) }
+    }
+
+    fun stepVolume(delta: Float) {
+        setVolume(volume + delta)
     }
 
     fun removeFromQueue(index: Int) {
@@ -3446,6 +3451,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     currentTrackTitle = currentTrackTitle,
                     detailIsPlayingTrack = detailIsPlayingTrack, currentQualityTag = currentQualityTag, isPlaying = isPlaying, playbackLoading = playbackLoading,
                     positionMs = positionMs, durationMs = durationMs, playbackMode = settings.playbackMode, neteaseLikedKeys = neteaseLikedKeys,
+                    volume = volume,
+                    onVolumeChange = { next -> setVolume(next) },
                     supportsLibraryActions = supportsLibraryActions, supportsComments = supportsComments, detailBody = detailBody, settings = settings,
                     controller = controller, audioPlayer = audioPlayer, uiSounds = uiSounds, onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) },
                     onLoadAndPlayTrackIn = { idx, autoPlay, list -> loadAndPlayTrack(idx, autoPlay, overrideList = list) },
@@ -4000,6 +4007,8 @@ private fun DetailHudHost(
     positionMs: Long,
     durationMs: Long,
     playbackMode: PlaybackMode,
+    volume: Float = 1f,
+    onVolumeChange: (Float) -> Unit = {},
     neteaseLikedKeys: Set<String>,
     supportsLibraryActions: Boolean,
     supportsComments: Boolean,
@@ -4074,6 +4083,9 @@ private fun DetailHudHost(
         cacheBusy = cacheBusy,
         detailBody = detailBody,
         cdRotationSpeed = settings.cdRotationSpeed.scale,
+        volume = volume,
+        volumeLocked = RhineMediaService.outputState.collectAsState().value.direct,
+        onVolumeChange = onVolumeChange,
         onClose = {
             onIsDetail(false)
             controller.targetDetailMode = false

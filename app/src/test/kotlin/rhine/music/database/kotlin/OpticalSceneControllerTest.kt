@@ -327,8 +327,9 @@ class OpticalSceneControllerTest {
         return frames
     }
 
-    /** 场景完全静止：入场结束、所有弹簧 / 过渡收敛，并出帧到相机也收敛到位。 */
+    /** 场景完全静止：在减弱动效模式下入场结束、所有弹簧 / 过渡收敛并停帧（正常模式会对齐上游保留资料库呼吸）。 */
     private fun OpticalSceneController.settleStill() {
+        reducedMotion = true
         settleEntry()
         fastForwardForTest(6.0)
         stepAndBuildFrame(1440, 2560)
@@ -399,12 +400,46 @@ class OpticalSceneControllerTest {
     }
 
     @Test
+    fun archiveAndOverviewBreatheLikeUpstream() {
+        val controller = controllerWith("a" to 30, "b" to 30, "c" to 30)
+        controller.settleEntry()
+        // 空闲超过 2.5s 后普通资料库开始呼吸，主体高度随时间缓慢起伏。
+        controller.fastForwardForTest(3.0)
+        var minY = Float.POSITIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        repeat(16) {
+            val y = controller.stepAndBuildFrame(1440, 2560).heroActors.first { it.isSelected }.model.m[13]
+            if (y < minY) minY = y
+            if (y > maxY) maxY = y
+            controller.fastForwardForTest(0.5)
+        }
+        val archiveSpan = maxY - minY
+        assertTrue("普通资料库空闲后应持续呼吸出帧", controller.needsFrame())
+        assertTrue("普通资料库 CD 应随呼吸律动（span=$archiveSpan）", archiveSpan > 0.05f)
+
+        // 进入俯瞰后按上游 4.2x 振幅与 1.85x 节奏持续呼吸，并保持出帧。
+        assertTrue(controller.openOverview())
+        controller.fastForwardForTest(2.0)
+        var minOy = Float.POSITIVE_INFINITY
+        var maxOy = Float.NEGATIVE_INFINITY
+        repeat(16) {
+            val y = controller.stepAndBuildFrame(1440, 2560).heroActors.first { it.isSelected }.model.m[13]
+            if (y < minOy) minOy = y
+            if (y > maxOy) maxOy = y
+            controller.fastForwardForTest(0.4)
+        }
+        val overviewSpan = maxOy - minOy
+        assertTrue("俯瞰模式应持续呼吸出帧", controller.needsFrame())
+        assertTrue("俯瞰模式 CD 跃动幅度应明显大于普通模式（overview=$overviewSpan archive=$archiveSpan）", overviewSpan > archiveSpan * 2.0f)
+    }
+
+    @Test
     fun stillSceneFreezesAmbientBreathing() {
         val controller = controllerWith("a" to 30)
         controller.settleStill()
         val first = controller.stepAndBuildFrame(1440, 2560).heroActors.first { it.isSelected }.model.m
         val second = controller.stepAndBuildFrame(1440, 2560).heroActors.first { it.isSelected }.model.m
-        // 静止时环境量（呼吸 / 扫描时间）被冻结：主体位置一帧不动。
+        // 减弱动效静止时环境量（呼吸 / 扫描时间）冻结：主体位置一帧不动。
         assertEquals(first[12].toDouble(), second[12].toDouble(), 1e-6)
         assertEquals(first[13].toDouble(), second[13].toDouble(), 1e-6)
         assertEquals(first[14].toDouble(), second[14].toDouble(), 1e-6)

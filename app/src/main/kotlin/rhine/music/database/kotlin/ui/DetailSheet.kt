@@ -61,6 +61,7 @@ import rhine.music.database.kotlin.protocol.MusicTrack
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
@@ -101,6 +102,9 @@ fun DetailSheet(
     cacheBusy: Boolean = false,
     detailBody: String,
     cdRotationSpeed: Float = 1f,
+    volume: Float = 1f,
+    volumeLocked: Boolean = false,
+    onVolumeChange: (Float) -> Unit = {},
     onClose: () -> Unit,
     onTogglePlay: () -> Unit,
     onPrev: () -> Unit,
@@ -162,6 +166,9 @@ fun DetailSheet(
             isCached = isCached,
             cacheBusy = cacheBusy,
             detailBody = detailBody,
+            volume = volume,
+            volumeLocked = volumeLocked,
+            onVolumeChange = onVolumeChange,
             canPlaylistAction = canPlaylistAction,
             inCurrentPlaylist = inCurrentPlaylist,
             canRemoveFromPlaylist = canRemoveFromPlaylist,
@@ -215,7 +222,7 @@ fun DetailSheet(
         ).lineCount
         // 歌名按 310 宽、30 号 demibold 换行超过一行时，面板整体上移 36，body 保持不变。
         val extra = if (titleLineCount > 1) 36f else 0f
-        val top = max(260f, screenH - 16f - 354f - extra)
+        val top = max(260f, screenH - 16f - 384f - extra)
         val body = top + extra
 
         LaunchedEffect(top, screenH) {
@@ -811,10 +818,79 @@ fun DetailSheet(
                 ),
         )
 
-        // 10. 分隔线
+        // 10. 播放音量调节（细轨道，支持点按与拖动；USB DAC 直通时锁定 100%）
+        val volY = body + 300f
+        val volClamped = if (volumeLocked) 1f else volume.coerceIn(0f, 1f)
+        DetailText(
+            text = "VOL",
+            unit = unit,
+            left = 20f,
+            top = volY + 7f,
+            width = 32f,
+            size = 8.5f,
+            color = colors.muted,
+            fontFamily = fonts.demibold,
+        )
+        Canvas(
+            modifier = Modifier
+                .offset((54f * unit).dp, ((volY + 2f) * unit).dp)
+                .size((268f * unit).dp, (24f * unit).dp),
+        ) {
+            val w = size.width
+            val cy = size.height / 2f
+            val trackH = 2f * unitPx
+            drawRect(
+                color = colors.line,
+                topLeft = Offset(0f, cy - trackH / 2f),
+                size = Size(w, trackH),
+            )
+            drawRect(
+                color = if (volumeLocked) colors.muted else colors.amber,
+                topLeft = Offset(0f, cy - trackH / 2f),
+                size = Size(w * volClamped, trackH),
+            )
+            drawCircle(
+                color = if (volumeLocked) colors.muted else colors.ink,
+                radius = 4.2f * unitPx,
+                center = Offset(w * volClamped, cy),
+            )
+        }
         Box(
             modifier = Modifier
-                .offset((20f * unit).dp, ((body + 300f) * unit).dp)
+                .offset((54f * unit).dp, ((volY + 2f) * unit).dp)
+                .size((268f * unit).dp, (24f * unit).dp)
+                .pointerInput(volumeLocked) {
+                    detectTapGestures { offset ->
+                        if (!volumeLocked && size.width > 0) {
+                            onVolumeChange((offset.x / size.width.toFloat()).coerceIn(0f, 1f))
+                        }
+                    }
+                }
+                .pointerInput(volumeLocked) {
+                    detectHorizontalDragGestures { change, _ ->
+                        change.consume()
+                        if (!volumeLocked && size.width > 0) {
+                            onVolumeChange((change.position.x / size.width.toFloat()).coerceIn(0f, 1f))
+                        }
+                    }
+                },
+        )
+        DetailText(
+            text = if (volumeLocked) "100%*" else "${(volClamped * 100f).roundToInt()}%",
+            unit = unit,
+            left = 326f,
+            top = volY + 7f,
+            width = 48f,
+            size = 9f,
+            color = if (volumeLocked) colors.amber else colors.ink.copy(alpha = 0.85f),
+            fontFamily = fonts.demibold,
+            align = TextAlign.End,
+        )
+
+        // 10b. 分隔线
+        Box(
+            modifier = Modifier
+                .offset((20f * unit).dp, ((body + 330f) * unit).dp)
                 .size((353f * unit).dp, (0.6f * unit).dp)
                 .background(colors.ink.copy(alpha = if (glass) 0.16f else 0.25f)),
         )
@@ -838,7 +914,7 @@ fun DetailSheet(
             val (label, enabled, tint) = meta
             Box(
                 modifier = Modifier
-                    .offset(((20f + idx * utilColW) * unit).dp, ((body + 309f) * unit).dp)
+                    .offset(((20f + idx * utilColW) * unit).dp, ((body + 339f) * unit).dp)
                     .size((utilColW * unit).dp, (44f * unit).dp)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },

@@ -136,12 +136,10 @@ class MotionResolutionTest {
             listOf(SceneColumnSpec("a", "a", 30), SceneColumnSpec("b", "b", 20)),
             "a",
         )
-        controller.fastForwardForTest(2.0)
-        controller.stepAndBuildFrame(1440, 2560)
-        var frames = 0
-        while (frames < 4000 && controller.needsFrame()) {
+        controller.fastForwardForTest(6.0)
+        // 即使资料库处于呼吸律动中，相机与弹簧收敛后仍必须解除低档恢复满分辨率（stepAndBuildFrame 单步约 1ms）。
+        repeat(2000) {
             controller.stepAndBuildFrame(1440, 2560)
-            frames++
         }
         assertFalse(controller.stepAndBuildFrame(1440, 2560).motionRenderLow)
 

@@ -245,6 +245,8 @@ data class DspStatsSnapshot(
     val lastTimeUs: Double = 0.0,
     val maxTimeUs: Double = 0.0,
     val tuning432: Boolean = false,
+    val formatUnsupported: Boolean = false,
+    val formatSummary: String = "",
 ) {
     val peakDbfsLabel: String
         get() = if (!active || peakAmplitude <= 0f) {

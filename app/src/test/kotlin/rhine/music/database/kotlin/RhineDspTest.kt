@@ -212,6 +212,40 @@ class RhineDspTest {
     }
 
     @Test
+    fun updateAfterConfigureBeforeFlushAndSameConfigAfterResetBothActivateDsp() {
+        val proc = RhineDspAudioProcessor()
+        val cfg = DspConfig(
+            eqPreset = DspEqPreset.VOICE,
+            crossfeed = DspCrossfeedMode.DEFAULT,
+            spaceMode = DspSpaceMode.WIDE,
+            limiter = true,
+            tuning432 = true,
+        )
+        val fmt = androidx.media3.common.audio.AudioProcessor.AudioFormat(
+            44100,
+            2,
+            androidx.media3.common.C.ENCODING_PCM_16BIT,
+        )
+        // configure 之后、flush 之前就调用 update，仍应基于 configuredFormat 立即激活。
+        proc.configure(fmt)
+        proc.update(true, cfg)
+        assertTrue("configure 后应立即激活 DSP", proc.stats.value.active)
+        assertFalse(proc.stats.value.formatUnsupported)
+
+        // flush 正常保持激活。
+        proc.flush()
+        assertTrue("flush 后应保持激活", proc.stats.value.active)
+
+        // reset 后以相同配置再次 update 不应被 !changed 吞掉。
+        proc.reset()
+        assertFalse(proc.stats.value.active)
+        proc.configure(fmt)
+        proc.flush()
+        proc.update(true, cfg)
+        assertTrue("reset 后重配并调用相同配置 update 必须重新激活 DSP", proc.stats.value.active)
+    }
+
+    @Test
     fun startupVoiceProbabilityMatchesUpstream35And35AndFiveEach() {
         val counts = IntArray(9)
         for (bucket in 0 until 100) {

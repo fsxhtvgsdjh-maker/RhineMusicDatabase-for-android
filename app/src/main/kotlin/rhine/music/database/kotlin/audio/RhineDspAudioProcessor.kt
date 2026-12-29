@@ -1,5 +1,6 @@
 package rhine.music.database.kotlin.audio
 
+import android.util.Log
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor.AudioFormat
 import androidx.media3.common.audio.BaseAudioProcessor
@@ -83,6 +84,16 @@ class RhineDspAudioProcessor : BaseAudioProcessor() {
     @Volatile
     private var prepared: PreparedState? = null
 
+    /** 最近一次 onConfigure 收到的音频格式（BaseAudioProcessor.inputAudioFormat 要到 flush 后才更新）。 */
+    @Volatile
+    private var configuredFormat: AudioFormat = AudioFormat.NOT_SET
+
+    @Volatile
+    private var formatUnsupported: Boolean = false
+
+    @Volatile
+    private var lastFormatSummary: String = ""
+
     private val _stats = MutableStateFlow(DspStatsSnapshot())
     val stats: StateFlow<DspStatsSnapshot> = _stats
 
@@ -113,27 +124,61 @@ class RhineDspAudioProcessor : BaseAudioProcessor() {
     /** 更新引擎启用状态与参数配置；可在任意线程调用，立即对后续 PCM 块生效。 */
     fun update(enabled: Boolean, config: DspConfig) {
         synchronized(stateLock) {
+            val fmt = effectiveFormatLocked()
             val changed = enabled != engineEnabled || config != currentConfig
+            val needRebuild = changed || (
+                enabled && !config.bypass && config.hasEffects() &&
+                    prepared == null && fmt.sampleRate > 0 && fmt.channelCount > 0 && !formatUnsupported
+                )
             engineEnabled = enabled
             currentConfig = config
-            if (!changed) return
-            val sr = inputAudioFormat.sampleRate
-            val ch = inputAudioFormat.channelCount
-            if (sr > 0 && ch > 0) {
+            if (!needRebuild) return
+            val sr = fmt.sampleRate
+            val ch = fmt.channelCount
+            if (sr > 0 && ch > 0 && !formatUnsupported) {
                 prepared = buildPreparedState(enabled, config, sr, ch)
                 ensureDelayBuffers(prepared)
                 if (prepared == null) resetHistoryLocked()
                 resetStatsLocked(enabled, config, prepared)
+                runCatching {
+                    Log.i(
+                        "RhineDsp",
+                        "update enabled=$enabled active=${prepared != null} fmt=${sr}Hz/${ch}ch bands=${prepared?.activeBands ?: 0} summary=${config.summary()}",
+                    )
+                }
             } else {
                 prepared = null
                 _stats.value = DspStatsSnapshot(
                     enabled = enabled,
                     active = false,
-                    bypass = true,
+                    bypass = !enabled || config.bypass,
+                    sampleRateHz = sr.coerceAtLeast(0),
+                    channels = ch.coerceAtLeast(0),
+                    preampDb = config.effectivePreampDb,
                     tuning432 = enabled && !config.bypass && config.tuning432,
+                    formatUnsupported = formatUnsupported,
+                    formatSummary = lastFormatSummary,
                 )
             }
         }
+    }
+
+    private fun effectiveFormatLocked(): AudioFormat =
+        if (inputAudioFormat.sampleRate > 0 && inputAudioFormat.channelCount > 0) {
+            inputAudioFormat
+        } else {
+            configuredFormat
+        }
+
+    private fun describeFormat(format: AudioFormat): String {
+        val enc = when (format.encoding) {
+            C.ENCODING_PCM_16BIT -> "PCM16"
+            C.ENCODING_PCM_24BIT -> "PCM24"
+            C.ENCODING_PCM_32BIT -> "PCM32"
+            C.ENCODING_PCM_FLOAT -> "FLOAT"
+            else -> "enc=${format.encoding}"
+        }
+        return "${format.sampleRate}Hz/${format.channelCount}ch/$enc"
     }
 
     /** 跳转时仅清滤波历史，不重建配置（对齐上游 `rhine_dsp_reset`）。 */
@@ -144,20 +189,46 @@ class RhineDspAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun onConfigure(inputFormat: AudioFormat): AudioFormat {
-        if (inputFormat.encoding !in SUPPORTED_ENCODINGS) return AudioFormat.NOT_SET
-        if (inputFormat.channelCount !in 1..2) return AudioFormat.NOT_SET
-        if (inputFormat.sampleRate !in 8000..384000) return AudioFormat.NOT_SET
+        val summary = describeFormat(inputFormat)
+        val supported = inputFormat.encoding in SUPPORTED_ENCODINGS &&
+            inputFormat.channelCount in 1..2 &&
+            inputFormat.sampleRate in 8000..384000
         synchronized(stateLock) {
+            configuredFormat = inputFormat
+            lastFormatSummary = summary
+            formatUnsupported = !supported
+            if (!supported) {
+                prepared = null
+                resetStatsLocked(engineEnabled, currentConfig, null)
+                runCatching { Log.w("RhineDsp", "unsupported format bypassed: $summary") }
+                return AudioFormat.NOT_SET
+            }
             prepared = buildPreparedState(engineEnabled, currentConfig, inputFormat.sampleRate, inputFormat.channelCount)
             ensureDelayBuffers(prepared)
             resetHistoryLocked()
             resetStatsLocked(engineEnabled, currentConfig, prepared)
+            runCatching {
+                Log.i(
+                    "RhineDsp",
+                    "configured $summary enabled=$engineEnabled active=${prepared != null} bands=${prepared?.activeBands ?: 0}",
+                )
+            }
         }
         return inputFormat
     }
 
     override fun onFlush() {
-        resetHistory()
+        synchronized(stateLock) {
+            resetHistoryLocked()
+            if (prepared == null && engineEnabled && !currentConfig.bypass && !formatUnsupported) {
+                val fmt = effectiveFormatLocked()
+                if (fmt.sampleRate > 0 && fmt.channelCount > 0) {
+                    prepared = buildPreparedState(engineEnabled, currentConfig, fmt.sampleRate, fmt.channelCount)
+                    ensureDelayBuffers(prepared)
+                    resetStatsLocked(engineEnabled, currentConfig, prepared)
+                }
+            }
+        }
     }
 
     override fun onReset() {
@@ -166,7 +237,11 @@ class RhineDspAudioProcessor : BaseAudioProcessor() {
             delayL = FloatArray(0)
             delayR = FloatArray(0)
             scratchSamples = FloatArray(0)
+            configuredFormat = AudioFormat.NOT_SET
+            formatUnsupported = false
+            lastFormatSummary = ""
             prepared = null
+            resetStatsLocked(engineEnabled, currentConfig, null)
         }
     }
 
@@ -234,6 +309,8 @@ class RhineDspAudioProcessor : BaseAudioProcessor() {
                     lastTimeUs = lastTimeUs,
                     maxTimeUs = maxTimeUs,
                     tuning432 = activeState.config.tuning432,
+                    formatUnsupported = false,
+                    formatSummary = lastFormatSummary,
                 )
             }
         }
@@ -435,13 +512,17 @@ class RhineDspAudioProcessor : BaseAudioProcessor() {
         if (validBands.isEmpty() && preampDb == 0f && boost == 1f && !stereoActive && !config.compressor && !config.effectiveLimiter) {
             return null
         }
-        val coeffs = Array(validBands.size) { i -> computeBiquadCoeffs(validBands[i], sampleRate.toFloat()) }
-        // 按最终 Float32 系数校验二阶滤波器极点，避免低频舍入后自激。
-        for (c in coeffs) {
+        val stableCoeffs = ArrayList<FloatArray>(validBands.size)
+        for (band in validBands) {
+            val c = computeBiquadCoeffs(band, sampleRate.toFloat())
             val a1 = c[3].toDouble()
             val a2 = c[4].toDouble()
-            if (!(abs(a2) < 1.0 && abs(a1) < 1.0 + a2)) return null
+            // 按最终 Float32 系数校验二阶滤波器极点，单段不稳定时仅跳过该段，避免整条 DSP 链路失效。
+            if (abs(a2) < 1.0 && abs(a1) < 1.0 + a2) {
+                stableCoeffs += c
+            }
         }
+        val coeffs = stableCoeffs.toTypedArray()
 
         val (fcLo, fcHi, gLo, gHi) = crossfeedPreset(config.crossfeed)
         val cfG = 1f / (1f - gHi + gLo)
@@ -541,15 +622,18 @@ class RhineDspAudioProcessor : BaseAudioProcessor() {
         lastTimeUs = 0.0
         maxTimeUs = 0.0
         lastStatsPublishNs = 0L
+        val fmt = effectiveFormatLocked()
         _stats.value = DspStatsSnapshot(
             enabled = enabled,
             active = state != null,
-            bypass = state == null,
-            sampleRateHz = state?.sampleRate ?: inputAudioFormat.sampleRate.coerceAtLeast(0),
-            channels = state?.channels ?: inputAudioFormat.channelCount.coerceAtLeast(0),
+            bypass = !enabled || config.bypass,
+            sampleRateHz = state?.sampleRate ?: fmt.sampleRate.coerceAtLeast(0),
+            channels = state?.channels ?: fmt.channelCount.coerceAtLeast(0),
             activeBands = state?.activeBands ?: 0,
             preampDb = config.effectivePreampDb,
             tuning432 = enabled && !config.bypass && config.tuning432,
+            formatUnsupported = formatUnsupported,
+            formatSummary = lastFormatSummary,
         )
     }
 

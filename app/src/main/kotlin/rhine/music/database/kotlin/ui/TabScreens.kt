@@ -2165,11 +2165,19 @@ fun SettingsScreen(
                             colors = colors,
                             fonts = fonts,
                             title = "引擎状态",
-                            subtitle = dsp.summary(),
+                            subtitle = if (dspStats.formatSummary.isNotBlank()) {
+                                "${dsp.summary()} · ${dspStats.formatSummary}"
+                            } else {
+                                dsp.summary()
+                            },
                             valueLabel = when {
-                                settings.audioOutputPolicy == AudioOutputPolicy.USB_DAC -> "直通自动旁路"
+                                settings.audioOutputPolicy == AudioOutputPolicy.USB_DAC &&
+                                    RhineMediaService.outputState.collectAsState().value.direct -> "直通自动旁路"
                                 dsp.bypass -> "已旁路"
-                                dspStats.active -> "运行中 · ${dspStats.peakDbfsLabel}"
+                                dspStats.formatUnsupported -> "格式暂不支持"
+                                dspStats.active && dspStats.framesProcessed > 0L -> "运行中 · ${dspStats.peakDbfsLabel}"
+                                dspStats.active -> "已就绪 · 等待音频帧"
+                                dsp.hasEffects() -> "等待播放（配置已就绪）"
                                 else -> "待机（未启用效果）"
                             },
                         )
@@ -3094,14 +3102,19 @@ fun SettingsScreen(
                         title = "声学引擎（DSP）",
                         subtitle = if (dspDiag.enabled && dspDiag.active) {
                             "${dspDiag.sampleRateHz} Hz · ${dspDiag.channels}ch · ${dspDiag.activeBands} 段 · 削波 ${dspDiag.clippingCount} · 耗时 ${"%.0f".format(dspDiag.lastTimeUs)} µs"
+                        } else if (dspDiag.formatUnsupported) {
+                            "当前格式暂不支持：${dspDiag.formatSummary}"
                         } else if (settings.audioEngineMode == AudioEngineMode.RHINE_DSP) {
-                            "已启用自研声学引擎，等待音频处理帧"
+                            if (settings.dspConfig.hasEffects()) "配置已就绪，等待音频处理帧" else "已启用自研声学引擎，未启用效果"
                         } else {
                             "当前使用默认 Media3 音频链路"
                         },
                         valueLabel = when {
-                            dspDiag.enabled && dspDiag.active -> "活跃 · ${dspDiag.peakDbfsLabel}"
+                            dspDiag.formatUnsupported -> "格式暂不支持"
+                            dspDiag.enabled && dspDiag.active && dspDiag.framesProcessed > 0L -> "活跃 · ${dspDiag.peakDbfsLabel}"
+                            dspDiag.enabled && dspDiag.active -> "已就绪"
                             dspDiag.enabled && dspDiag.bypass -> "已旁路"
+                            settings.audioEngineMode == AudioEngineMode.RHINE_DSP && settings.dspConfig.hasEffects() -> "等待播放"
                             settings.audioEngineMode == AudioEngineMode.RHINE_DSP -> "待机"
                             else -> "默认链路"
                         },

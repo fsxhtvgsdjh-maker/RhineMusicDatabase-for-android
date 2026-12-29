@@ -61,7 +61,16 @@ class RhineMediaService : MediaSessionService() {
         private const val KEY_AUDIO_ENGINE = "audio_engine_mode"
         private const val KEY_DSP_ENABLED_CFG = "dsp_tuning_mode"
 
+        /** 最新内存态 DSP 开关与配置，避免重建播放器时读到尚未落盘的 SharedPreferences.apply()。 */
+        @Volatile
+        private var latestDspEnabled: Boolean? = null
+
+        @Volatile
+        private var latestDspConfig: DspConfig? = null
+
         fun applyDspState(enabled: Boolean, config: DspConfig) {
+            latestDspEnabled = enabled
+            latestDspConfig = config
             fadeDurationMs = config.fadeDurationMs.coerceIn(0, 1000).toLong()
             dspProcessor.update(enabled, config)
             mainHandler.post { activeService?.applyReferencePitch(enabled, config) }
@@ -501,9 +510,11 @@ class RhineMediaService : MediaSessionService() {
             )
             .setHandleAudioBecomingNoisy(true)
             .build()
-        val initConfig = currentDspConfigSnapshot()
-        val initEngineOn = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_AUDIO_ENGINE, "default") == "rhine_dsp"
+        val initConfig = latestDspConfig ?: currentDspConfigSnapshot()
+        val initEngineOn = latestDspEnabled ?: (
+            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_AUDIO_ENGINE, "default") == "rhine_dsp"
+            )
         fadeDurationMs = initConfig.fadeDurationMs.coerceIn(0, 1000).toLong()
         dspProcessor.update(initEngineOn, initConfig)
         val want432 = initEngineOn && !initConfig.bypass && initConfig.tuning432 && dac == null
@@ -600,13 +611,15 @@ class RhineMediaService : MediaSessionService() {
         val playing = old.playWhenReady
         val volume = old.volume
         clearInterruption()
+        // 先释放旧播放器，再创建并启动新播放器，避免共享单例 dspProcessor / fadeProcessor
+        // 在 old.release() 时被 reset() 清空新播放器的活跃状态。
+        runCatching { old.release() }
         val next = runCatching { buildExoPlayer(sourceFactory) }.getOrElse {
             Log.w("RhineAudioOut", "rebuild failed: ${it.message}")
             return
         }
         exoPlayer = next
         session.player = RhineForwardingPlayer(next)
-        runCatching { old.release() }
         if (item != null) {
             val uri = item.localConfiguration?.uri?.toString().orEmpty()
             val key = item.localConfiguration?.customCacheKey.orEmpty()
@@ -626,9 +639,11 @@ class RhineMediaService : MediaSessionService() {
         // 而不是直通期间那个 1.0。
         next.volume = if (directOutputActive) 1f else storedVolume(this, volume)
         applyReferencePitch(
-            enabled = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getString(KEY_AUDIO_ENGINE, "default") == "rhine_dsp",
-            config = currentDspConfigSnapshot(),
+            enabled = latestDspEnabled ?: (
+                getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .getString(KEY_AUDIO_ENGINE, "default") == "rhine_dsp"
+                ),
+            config = latestDspConfig ?: currentDspConfigSnapshot(),
         )
         refreshForegroundState()
     }

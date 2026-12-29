@@ -72,6 +72,7 @@ import rhine.music.database.kotlin.scene3d.OpticalSceneController
 import rhine.music.database.kotlin.scene3d.OverviewUiState
 import kotlin.math.abs
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /*
  * 横屏宽屏 HUD：参考原项目桌面 / iPad（iOS 横屏）布局的舞台坐标 1080 设计稿。
@@ -1190,6 +1191,9 @@ fun WideDetailSheet(
     isCached: Boolean,
     cacheBusy: Boolean,
     detailBody: String,
+    volume: Float = 1f,
+    volumeLocked: Boolean = false,
+    onVolumeChange: (Float) -> Unit = {},
     canPlaylistAction: Boolean,
     inCurrentPlaylist: Boolean,
     canRemoveFromPlaylist: Boolean,
@@ -1468,7 +1472,7 @@ fun WideDetailSheet(
             "overview" -> Box(
                 modifier = Modifier
                     .offset((x * u).dp, (774f * u).dp)
-                    .size((usable * u).dp, (118f * u).dp)
+                    .size((usable * u).dp, (86f * u).dp)
                     .verticalScroll(rememberScrollState()),
             ) {
                 Text(
@@ -1492,7 +1496,7 @@ fun WideDetailSheet(
                     LazyColumn(
                         modifier = Modifier
                             .offset((x * u).dp, (772f * u).dp)
-                            .size((usable * u).dp, (122f * u).dp),
+                            .size((usable * u).dp, (88f * u).dp),
                     ) {
                         itemsIndexed(wideTracks) { index, item ->
                             val isActiveRow = index == selectedIdx
@@ -1550,6 +1554,64 @@ fun WideDetailSheet(
                 onClick = onOpenComments,
             )
         }
+        // 播放音量调节（横屏右侧档案卡内，USB DAC 直通时锁定 100%）
+        val volY = 866f
+        val volClamped = if (volumeLocked) 1f else volume.coerceIn(0f, 1f)
+        val trackX = x + 46f
+        val trackW = usable - 108f
+        WideText("VOL", x, volY + 6f, 11.5f, colors.muted, fonts, u, family = fonts.demibold, width = 40f)
+        Canvas(
+            modifier = Modifier
+                .offset((trackX * u).dp, ((volY + 1f) * u).dp)
+                .size((trackW * u).dp, (24f * u).dp),
+        ) {
+            val w = size.width
+            val cy = size.height / 2f
+            val h = 2.5f * u * density.density
+            drawRect(color = colors.line, topLeft = Offset(0f, cy - h / 2f), size = Size(w, h))
+            drawRect(
+                color = if (volumeLocked) colors.muted else colors.amber,
+                topLeft = Offset(0f, cy - h / 2f),
+                size = Size(w * volClamped, h),
+            )
+            drawCircle(
+                color = if (volumeLocked) colors.muted else colors.ink,
+                radius = 5.5f * u * density.density,
+                center = Offset(w * volClamped, cy),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .offset((trackX * u).dp, ((volY + 1f) * u).dp)
+                .size((trackW * u).dp, (24f * u).dp)
+                .pointerInput(volumeLocked) {
+                    detectTapGestures { offset ->
+                        if (!volumeLocked && size.width > 0) {
+                            onVolumeChange((offset.x / size.width.toFloat()).coerceIn(0f, 1f))
+                        }
+                    }
+                }
+                .pointerInput(volumeLocked) {
+                    detectHorizontalDragGestures { change, _ ->
+                        change.consume()
+                        if (!volumeLocked && size.width > 0) {
+                            onVolumeChange((change.position.x / size.width.toFloat()).coerceIn(0f, 1f))
+                        }
+                    }
+                },
+        )
+        WideText(
+            text = if (volumeLocked) "100%*" else "${(volClamped * 100f).roundToInt()}%",
+            x = x + usable - 56f,
+            y = volY + 6f,
+            size = 11.5f,
+            color = if (volumeLocked) colors.amber else colors.ink.copy(alpha = 0.85f),
+            fonts = fonts,
+            u = u,
+            family = fonts.demibold,
+            width = 56f,
+            align = TextAlign.End,
+        )
         WideRule(x, 898f, usable, colors.ink, 0.18f, u)
         // 底行操作（缓存 / 删除歌单曲目或播放模式 / 队列）
         if (canCache) {

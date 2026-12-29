@@ -52,7 +52,7 @@ Android 实机截图（竖屏）：
 
 ## 下载与安装
 
-前往 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载最新的 `RMDKOTLIN.V4.4-android-arm64-v8a-signed.apk` 侧载安装。
+前往 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载最新的 `RMDKOTLIN.V4.5-android-arm64-v8a-signed.apk` 侧载安装。
 
 - **系统要求**：Android 9.0（API 28）及以上、`arm64-v8a`、OpenGL ES 3.0+。
 - **音频后端**：Media3 / ExoPlayer 1.5.1；`RhineMediaService` 前台媒体服务维护通知栏、锁屏元数据与音频焦点调度。
@@ -170,7 +170,21 @@ Qt 实现收在 `legacy-qt/`，**当前布局下无法直接构建**：`CMakeLis
 
 完整逐版记录见 [HANDOVER.md](HANDOVER.md)。近期：
 
-### `V4.4`（当前发布版）
+### `V4.5`（当前发布版）
+
+- **修复 Rhine DSP 误显 / 卡在「待机（未启用效果）」**：
+  - 修复 `RhineMediaService` 切换输出格式重建播放器时，共享单例 `dspProcessor` 被 `old.release()` 清空以及读取异步未落盘 `SharedPreferences` 的竞态问题；改为先释放旧播放器并优先使用内存态最新 DSP 开关与配置。
+  - 修复 `RhineDspAudioProcessor` 在 `flush()` 前读取不到音频格式、`onReset()` 后相同配置被 `!changed` 提前返回的问题；单段极端滤波器系数异常改为仅跳过该段而不影响整条 DSP 链路。
+  - 精确区分引擎状态文案（`运行中 · dBFS` / `已就绪 · 等待音频帧` / `等待播放（配置已就绪）` / `格式暂不支持` / `直通自动旁路`），并补充 `RhineDsp` 日志便于排查特定音频格式。
+- **3D 场景 CD 呼吸跃动对齐上游 `v2.3.25`**：
+  - 取消普通资料库与俯瞰模式下对 `idleGain` 和 `breathingPhase` 的冻结（被覆盖页仍由 `sceneOccluded` 停帧在 `0 FPS`，且不锁定动态分辨率为低档）。
+  - 补齐上游 `breathingScale = lerp(1.0, 4.2, overview)`（俯瞰跃动放大 4.2 倍）、`breathingPhase += seconds * lerp(1.0, 1.85, overview)`（1.85 倍节奏）及 `idleRate` / `strength` 俯瞰插值。
+- **详情页新增播放音量调节**：
+  - 竖屏与横屏详情页新增细轨道 `VOL` 音量条，支持点按与横向拖动实时调节并持久化；USB DAC 直通模式显示 `100%*` 并锁定。
+- 单元测试 29 个套件 / 220 项全部通过；MuMu 12 实机验证详情页 `VOL` 音量条（62%）、资料库 3D 呼吸两帧变化、DSP 状态与 `RhineDsp` 实时配置日志。
+- 兼容 V4.4 的全部内容（见下）。
+
+### `V4.4`
 
 - **同步上游 `v2.3.25` 音频链路与 Rhine DSP（纯 Kotlin 移植）**：
   - 更新 `startup-voice-1..8.wav` 为上游统一响度版本，修正播放策略为 `35% / 35% / 5%×6` 概率桶全音量播放、7000 ms 启动静默窗 / 280 ms 界面切换静默窗，并在起播音乐时立即停止启动语音。
