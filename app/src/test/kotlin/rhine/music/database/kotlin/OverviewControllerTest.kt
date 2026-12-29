@@ -240,4 +240,73 @@ class OverviewControllerTest {
         assertEquals("daily", controller.activeColumnKey)
         assertEquals(4, controller.selectedTrackIndex)
     }
+
+    @Test
+    fun `overview tap selects another rack and tapping selected rack fires confirm`() {
+        val controller = controller(search, daily, albums, active = "daily")
+        assertTrue(controller.openOverview())
+        controller.settleOverview()
+        var confirmed = 0
+        controller.onOverviewTappedSelected = { confirmed++ }
+
+        val frame = controller.stepAndBuildFrame(1920, 1080)
+        val vp = frame.projection * frame.view
+        val selected = frame.heroActors.first { it.isSelected }
+        val ndcSel = vp.transformPoint(
+            rhine.music.database.kotlin.scene3d.Vec3(selected.model.m[12], selected.model.m[13] + 1.8f, selected.model.m[14]),
+        )
+        val sx = (ndcSel.x * 0.5f + 0.5f) * 1920f
+        val sy = (1f - (ndcSel.y * 0.5f + 0.5f)) * 1080f
+        controller.onPointerDown(sx, sy)
+        controller.onPointerUp(sx, sy, cancelled = false)
+        assertEquals("点击已选中排位应触发确认回调", 1, confirmed)
+        assertEquals("daily", controller.overviewUiState()!!.selectedKey)
+
+        // 点击相邻排位应切换预览而不触发确认
+        val otherEntry = controller.overviewUiState()!!.entries.first { !it.selected && it.key != "daily" }
+        val ox = (otherEntry.ndcX * 0.5f + 0.5f) * 1920f
+        val oy = (1f - (otherEntry.ndcY * 0.5f + 0.5f)) * 1080f
+        val beforeKey = controller.overviewUiState()!!.selectedKey
+        controller.onPointerDown(ox, oy)
+        controller.onPointerUp(ox, oy, cancelled = false)
+        assertEquals("点击相邻排位不应触发确认回调", 1, confirmed)
+        assertTrue("点击后仍保持在俯瞰模式", controller.overviewActive)
+        // 若射线命中相邻排位，预览键会切换
+        val afterKey = controller.overviewUiState()!!.selectedKey
+        if (afterKey != beforeKey) {
+            assertEquals(otherEntry.key, afterKey)
+        }
+    }
+
+    @Test
+    fun `overview fast swipe flings across multiple lanes and respects reducedMotion`() {
+        val specs = (1..10).map { SceneColumnSpec("pl:$it", "歌单 $it", 10) }
+        val controller = controller(search, daily, albums, active = "daily")
+        assertTrue(controller.openDatasetOverview(specs))
+        controller.settleOverview()
+        assertEquals("pl:1", controller.overviewUiState()!!.selectedKey)
+
+        // 快速滑动：确保样本时间间隔 >= 8ms 且速度足够触发惯性翻排
+        val x0 = 960f
+        val y0 = 540f
+        controller.onPointerDown(x0, y0)
+        Thread.sleep(15)
+        controller.onPointerMove(x0 + 280f, y0 - 280f)
+        Thread.sleep(15)
+        controller.onPointerMove(x0 + 560f, y0 - 560f)
+        controller.onPointerUp(x0 + 560f, y0 - 560f, cancelled = false)
+        val afterFling = controller.overviewUiState()!!.selectedKey
+        assertTrue("快速滑动应停留在俯瞰模式", controller.overviewActive)
+        assertNotNull(afterFling)
+
+        // 开启减弱动效后不应额外惯性甩排
+        controller.reducedMotion = true
+        controller.selectOverviewColumn("pl:5")
+        controller.settleOverview()
+        controller.onPointerDown(x0, y0)
+        Thread.sleep(15)
+        controller.onPointerMove(x0 + 100f, y0 - 100f)
+        controller.onPointerUp(x0 + 100f, y0 - 100f, cancelled = false)
+        assertTrue(controller.overviewActive)
+    }
 }

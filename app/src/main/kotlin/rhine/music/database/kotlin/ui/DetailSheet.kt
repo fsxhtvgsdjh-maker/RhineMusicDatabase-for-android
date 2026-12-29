@@ -129,6 +129,7 @@ fun DetailSheet(
     inCurrentPlaylist: Boolean = false,
     /** 横屏宽屏「同专辑曲目」标签页用：当前栏曲目与点击回调。 */
     wideTracks: List<MusicTrack> = emptyList(),
+    footerSession: String = "RHINE LAB",
     onWideTrackClick: ((Int) -> Unit)? = null,
     onSongPanelTop: (Float) -> Unit,
     modifier: Modifier = Modifier,
@@ -165,6 +166,7 @@ fun DetailSheet(
             inCurrentPlaylist = inCurrentPlaylist,
             canRemoveFromPlaylist = canRemoveFromPlaylist,
             wideTracks = wideTracks,
+            footerSession = footerSession,
             onClose = onClose,
             onTogglePlay = onTogglePlay,
             onPrev = onPrev,

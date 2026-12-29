@@ -75,8 +75,11 @@ class OpticalArchiveRenderer(
     var motionResolutionPercent: Int
         get() = motionResolutionPercentState
         set(value) {
-            motionResolutionPercentState = value.coerceIn(40, 90)
-            requestRedraw()
+            val next = value.coerceIn(40, 90)
+            if (motionResolutionPercentState != next) {
+                motionResolutionPercentState = next
+                requestRedraw()
+            }
         }
 
     /** 触发一次重绘：封面是异步到达的，不触发就会出现「封面不刷新」。 */
@@ -96,8 +99,10 @@ class OpticalArchiveRenderer(
     var renderScalePercent: Int
         get() = renderScalePercentState
         set(value) {
-            renderScalePercentState = value
-            requestRedraw()
+            if (renderScalePercentState != value) {
+                renderScalePercentState = value
+                requestRedraw()
+            }
         }
 
     @Volatile
@@ -107,8 +112,10 @@ class OpticalArchiveRenderer(
     var aaMode: AaMode
         get() = aaModeState
         set(value) {
-            aaModeState = value
-            requestRedraw()
+            if (aaModeState != value) {
+                aaModeState = value
+                requestRedraw()
+            }
         }
 
     @Volatile
@@ -118,8 +125,10 @@ class OpticalArchiveRenderer(
     var aaScalePercent: Int
         get() = aaScalePercentState
         set(value) {
-            aaScalePercentState = value
-            requestRedraw()
+            if (aaScalePercentState != value) {
+                aaScalePercentState = value
+                requestRedraw()
+            }
         }
 
     @Volatile
@@ -129,8 +138,10 @@ class OpticalArchiveRenderer(
     var fsrSharpnessPercent: Int
         get() = fsrSharpnessPercentState
         set(value) {
-            fsrSharpnessPercentState = value
-            requestRedraw()
+            if (fsrSharpnessPercentState != value) {
+                fsrSharpnessPercentState = value
+                requestRedraw()
+            }
         }
 
     @Volatile
@@ -142,8 +153,10 @@ class OpticalArchiveRenderer(
     var profilingEnabled: Boolean
         get() = profilingEnabledState
         set(value) {
-            profilingEnabledState = value
-            requestRedraw()
+            if (profilingEnabledState != value) {
+                profilingEnabledState = value
+                requestRedraw()
+            }
         }
 
     /** 最近一次剖析汇总，供界面读取。 */
@@ -168,8 +181,10 @@ class OpticalArchiveRenderer(
     var glassTheme: Boolean
         get() = glassThemeState
         set(value) {
-            glassThemeState = value
-            requestRedraw()
+            if (glassThemeState != value) {
+                glassThemeState = value
+                requestRedraw()
+            }
         }
 
     @Volatile
@@ -182,8 +197,10 @@ class OpticalArchiveRenderer(
     var glassBoxOpacity: Float
         get() = glassBoxOpacityState
         set(value) {
-            glassBoxOpacityState = value
-            requestRedraw()
+            if (glassBoxOpacityState != value) {
+                glassBoxOpacityState = value
+                requestRedraw()
+            }
         }
 
     @Volatile
@@ -193,8 +210,10 @@ class OpticalArchiveRenderer(
     var archiveMaskAlpha: Float
         get() = archiveMaskAlphaState
         set(value) {
-            archiveMaskAlphaState = value
-            requestRedraw()
+            if (archiveMaskAlphaState != value) {
+                archiveMaskAlphaState = value
+                requestRedraw()
+            }
         }
 
     @Volatile
@@ -204,8 +223,28 @@ class OpticalArchiveRenderer(
     var vsyncEnabled: Boolean
         get() = vsyncEnabledState
         set(value) {
-            vsyncEnabledState = value
-            requestRedraw()
+            if (vsyncEnabledState != value) {
+                vsyncEnabledState = value
+                requestRedraw()
+            }
+        }
+
+    @Volatile
+    private var renderPausedState: Boolean = false
+
+    @Volatile
+    private var resetFpsWindow: Boolean = false
+
+    /** 场景被不透明上层页面完全覆盖时暂停续帧（不销毁 EGL 上下文）。 */
+    var renderPaused: Boolean
+        get() = renderPausedState
+        set(value) {
+            if (renderPausedState != value) {
+                renderPausedState = value
+                if (!value) {
+                    resetFpsWindow = true
+                }
+            }
         }
 
     private var appliedVsync: Boolean? = null
@@ -504,6 +543,7 @@ class OpticalArchiveRenderer(
      */
     val currentFps: Int
         get() {
+            if (renderPausedState && !autoBenchmarkActive) return 0
             val last = lastFrameAtNs
             if (last == 0L) return 0
             return if (System.nanoTime() - last > 1_000_000_000L) 0 else fpsValue
@@ -989,9 +1029,14 @@ class OpticalArchiveRenderer(
             }
         }
 
+        val now = System.nanoTime()
+        if (resetFpsWindow) {
+            resetFpsWindow = false
+            fpsFrames = 0
+            fpsTimerNs = now
+        }
         fpsFrames++
         renderedFrameCount++
-        val now = System.nanoTime()
         lastFrameAtNs = now
         if (now - fpsTimerNs >= 500_000_000L) {
             fpsValue = ((fpsFrames * 1_000_000_000.0) / (now - fpsTimerNs)).toInt()
@@ -999,9 +1044,9 @@ class OpticalArchiveRenderer(
             fpsTimerNs = now
         }
 
-        // 场景还在动就继续要下一帧；完全静止时不再请求，视图进入 0 FPS。
+        // 场景还在动且未被上层不透明界面覆盖时才继续要下一帧；静止或被覆盖时进入 0 FPS。
         // 首次启动自动画质检测期间强制持续出帧以采样帧率。
-        if (controller.needsFrame() || autoBenchmarkActive) {
+        if ((!renderPausedState && controller.needsFrame()) || autoBenchmarkActive) {
             requestRedraw()
         }
     }

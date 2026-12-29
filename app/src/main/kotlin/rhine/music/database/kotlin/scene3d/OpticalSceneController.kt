@@ -279,8 +279,10 @@ class OpticalSceneController {
     var isPlaying: Boolean
         get() = isPlayingState
         set(value) {
-            isPlayingState = value
-            requestInvalidate()
+            if (isPlayingState != value) {
+                isPlayingState = value
+                requestInvalidate()
+            }
         }
 
     @Volatile
@@ -290,8 +292,10 @@ class OpticalSceneController {
     var targetDarkTheme: Boolean
         get() = targetDarkThemeState
         set(value) {
-            targetDarkThemeState = value
-            requestInvalidate()
+            if (targetDarkThemeState != value) {
+                targetDarkThemeState = value
+                requestInvalidate()
+            }
         }
 
     @Volatile
@@ -321,8 +325,10 @@ class OpticalSceneController {
     var panelTopRatio: Float
         get() = panelTopRatioState
         set(value) {
-            panelTopRatioState = value
-            requestInvalidate()
+            if (panelTopRatioState != value) {
+                panelTopRatioState = value
+                requestInvalidate()
+            }
         }
 
     @Volatile
@@ -332,8 +338,10 @@ class OpticalSceneController {
     var detailScope: CdDetailScope
         get() = detailScopeState
         set(value) {
-            detailScopeState = value
-            requestInvalidate()
+            if (detailScopeState != value) {
+                detailScopeState = value
+                requestInvalidate()
+            }
         }
 
     @Volatile
@@ -343,8 +351,10 @@ class OpticalSceneController {
     var discRotationEnabled: Boolean
         get() = discRotationEnabledState
         set(value) {
-            discRotationEnabledState = value
-            requestInvalidate()
+            if (discRotationEnabledState != value) {
+                discRotationEnabledState = value
+                requestInvalidate()
+            }
         }
 
     @Volatile
@@ -354,8 +364,10 @@ class OpticalSceneController {
     var reducedMotion: Boolean
         get() = reducedMotionState
         set(value) {
-            reducedMotionState = value
-            requestInvalidate()
+            if (reducedMotionState != value) {
+                reducedMotionState = value
+                requestInvalidate()
+            }
         }
 
     @Volatile
@@ -365,8 +377,10 @@ class OpticalSceneController {
     var animationSpeed: Float
         get() = animationSpeedState
         set(value) {
-            animationSpeedState = value
-            requestInvalidate()
+            if (animationSpeedState != value) {
+                animationSpeedState = value
+                requestInvalidate()
+            }
         }
 
     @Volatile
@@ -376,8 +390,10 @@ class OpticalSceneController {
     var cdRotationSpeed: Float
         get() = cdRotationSpeedState
         set(value) {
-            cdRotationSpeedState = value
-            requestInvalidate()
+            if (cdRotationSpeedState != value) {
+                cdRotationSpeedState = value
+                requestInvalidate()
+            }
         }
 
     // ------------------------------------------------------------------
@@ -873,6 +889,9 @@ class OpticalSceneController {
     /** 长按 3D 场景触发「切换专辑」：宿主接管后加载具体歌单列表，而不是直接展开栏位俯瞰。 */
     var onOverviewHold: (() -> Unit)? = null
 
+    /** 俯瞰态单击已选中的 3D 排位时触发：宿主可直接确认进入该歌单/专辑。 */
+    var onOverviewTappedSelected: (() -> Unit)? = null
+
     private var overviewTarget = false
     private var overview = 0.0
     private var overviewPlaylists = true
@@ -894,6 +913,9 @@ class OpticalSceneController {
     private var overviewLastX = 0f
     private var overviewLastY = 0f
     private var overviewDragIndex = 0.0
+    private val overviewDragSamples = ArrayDeque<Pair<Long, Double>>()
+    private var overviewLastMotionMs = Long.MIN_VALUE / 2
+    private var overviewLastTravelDir = 0f
     private var pressDownTimeMs = 0L
     private var lastWidth = 1
     private var lastHeight = 1
@@ -1533,6 +1555,10 @@ class OpticalSceneController {
                 overviewLastX = x
                 overviewLastY = y
                 overviewDragIndex = overviewIndex.toDouble()
+                overviewDragSamples.clear()
+                overviewLastMotionMs = Long.MIN_VALUE / 2
+                overviewLastTravelDir = 0f
+                overviewDragSamples.add(nowMs() to overviewDragIndex)
                 lastInteraction = simTimeSec
                 requestInvalidate()
                 return@synchronized
@@ -1578,7 +1604,23 @@ class OpticalSceneController {
                     val travel = (dx * basis[0] + dy * basis[1]) / basis[2]
                     if (abs(travel) > 1e-6f) {
                         overviewDragIndex -= travel
-                        recordArchiveScrollLocked(travel.toDouble(), nowMs())
+                        val now = nowMs()
+                        if (overviewLastTravelDir != 0f && travel * overviewLastTravelDir < 0f) {
+                            val keep = overviewDragSamples.lastOrNull()
+                            overviewDragSamples.clear()
+                            if (keep != null) overviewDragSamples.add(keep)
+                        }
+                        overviewLastTravelDir = travel
+                        overviewLastMotionMs = now
+                        if (overviewDragSamples.lastOrNull()?.first == now) {
+                            overviewDragSamples.removeLast()
+                        }
+                        overviewDragSamples.add(now to overviewDragIndex)
+                        while (overviewDragSamples.isNotEmpty() && now - overviewDragSamples.first().first > VELOCITY_WINDOW_MS) {
+                            overviewDragSamples.removeFirst()
+                        }
+                        while (overviewDragSamples.size > 32) overviewDragSamples.removeFirst()
+                        recordArchiveScrollLocked(travel.toDouble(), now)
                         val rounded = Math.round(overviewDragIndex).toInt()
                         if (rounded != overviewIndex) previewOverviewIndexLocked(rounded)
                     }
@@ -1608,6 +1650,7 @@ class OpticalSceneController {
 
     fun onPointerUp(x: Float, y: Float, cancelled: Boolean) {
         var tap: Pair<String, Int>? = null
+        var confirmOverviewTap = false
         synchronized(lock) {
             if (!captured) return@synchronized
             if (overviewDragActive) {
@@ -1617,6 +1660,33 @@ class OpticalSceneController {
                 inspecting = false
                 holding = false
                 moved = false
+                if (!cancelled && overviewOrder.isNotEmpty()) {
+                    if (!overviewMoved) {
+                        val hit = pickLocked(x, y)
+                        if (hit != null) {
+                            if (hit.lane == actorLane) {
+                                confirmOverviewTap = true
+                            } else {
+                                previewOverviewIndexLocked(overviewIndex + (hit.lane - actorLane))
+                            }
+                        }
+                    } else if (!reducedMotion && overviewDragSamples.size >= 2 &&
+                        nowMs() - overviewLastMotionMs <= RELEASE_IDLE_MS
+                    ) {
+                        val first = overviewDragSamples.first()
+                        val last = overviewDragSamples.last()
+                        val dt = last.first - first.first
+                        if (dt >= 8L) {
+                            val velocity = (last.second - first.second) * 1000.0 / dt
+                            if (abs(velocity) >= 2.2) {
+                                val flingSteps = Math.round(velocity / 4.2).toInt().coerceIn(-5, 5)
+                                if (flingSteps != 0) previewOverviewIndexLocked(overviewIndex + flingSteps)
+                            }
+                        }
+                    }
+                }
+                overviewDragSamples.clear()
+                overviewMoved = false
                 requestInvalidate()
                 return@synchronized
             }
@@ -1644,6 +1714,7 @@ class OpticalSceneController {
             resetPointerLocked(stopMomentum = false)
         }
         tap?.let { onCellTapped?.invoke(it.first, it.second) }
+        if (confirmOverviewTap) onOverviewTappedSelected?.invoke()
         requestInvalidate()
     }
 
@@ -2686,7 +2757,7 @@ class OpticalSceneController {
 
     /** 屏幕点拾取：反投影射线与可见实例 + 主体 + 归位卡片的包围盒求最近交点。 */
     private fun pickLocked(x: Float, y: Float): CellCoord? {
-        if (columns.isEmpty()) return null
+        if (columns.isEmpty() && overviewTempColumns.isNullOrEmpty()) return null
         val inverse = (lastProjection * lastView).inverse()
         val direction = (
             inverse.transformPoint(

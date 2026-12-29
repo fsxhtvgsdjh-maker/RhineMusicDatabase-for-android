@@ -175,7 +175,9 @@ Qt 实现收在 `legacy-qt/`，**当前布局下无法直接构建**：`CMakeLis
 - **新增横竖屏「自动旋转」开关并遵循系统旋转锁**：清单方向由 `fullSensor` 改为 `user`，并在 设置 → 05 终端偏好 新增「自动旋转」开关（默认「开启（跟随系统）」）：开启时使用 `SCREEN_ORIENTATION_USER`（系统开启自动旋转时横竖屏自动切换，系统关闭自动旋转时保持不旋转）；关闭时使用 `SCREEN_ORIENTATION_PORTRAIT` 锁定竖屏并持久化至冷启动。
 - **3D 场景与 OpenGL ES 渲染热路径优化**：消除 `OpticalSceneController` 每帧 `ArrayList<Float>` 装箱与冗余 `Vec3`/`HashSet` 分配；`OpticalArchiveRenderer` 缓存后处理 uniform location 与 VAO 实例 VBO 绑定状态，启动与 GL 创建跳过 KeyStore 解密直读设置，非 TAA 帧跳过重复矩阵求逆，重复封面跳过平均色采样。
 - **本地音频导入校验与封面/头像内存优化**：修复 `importOne` 未校验音轨的问题（拒绝无音轨纯视频与损坏文件）；导入曲目扫描增加元数据缓存避免重复解封装；本地内嵌封面 / 专辑图按 512px、评论头像按 128px 降采样；资料库封面 LRU 扩至 24、并发取图去重，选择专辑俯瞰复用封面缓存。
-- 单元测试 192 项通过；MuMu 12（Android 12）冒烟与回归测试通过。
+- **3D 场景遮挡自动暂停渲染**：修复进入设置 / 发现 / 搜索 / 队列 / 非玻璃竖屏歌词等全屏页面后 3D 仍在后台满帧渲染，以及 `SideEffect` / 未守卫 setter 触发自激重绘的问题（遮挡态稳态 `0 FPS`，保留 EGL 上下文切回零黑屏；同步消除设置页 `getPackageInfo` 重复 Binder IPC，显著提升设置页滚动帧率）。
+- **横屏与俯瞰视角 UI / 交互优化**：俯瞰支持单击 3D 排位切换/确认与快滑惯性翻排，切换自动预取邻排封面；竖屏未选中排收为紧凑单行胶囊、选中排置顶加实底与琥珀边框避免遮挡，底部新增 `↑ / ↓` 与安全区「确认 →」；横屏 `WideArchiveHud` 全比例防重叠、`WideDetailSheet` 动态播放态 + 完整可滚曲目/百科 + 左右切歌 + 真实平台底栏、`WideModalBox` 透明主题圆角裁剪与增高、`WidePlayerBar` 进度条热区加倍与 USB DAC 输出状态联动。
+- 单元测试 196 项通过；MuMu 12（Android 12）冒烟、遮挡 0 FPS 与竖屏俯瞰回归测试通过。
 - 兼容 V4.1 的全部内容（见下）。
 
 ### `V4.1`

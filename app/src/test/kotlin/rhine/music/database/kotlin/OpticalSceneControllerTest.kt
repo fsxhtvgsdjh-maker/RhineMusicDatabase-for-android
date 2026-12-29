@@ -10,7 +10,9 @@ import rhine.music.database.kotlin.protocol.CdDetailScope
 import rhine.music.database.kotlin.scene3d.OpticalSceneController
 import rhine.music.database.kotlin.scene3d.SceneColumnSpec
 import rhine.music.database.kotlin.scene3d.Vec3
+import rhine.music.database.kotlin.scene3d.isArchiveSceneOccluded
 import rhine.music.database.kotlin.ui.BootTimeline
+import rhine.music.database.kotlin.ui.MainNavTab
 import kotlin.math.abs
 
 class OpticalSceneControllerTest {
@@ -434,5 +436,89 @@ class OpticalSceneControllerTest {
         assertInvalidated("onPointerMove") { controller.onPointerMove(730f, 1280f) }
         assertInvalidated("onPointerUp") { controller.onPointerUp(730f, 1280f, cancelled = false) }
         assertInvalidated("onPointerCancel") { controller.onPointerCancel() }
+    }
+
+    @Test
+    fun unchangedPropertySettersDoNotTriggerInvalidate() {
+        val controller = controllerWith("a" to 30)
+        var count = 0
+        controller.onInvalidate = { count++ }
+
+        controller.isPlaying = false
+        controller.targetDarkTheme = true
+        controller.panelTopRatio = 0.51f
+        controller.detailScope = CdDetailScope.EXTENDED
+        controller.discRotationEnabled = true
+        controller.reducedMotion = false
+        controller.animationSpeed = 1f
+        controller.cdRotationSpeed = 1f
+        assertEquals("写入相同值不应触发重绘", 0, count)
+
+        controller.isPlaying = true
+        assertEquals(1, count)
+        controller.isPlaying = true
+        assertEquals("重复写入相同值不应再次触发重绘", 1, count)
+    }
+
+    @Test
+    fun archiveSceneOcclusionPolicyCoversOpaquePagesAndPreservesVisible3d() {
+        fun occluded(
+            wideNow: Boolean = false,
+            isGlassTheme: Boolean = false,
+            activeNavTab: MainNavTab = MainNavTab.ARCHIVE,
+            showInitOverlay: Boolean = false,
+            showQueue: Boolean = false,
+            showLyricsPage: Boolean = false,
+            showCachedPage: Boolean = false,
+            showComments: Boolean = false,
+            showPlaylistManager: Boolean = false,
+            hasPlaylistPicker: Boolean = false,
+            hasArtistOverlay: Boolean = false,
+            hasAlbumOverlay: Boolean = false,
+            showPlatformPicker: Boolean = false,
+            showLoginOverlay: Boolean = false,
+            collectionOverviewActive: Boolean = false,
+            detailUiProgress: Float = 0f,
+        ) = isArchiveSceneOccluded(
+            wideNow = wideNow,
+            isGlassTheme = isGlassTheme,
+            activeNavTab = activeNavTab,
+            showInitOverlay = showInitOverlay,
+            showQueue = showQueue,
+            showLyricsPage = showLyricsPage,
+            showCachedPage = showCachedPage,
+            showComments = showComments,
+            showPlaylistManager = showPlaylistManager,
+            hasPlaylistPicker = hasPlaylistPicker,
+            hasArtistOverlay = hasArtistOverlay,
+            hasAlbumOverlay = hasAlbumOverlay,
+            showPlatformPicker = showPlatformPicker,
+            showLoginOverlay = showLoginOverlay,
+            collectionOverviewActive = collectionOverviewActive,
+            detailUiProgress = detailUiProgress,
+        )
+
+        assertTrue(occluded(activeNavTab = MainNavTab.SETTINGS))
+        assertTrue(occluded(activeNavTab = MainNavTab.DISCOVER))
+        assertTrue(occluded(activeNavTab = MainNavTab.SEARCH))
+        assertFalse(occluded(activeNavTab = MainNavTab.ARCHIVE))
+        assertFalse(occluded(activeNavTab = MainNavTab.SETTINGS, detailUiProgress = 0.5f))
+        assertFalse(occluded(activeNavTab = MainNavTab.SETTINGS, collectionOverviewActive = true))
+
+        assertTrue(occluded(showLyricsPage = true, isGlassTheme = false))
+        assertFalse(occluded(showLyricsPage = true, isGlassTheme = true))
+
+        assertFalse(occluded(wideNow = true, activeNavTab = MainNavTab.SETTINGS))
+        assertFalse(occluded(wideNow = true, activeNavTab = MainNavTab.DISCOVER))
+        assertFalse(occluded(wideNow = true, activeNavTab = MainNavTab.SEARCH))
+        assertFalse(occluded(wideNow = true, showLyricsPage = true))
+        assertTrue(occluded(wideNow = true, showQueue = true))
+
+        assertFalse(occluded(showInitOverlay = true, activeNavTab = MainNavTab.SETTINGS))
+        assertTrue(occluded(showCachedPage = true))
+        assertTrue(occluded(showComments = true))
+        assertTrue(occluded(showPlaylistManager = true))
+        assertTrue(occluded(hasArtistOverlay = true))
+        assertTrue(occluded(hasAlbumOverlay = true))
     }
 }

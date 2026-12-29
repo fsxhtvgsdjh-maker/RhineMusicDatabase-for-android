@@ -38,8 +38,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -186,7 +186,7 @@ fun DiscoverScreen(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.paper),
+            .background(if (wideModal != null && colors.isGlass) Color.Transparent else colors.paper),
     ) {
         val m = DiscoverMetrics(maxWidth.value / 393f * LocalUiScale.current)
         val grid = selectedTab == "playlists" && entries.isNotEmpty() && !categoryPicker

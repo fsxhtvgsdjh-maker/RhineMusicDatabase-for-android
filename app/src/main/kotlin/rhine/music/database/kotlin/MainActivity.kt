@@ -149,6 +149,7 @@ import rhine.music.database.kotlin.protocol.ThemeMode
 import rhine.music.database.kotlin.scene3d.AutoQuality
 import rhine.music.database.kotlin.scene3d.AutoQualityPreset
 import rhine.music.database.kotlin.scene3d.OpticalArchiveGlView
+import rhine.music.database.kotlin.scene3d.isArchiveSceneOccluded
 import rhine.music.database.kotlin.scene3d.OpticalSceneController
 import rhine.music.database.kotlin.scene3d.SceneColumnSpec
 import rhine.music.database.kotlin.ui.AlbumOverlay
@@ -686,7 +687,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         controller.setThemeDark(effectiveDark)
     }
 
-    SideEffect {
+    LaunchedEffect(settings, glViewRef) {
         controller.detailScope = settings.cdDetailScope
         controller.discRotationEnabled = settings.discRotation
         controller.reducedMotion = settings.motionMode == MotionMode.REDUCED
@@ -1736,6 +1737,25 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         openCollectionEntry(entry)
     }
 
+    fun confirmArchiveOverview(columnKey: String, trackIndex: Int) {
+        archiveOverviewActive = false
+        val tab = visibleArchiveTabs.firstOrNull {
+            "tab:${settings.platform.id}:${it.key}" == columnKey
+        }
+        if (tab != null) {
+            activeArchiveKey = tab.key
+            when {
+                tab.dataSource == "current_playlist" -> Unit
+                tab.dataSource == "my_playlists" && settings.playlistContext -> Unit
+                searchSlotIsResults -> closeCustomColumn()
+                else -> parkCustomColumn()
+            }
+            val count = tracksForTab(tab).size
+            selectedIdx = trackIndex.coerceIn(0, (count - 1).coerceAtLeast(0))
+        }
+        uiSounds.playSurfaceOpen()
+    }
+
     /**
      * 「切换专辑」俯瞰的数据源：把目录展开成具体歌单（我的 / 收藏 / 私人雷达），
      * 直接显示「云村村民…」这类歌单名，而不是「雷达歌单」「我的收藏」这类目录名。
@@ -1792,10 +1812,12 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 return@launch
             }
             settingsBanner = ""
-            // 离线或没有歌单目录时退回资料库栏位俯瞰（旧行为）。
-            if (wideNow && controller.openOverview()) {
+            // 离线或没有歌单目录时退回资料库栏位俯瞰（竖屏与横屏统一启用）。
+            if (controller.openOverview()) {
                 archiveOverviewActive = true
                 uiSounds.playSurfaceOpen()
+            } else {
+                settingsBanner = "当前可切换的歌单不足 2 个"
             }
         }
     }
@@ -1820,23 +1842,29 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             val key = controller.overviewSelectedKey()
             if (key != null && key != lastKey) {
                 lastKey = key
-                val entry = state.entries.firstOrNull { "overview:${it.key}" == key }
-                if (entry != null) {
-                    val coverId = controller.coverId(key, 0)
-                    if (coverId >= 0) {
-                        glViewRef?.renderer?.setLabelForId(
-                            coverId,
-                            entry.title,
-                            entry.artist.ifBlank { entry.kind.fallback },
-                            "MUSIC",
-                            entry.key,
-                        )
-                        val url = entry.coverUrl
-                        if (url.isNotBlank()) {
-                            val ovKey = "ov:$url"
-                            val bmp = coverCache.get(ovKey)?.takeIf { !it.isRecycled }
-                                ?: downloadCoverBitmap(coverHttp, url, 512)?.also { coverCache.put(ovKey, it) }
-                            if (bmp != null) glViewRef?.renderer?.setCoverForId(coverId, bmp)
+                val centerIdx = state.entries.indexOfFirst { "overview:${it.key}" == key }
+                if (centerIdx >= 0) {
+                    val indices = listOf(centerIdx, centerIdx - 1, centerIdx + 1)
+                        .filter { it in state.entries.indices }
+                    for (idx in indices) {
+                        val entry = state.entries[idx]
+                        val entryKey = "overview:${entry.key}"
+                        val coverId = controller.coverId(entryKey, 0)
+                        if (coverId >= 0) {
+                            glViewRef?.renderer?.setLabelForId(
+                                coverId,
+                                entry.title,
+                                entry.artist.ifBlank { entry.kind.fallback },
+                                "MUSIC",
+                                entry.key,
+                            )
+                            val url = entry.coverUrl
+                            if (url.isNotBlank()) {
+                                val ovKey = "ov:$url"
+                                val bmp = coverCache.get(ovKey)?.takeIf { !it.isRecycled }
+                                    ?: downloadCoverBitmap(coverHttp, url, 512)?.also { coverCache.put(ovKey, it) }
+                                if (bmp != null) glViewRef?.renderer?.setCoverForId(coverId, bmp)
+                            }
                         }
                     }
                 }
@@ -2712,6 +2740,18 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         controller.onOverviewHold = {
             mainHandler.post { openArchiveCollectionOverview() }
         }
+        controller.onOverviewTappedSelected = {
+            mainHandler.post {
+                val confirmed = controller.confirmOverview()
+                if (confirmed != null) {
+                    if (collectionOverview != null) {
+                        confirmCollectionOverview(confirmed.columnKey, confirmed.trackIndex)
+                    } else if (archiveOverviewActive) {
+                        confirmArchiveOverview(confirmed.columnKey, confirmed.trackIndex)
+                    }
+                }
+            }
+        }
         onDispose {
             audioPlayer.release()
             uiSounds.release()
@@ -2994,8 +3034,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         }
     }
 
-    LaunchedEffect(isDetail, showLyricsPage, wideNow, activeNavTab) {
-        if (archiveOverviewActive && (isDetail || showLyricsPage || !wideNow || activeNavTab != MainNavTab.ARCHIVE)) {
+    LaunchedEffect(isDetail, showLyricsPage, activeNavTab) {
+        if (archiveOverviewActive && (isDetail || showLyricsPage || activeNavTab != MainNavTab.ARCHIVE)) {
             archiveOverviewActive = false
             controller.cancelOverview()
         }
@@ -3075,6 +3115,28 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         }
     }
 
+    val sceneOccluded = isArchiveSceneOccluded(
+        wideNow = wideNow,
+        isGlassTheme = settings.archiveTheme == ArchiveTheme.GLASS,
+        activeNavTab = activeNavTab,
+        showInitOverlay = showInitOverlay,
+        showQueue = showQueue,
+        showLyricsPage = showLyricsPage,
+        showCachedPage = showCachedPage,
+        showComments = showComments,
+        showPlaylistManager = showPlaylistManager,
+        hasPlaylistPicker = playlistPickerTrack != null,
+        hasArtistOverlay = artistOverlay != null,
+        hasAlbumOverlay = albumOverlay != null,
+        showPlatformPicker = showPlatformPicker,
+        showLoginOverlay = showLoginOverlay,
+        collectionOverviewActive = collectionOverview != null,
+        detailUiProgress = detailUiProgress,
+    )
+    LaunchedEffect(sceneOccluded) {
+        if (sceneOccluded) fps = 0
+    }
+
     /** 歌词页单独成一个 composable：RhineDatabaseApp 的字节码已逼近 JVM 单方法上限。 */
     @Composable
     fun LyricsSection() {
@@ -3112,9 +3174,13 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         AndroidView(
             factory = { ctx ->
                 OpticalArchiveGlView(ctx, controller).also {
+                    it.sceneOccluded = sceneOccluded
                     glViewRef = it
                     (ctx as? MainActivity)?.attachArchiveGlView(it)
                 }
+            },
+            update = { view ->
+                view.sceneOccluded = sceneOccluded
             },
             modifier = Modifier.fillMaxSize(),
         )
@@ -3154,8 +3220,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             }
         }
 
-        if (collectionOverview != null) {
-            val overview = collectionOverview!!
+        if (collectionOverview != null || (archiveOverviewActive && wideStage == null)) {
+            val overview = collectionOverview
             if (wideStage != null) {
                 WideOverviewHud(
                     colors = colors,
@@ -3166,19 +3232,35 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     onConfirm = { key, idx -> confirmCollectionOverview(key, idx) },
                 )
             } else {
-                // 竖屏俯瞰与横屏同版式：3D 标签 + 歌单/专辑筛选 + 确认，底部保留播放条。
+                // 竖屏俯瞰与横屏同版式：3D 标签 + 歌单/专辑筛选 + 安全区底栏（避开底部播放条与导航）。
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val unitDp = if (maxHeight.value > 0f) maxHeight.value / 1080f else 0f
                     val portraitStage = if (unitDp > 0f) WideStage(unitDp, maxWidth.value / unitDp) else null
+                    val bottomSafeUnits = if (unitDp > 0f) 170f / unitDp else 240f
                     if (portraitStage != null) {
                         WideOverviewHud(
                             colors = colors,
                             fonts = fonts,
                             stage = portraitStage,
                             controller = controller,
-                            onCancel = { cancelCollectionOverview() },
-                            onConfirm = { key, idx -> confirmCollectionOverview(key, idx) },
+                            onCancel = {
+                                if (overview != null) {
+                                    cancelCollectionOverview()
+                                } else {
+                                    archiveOverviewActive = false
+                                    controller.cancelOverview()
+                                    uiSounds.playSurfaceClose()
+                                }
+                            },
+                            onConfirm = { key, idx ->
+                                if (overview != null) {
+                                    confirmCollectionOverview(key, idx)
+                                } else {
+                                    confirmArchiveOverview(key, idx)
+                                }
+                            },
                             portrait = true,
+                            bottomSafeUnits = bottomSafeUnits,
                         )
                     }
                     Column(modifier = Modifier.fillMaxSize()) {
@@ -3190,16 +3272,18 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                             onDetailTargetPlaying = { value -> detailTargetPlaying = value },
                             onAlignArchiveToPlaying = { alignArchiveToPlaying() },
                             onIsDetail = { value ->
-                                if (value && collectionOverview != null) {
+                                if (value && (collectionOverview != null || archiveOverviewActive)) {
                                     collectionOverview = null
+                                    archiveOverviewActive = false
                                     controller.cancelOverview()
                                 }
                                 isDetail = value
                             },
                             onShowQueue = { showQueue = true },
                             onActiveNavTab = { tab ->
-                                if (overview.sourceTab != null) discoverStartTab = overview.sourceTab
+                                if (overview?.sourceTab != null) discoverStartTab = overview.sourceTab
                                 collectionOverview = null
+                                archiveOverviewActive = false
                                 controller.cancelOverview()
                                 activeNavTab = tab
                             },
@@ -3211,7 +3295,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             }
         }
 
-        if (collectionOverview == null && !(showLyricsPage && !wideNow) && detailUiProgress < 0.999f) {
+        if (collectionOverview == null && !(archiveOverviewActive && wideStage == null) && !(showLyricsPage && !wideNow) && detailUiProgress < 0.999f) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -3253,22 +3337,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                                         uiSounds.playSurfaceClose()
                                     },
                                     onOverviewConfirm = { columnKey, trackIndex ->
-                                        archiveOverviewActive = false
-                                        val tab = visibleArchiveTabs.firstOrNull {
-                                            "tab:${settings.platform.id}:${it.key}" == columnKey
-                                        }
-                                        if (tab != null) {
-                                            activeArchiveKey = tab.key
-                                            when {
-                                                tab.dataSource == "current_playlist" -> Unit
-                                                tab.dataSource == "my_playlists" && settings.playlistContext -> Unit
-                                                searchSlotIsResults -> closeCustomColumn()
-                                                else -> parkCustomColumn()
-                                            }
-                                            val count = tracksForTab(tab).size
-                                            selectedIdx = trackIndex.coerceIn(0, (count - 1).coerceAtLeast(0))
-                                        }
-                                        uiSounds.playSurfaceOpen()
+                                        confirmArchiveOverview(columnKey, trackIndex)
                                     },
                                 )
                             }
@@ -3727,6 +3796,7 @@ private fun DetailHudHost(
         inCurrentPlaylist = inCurrentPlaylist,
         playlistFailEvents = playlistFailEvents,
         wideTracks = archiveTracks,
+        footerSession = settings.platform.displayName,
         onWideTrackClick = { idx -> onLoadAndPlayTrackIn(idx, true, archiveTracks) },
         onSongPanelTop = { ratio -> controller.panelTopRatio = ratio },
     )
@@ -4413,10 +4483,12 @@ private fun SettingsTabHost(
     wideModal: WideModalInfo? = null,
 ) {
     val renderScaleSteps = listOf(50, 60, 75, 85, 90, 100)
-    val versionName = runCatching {
-        @Suppress("DEPRECATION")
-        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "V1.4"
-    }.getOrDefault("V1.1.8")
+    val versionName = remember(context) {
+        runCatching {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "V1.4"
+        }.getOrDefault("V1.1.8")
+    }
     SettingsScreen(
         colors = colors,
         fonts = fonts,

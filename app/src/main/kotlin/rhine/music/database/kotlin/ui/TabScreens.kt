@@ -1153,7 +1153,7 @@ fun SearchScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.paper),
+            .background(if (wideModal != null && colors.isGlass) Color.Transparent else colors.paper),
     ) {
         if (wideModal == null) TerminalPageHeader(
             colors = colors,
@@ -1715,7 +1715,7 @@ fun SettingsScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.paper),
+            .background(if (wideModal != null && colors.isGlass) Color.Transparent else colors.paper),
     ) {
         if (wideModal == null) TerminalPageHeader(
             colors = colors,

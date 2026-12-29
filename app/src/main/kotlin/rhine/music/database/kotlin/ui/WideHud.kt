@@ -12,9 +12,16 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import kotlinx.coroutines.delay
+import rhine.music.database.kotlin.audio.RhineMediaService
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -47,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import rhine.music.database.kotlin.protocol.MusicTrack
 import rhine.music.database.kotlin.scene3d.OpticalSceneController
 import rhine.music.database.kotlin.scene3d.OverviewUiState
@@ -119,6 +127,9 @@ fun WideFlatButton(
     u: Float,
     color: Color = colors.ink,
     family: FontFamily? = null,
+    centered: Boolean = false,
+    maxLines: Int = 1,
+    lineHeight: Float = 0f,
     onClick: () -> Unit,
 ) {
     val density = LocalDensity.current
@@ -131,14 +142,16 @@ fun WideFlatButton(
                 indication = null,
                 onClick = onClick,
             ),
-        contentAlignment = Alignment.CenterStart,
+        contentAlignment = if (centered) Alignment.Center else Alignment.CenterStart,
     ) {
         Text(
             text = label,
             color = color,
             fontFamily = family ?: fonts.demibold,
             fontSize = with(density) { (size * u).dp.toSp() },
-            maxLines = 1,
+            lineHeight = if (lineHeight > 0f) with(density) { (lineHeight * u).dp.toSp() } else TextUnit.Unspecified,
+            maxLines = maxLines,
+            softWrap = maxLines > 1,
             overflow = TextOverflow.Ellipsis,
         )
     }
@@ -250,10 +263,15 @@ fun WideArchiveHud(
 ) {
     val u = stage.unit
     val W = stage.width
-    val x = W - 789f
-    val fadeStart = x - 300f
-    val nav = W * 0.2625f
-    val col = W * 0.5234375f
+    val x = (W - 789f).coerceAtLeast(W * 0.50f)
+    val fadeStart = (x - 300f).coerceAtLeast(0f)
+    val nav = (W * 0.23f).coerceIn(265f, (x - 365f).coerceAtLeast(265f))
+    val overviewBtnW = 132f
+    val overviewBtnX = W - 59f - overviewBtnW
+    val col = x
+    val colNextX = overviewBtnX - 20f - 64f
+    val colTextX = col + 68f
+    val colTextW = (colNextX - colTextX - 8f).coerceAtLeast(120f)
     val total = tracks.size
     val hasSelection = total > 0 && tracks.getOrNull(selectedIdx) != null
     val maskAlpha = if (colors.isGlass) 0.72f else 0.88f
@@ -317,9 +335,9 @@ fun WideArchiveHud(
         )
         WideText("/", 141f, 925f, 32f, colors.muted, fonts, u)
         WideText("%02d".format(total), 172f, 932f, 22f, colors.muted, fonts, u, width = 80f)
-        WideFlatButton("↑", nav, 903f, 46f, 46f, 28f, colors, fonts, u) { onStepTrack(-1) }
+        WideFlatButton("↑", nav, 898f, 64f, 54f, 28f, colors, fonts, u, centered = true) { onStepTrack(-1) }
         for (index in 0..7) {
-            val tx = nav + 85f + index * 26f
+            val tx = nav + 76f + index * 26f
             val activeTick = hasSelection &&
                 ((selectedIdx.toFloat() / (total - 1).coerceAtLeast(1).toFloat()) * 7f).let { Math.round(it) } == index
             Box(
@@ -329,27 +347,27 @@ fun WideArchiveHud(
                     .background(colors.ink.copy(alpha = if (activeTick) 1f else 0.45f)),
             )
         }
-        WideFlatButton("↓", nav + 320f, 903f, 46f, 46f, 28f, colors, fonts, u) { onStepTrack(1) }
-        // 底部来源（栏）切换
-        WideFlatButton("←", col, 903f, 46f, 46f, 28f, colors, fonts, u) { stepTab(-1) }
+        WideFlatButton("↓", nav + 276f, 898f, 64f, 54f, 28f, colors, fonts, u, centered = true) { onStepTrack(1) }
+        // 底部来源（栏）切换（对齐右栏 x，保证从 4:3 到 21:9 均不重叠）
+        WideFlatButton("←", col, 898f, 64f, 54f, 28f, colors, fonts, u, centered = true) { stepTab(-1) }
         WideText(
             text = "COLLECTION %02d / %02d".format(activeTabIndex + 1, tabTitles.size.coerceAtLeast(1)),
-            x = col + 70f,
+            x = colTextX,
             y = 904f,
             size = 10f,
             color = colors.muted,
             fonts = fonts,
             u = u,
-            width = W - col - 360f,
+            width = colTextW,
         )
-        WideText(activeTabTitle, col + 70f, 925f, 15f, colors.ink, fonts, u, width = W - col - 470f)
-        WideFlatButton("→", col + 310f, 903f, 46f, 46f, 28f, colors, fonts, u) { stepTab(1) }
+        WideText(activeTabTitle, colTextX, 924f, 15f, colors.ink, fonts, u, width = colTextW)
+        WideFlatButton("→", colNextX, 898f, 64f, 54f, 28f, colors, fonts, u, centered = true) { stepTab(1) }
         WideActionButton(
             label = "切换专辑",
-            x = W - 59f - 132f,
-            y = 903f,
-            w = 132f,
-            h = 46f,
+            x = overviewBtnX,
+            y = 900f,
+            w = overviewBtnW,
+            h = 52f,
             colors = colors,
             fonts = fonts,
             u = u,
@@ -357,20 +375,29 @@ fun WideArchiveHud(
             centered = true,
             onClick = onOpenOverview,
         )
-        WideText("← → 切换来源 / ↑ ↓ 选曲 / 点击查看详情 · 长按 3D 场景切换专辑", nav, 850f, 12f, colors.muted, fonts, u, width = 720f)
+        WideText(
+            text = "拖动 3D 浏览 / 点按看详情 · 长按切换专辑",
+            x = nav,
+            y = 852f,
+            size = 12f,
+            color = colors.muted,
+            fonts = fonts,
+            u = u,
+            width = (x - nav - 24f).coerceAtLeast(240f),
+        )
         }
         // 底栏页脚
         Box(
             modifier = Modifier
-                .offset((59f * u).dp, (971f * u).dp)
+                .offset((59f * u).dp, (966f * u).dp)
                 .size((5f * u).dp)
                 .background(colors.amber),
         )
-        WideText(footerSession, 75f, 967f, 10f, colors.muted, fonts, u, width = 400f, tracking = 0.9f)
+        WideText(footerSession, 75f, 962f, 10f, colors.muted, fonts, u, width = 400f, tracking = 0.9f)
         WideText(
             text = "POWERED BY RHINE LAB",
             x = W - 320f,
-            y = 967f,
+            y = 962f,
             size = 10f,
             color = colors.ink,
             fonts = fonts,
@@ -390,14 +417,16 @@ fun WideArchiveHud(
             WideFlatButton(
                 label = selectedTitle.ifBlank { "—" },
                 x = x,
-                y = 509f,
+                y = 504f,
                 w = W - x - 59f,
-                h = 44f,
+                h = 86f,
                 size = 28f,
                 colors = colors,
                 fonts = fonts,
                 u = u,
                 family = fonts.bold,
+                maxLines = 2,
+                lineHeight = 36f,
                 onClick = onOpenDetail,
             )
             WideRule(x, 601f, W - x - 59f, colors.ink, 0.65f, u)
@@ -449,6 +478,9 @@ private fun WideOverviewChoice(
     colors: RhineColors,
     fonts: RhineFonts,
     u: Float,
+    w: Float = 108f,
+    h: Float = 44f,
+    fontSize: Float = 17f,
     onClick: () -> Unit,
 ) {
     val density = LocalDensity.current
@@ -456,7 +488,8 @@ private fun WideOverviewChoice(
     Box(
         modifier = Modifier
             .offset((x * u).dp, (y * u).dp)
-            .size((108f * u).dp, (44f * u).dp)
+            .size((w * u).dp, (h * u).dp)
+            .background(colors.paper.copy(alpha = if (checked) 0.72f else 0.44f))
             .border((1.4f * u).dp, border)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -469,7 +502,7 @@ private fun WideOverviewChoice(
             text = label,
             color = colors.ink,
             fontFamily = fonts.demibold,
-            fontSize = with(density) { (17f * u).dp.toSp() },
+            fontSize = with(density) { (fontSize * u).dp.toSp() },
             maxLines = 1,
         )
         if (checked) {
@@ -498,7 +531,7 @@ private fun WideOverviewChoice(
     }
 }
 
-/** 横屏「选择专辑」俯瞰 HUD（原项目 archiveOverviewHeader + 3D 歌单文字/编号标尺）。 */
+/** 横屏/竖屏统一「选择专辑」俯瞰 HUD（3D 歌单文字/编号标尺 + 安全区底栏）。 */
 @Composable
 fun WideOverviewHud(
     colors: RhineColors,
@@ -509,23 +542,35 @@ fun WideOverviewHud(
     onConfirm: (String, Int) -> Unit,
     /** 竖屏：字号与标签块收窄，只显示选中排上下各 2 排，其余版式与横屏一致。 */
     portrait: Boolean = false,
+    /** 竖屏底部安全区（设计单位），防止底部按钮被迷你播放条和导航栏遮挡。 */
+    bottomSafeUnits: Float = 0f,
 ) {
     val u = stage.unit
     val W = stage.width
     var ui by remember { mutableStateOf<OverviewUiState?>(null) }
     LaunchedEffect(controller) {
         while (true) {
-            ui = controller.overviewUiState()
-            withFrameNanos { }
+            val next = controller.overviewUiState()
+            if (next != ui) ui = next
+            if (next == null || controller.needsFrame()) {
+                withFrameNanos { }
+            } else {
+                delay(80L)
+            }
         }
     }
     val state = ui ?: return
-    val right = W - 59f
-    val top = 115.425f
-    val titleSize = if (portrait) 32f else 44f
-    val subtitleSize = if (portrait) 11f else 14f
+    val margin = if (portrait) 28f else 59f
+    val right = W - margin
+    val top = if (portrait) 108f else 115.425f
+    val chipW = if (portrait) 86f else 108f
+    val chipH = if (portrait) 38f else 44f
+    val chipGap = if (portrait) 10f else 12f
+    val chipFontSize = if (portrait) 14f else 17f
+    val titleSize = if (portrait) 30f else 44f
+    val subtitleSize = if (portrait) 10.5f else 14f
     val backSize = if (portrait) 16f else 20f
-    val confirmSize = if (portrait) 16f else 20f
+    val confirmSize = if (portrait) 15f else 20f
     val labelWidth = if (portrait) min(430f, W - 24f) else 660f
     val bigSize = if (portrait) 26f else 44f
     val bigWidth = if (portrait) 74f else 116f
@@ -534,12 +579,18 @@ fun WideOverviewHud(
     val countSize = if (portrait) 11f else 14f
     val labelHeight = if (portrait) 78f else 110f
     val blockX = bigWidth + (if (portrait) 8f else 12f)
+    val titleMaxW = (right - chipW * 2f - chipGap - margin - 12f).coerceAtLeast(120f)
+    val actionH = if (portrait) 48f else 54f
+    val actionY = if (portrait) (1080f - bottomSafeUnits - 64f).coerceIn(660f, 873f) else 873f
+    val stepW = if (portrait) 48f else 54f
+    val confirmW = if (portrait) 128f else 148f
+    val activePos = state.columns.indexOfFirst { it.selected }.let { if (it >= 0) it + 1 else 0 }
     fun confirmSelection() {
         val result = controller.confirmOverview()
         if (result != null) onConfirm(result.columnKey, result.trackIndex) else onCancel()
     }
     Box(modifier = Modifier.fillMaxSize()) {
-        // 顶部 / 底部轻遮罩，保证标题与角色文字在 3D 架位之上清晰可读。
+        // 顶部 / 底部轻遮罩，保证标题与控制按钮在 3D 架位之上清晰可读。
         Box(
             modifier = Modifier
                 .offset(0.dp, 0.dp)
@@ -551,23 +602,89 @@ fun WideOverviewHud(
                     ),
                 ),
         )
-        // 3D 歌单文字（对齐上游 ArchiveHudLabel）：AL / PL 编号 + 标题 + 分割线 + 曲目数，选中排整体转琥珀色。
+        Box(
+            modifier = Modifier
+                .offset(0.dp, ((actionY - 40f) * u).dp)
+                .size((W * u).dp, ((if (portrait) 120f else 150f) * u).dp)
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color.Transparent,
+                        1f to colors.paper.copy(alpha = if (colors.isGlass) 0.68f else 0.82f),
+                    ),
+                ),
+        )
+        // 3D 歌单文字（对齐上游 ArchiveHudLabel）：竖屏未选中排收为紧凑单行胶囊，选中排置顶加实底衬与琥珀边框。
         val selectedLane = state.entries.firstOrNull { it.selected }?.lane ?: 0
         for (entry in state.entries) {
             if (portrait && abs(entry.lane - selectedLane) > 2) continue
             val rawX = (entry.ndcX * 0.5f + 0.5f) * W
-            val sx = if (portrait) rawX.coerceIn(10f, W - labelWidth - 10f) else rawX
+            val maxEntryW = if (portrait) (W - margin * 2f).coerceAtLeast(160f) else labelWidth
+            val sx = if (portrait) rawX.coerceIn(margin, (W - maxEntryW - margin).coerceAtLeast(margin)) else rawX
+            val entryW = if (portrait) (W - sx - margin).coerceIn(180f, labelWidth) else labelWidth
             val sy = (0.5f - entry.ndcY * 0.5f) * 1080f
-            if (sx < -540f || sx > W + 60f || sy < -80f || sy > 1020f) continue
-            val alpha = (entry.fade * if (entry.selected) 1f else 0.76f).coerceIn(0f, 1f)
+            val compactPortrait = portrait && !entry.selected
+            val bottomCutoff = if (compactPortrait) actionY - 52f else actionY - 68f
+            if (sx < -540f || sx > W + 60f || sy < -80f || sy > bottomCutoff) continue
+            val alpha = (entry.fade * if (entry.selected) 1f else 0.78f).coerceIn(0f, 1f)
             if (alpha <= 0.02f) continue
             val accent = colors.amber.copy(alpha = alpha)
             val main = if (entry.selected) accent else colors.ink.copy(alpha = alpha)
-            val subInk = colors.ink.copy(alpha = alpha * 0.56f)
+            val subInk = colors.ink.copy(alpha = alpha * 0.65f)
+            if (compactPortrait) {
+                Box(
+                    modifier = Modifier
+                        .offset((sx * u).dp, (sy * u).dp)
+                        .size((entryW * u).dp, (36f * u).dp)
+                        .zIndex(0f)
+                        .background(colors.paper.copy(alpha = 0.64f * alpha))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { controller.selectOverviewColumn(entry.key) },
+                        ),
+                ) {
+                    WideText("%03d".format(entry.number), 10f, 9f, 15f, main, fonts, u, family = fonts.demibold, width = 46f)
+                    WideText(
+                        entry.title,
+                        60f,
+                        8f,
+                        16f,
+                        main,
+                        fonts,
+                        u,
+                        family = fonts.demibold,
+                        width = (entryW - 134f).coerceAtLeast(80f),
+                    )
+                    WideText(
+                        "${entry.trackCount} 首",
+                        entryW - 68f,
+                        10f,
+                        12f,
+                        subInk,
+                        fonts,
+                        u,
+                        width = 58f,
+                        align = TextAlign.End,
+                    )
+                }
+                continue
+            }
+            val bgColor = if (entry.selected) {
+                colors.paper.copy(alpha = (if (colors.isGlass) 0.86f else 0.92f) * alpha)
+            } else {
+                colors.paper.copy(alpha = 0.36f * alpha)
+            }
+            val cardH = if (portrait) 66f else labelHeight
             Box(
                 modifier = Modifier
-                    .offset((sx * u).dp, (sy * u).dp)
-                    .size((labelWidth * u).dp, (labelHeight * u).dp)
+                    .offset(((sx - 8f) * u).dp, ((sy - 6f) * u).dp)
+                    .size(((entryW + 8f) * u).dp, ((cardH + 10f) * u).dp)
+                    .zIndex(if (entry.selected) 2f else 0f)
+                    .background(bgColor)
+                    .then(
+                        if (entry.selected) Modifier.border((1.1f * u).dp, colors.amber.copy(alpha = 0.78f * alpha))
+                        else Modifier,
+                    )
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -576,68 +693,72 @@ fun WideOverviewHud(
                         },
                     ),
             ) {
-                // 三维索引标尺的编号（选中为琥珀色），右侧是 ArchiveHudLabel 的 AL/PL 行。
-                WideText("%03d".format(entry.number), 0f, if (portrait) 4f else 8f, bigSize, main, fonts, u, family = fonts.demibold, width = bigWidth)
-                Box(
-                    modifier = Modifier
-                        .offset((blockX * u).dp, (5f * u).dp)
-                        .size((3f * u).dp, ((if (portrait) 12f else 16f) * u).dp)
-                        .background(main),
-                )
-                WideText(
-                    "${if (entry.isAlbum) "AL" else "PL"} / %03d".format(entry.number),
-                    blockX + 10f,
-                    if (portrait) 0f else 2f,
-                    metaSize,
-                    main,
-                    fonts,
-                    u,
-                    family = fonts.demibold,
-                    tracking = 0.8f,
-                    width = 220f,
-                )
-                WideText(
-                    entry.title,
-                    blockX,
-                    if (portrait) 16f else 24f,
-                    labelTitleSize,
-                    main,
-                    fonts,
-                    u,
-                    family = fonts.bold,
-                    width = labelWidth - blockX - 8f,
-                )
-                Box(
-                    modifier = Modifier
-                        .offset((blockX * u).dp, ((if (portrait) 50f else 70f) * u).dp)
-                        .size(((if (portrait) 44f else 64f) * u).dp, (1f * u).dp)
-                        .background(main),
-                )
-                WideText(
-                    "${entry.trackCount} 首",
-                    blockX,
-                    if (portrait) 55f else 78f,
-                    countSize,
-                    subInk,
-                    fonts,
-                    u,
-                    width = 240f,
-                )
+                Box(modifier = Modifier.offset((8f * u).dp, (6f * u).dp)) {
+                    WideText("%03d".format(entry.number), 0f, if (portrait) 6f else 8f, bigSize, main, fonts, u, family = fonts.demibold, width = bigWidth)
+                    Box(
+                        modifier = Modifier
+                            .offset((blockX * u).dp, (4f * u).dp)
+                            .size((3f * u).dp, ((if (portrait) 11f else 16f) * u).dp)
+                            .background(main),
+                    )
+                    WideText(
+                        "${if (entry.isAlbum) "AL" else "PL"} / %03d".format(entry.number),
+                        blockX + 10f,
+                        if (portrait) 0f else 2f,
+                        metaSize,
+                        main,
+                        fonts,
+                        u,
+                        family = fonts.demibold,
+                        tracking = 0.8f,
+                        width = 160f,
+                    )
+                    WideText(
+                        entry.title,
+                        blockX,
+                        if (portrait) 15f else 24f,
+                        labelTitleSize,
+                        main,
+                        fonts,
+                        u,
+                        family = fonts.bold,
+                        width = (entryW - blockX - 14f).coerceAtLeast(100f),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .offset((blockX * u).dp, ((if (portrait) 44f else 70f) * u).dp)
+                            .size(((if (portrait) 40f else 64f) * u).dp, (1f * u).dp)
+                            .background(main),
+                    )
+                    WideText(
+                        "${entry.trackCount} 首",
+                        blockX,
+                        if (portrait) 48f else 78f,
+                        countSize,
+                        subInk,
+                        fonts,
+                        u,
+                        width = 200f,
+                    )
+                }
             }
         }
         // 左上标题与返回
-        WideText("选择专辑", 59f, top - (if (portrait) 6f else 10f), titleSize, colors.ink, fonts, u, family = fonts.bold)
-        WideText("RHINE LAB / MUSIC DATABASE", 59f, 173f, subtitleSize, colors.ink, fonts, u, family = fonts.demibold, tracking = 1f)
-        WideFlatButton("← 返回", 59f, 211f, 200f, 54f, backSize, colors, fonts, u, onClick = onCancel)
+        WideText("选择专辑", margin, top - (if (portrait) 4f else 10f), titleSize, colors.ink, fonts, u, family = fonts.bold, width = titleMaxW)
+        WideText("RHINE LAB / MUSIC DATABASE", margin, top + (if (portrait) 44f else 57.5f), subtitleSize, colors.ink, fonts, u, family = fonts.demibold, tracking = 1f, width = titleMaxW)
+        WideFlatButton("← 返回", margin, top + (if (portrait) 74f else 95.5f), 180f, 52f, backSize, colors, fonts, u, onClick = onCancel)
         // 右上筛选角标：歌单 / 专辑（至少保留一个）
         WideOverviewChoice(
             label = "歌单",
-            x = right - 228f,
+            x = right - chipW * 2f - chipGap,
             y = top,
             checked = state.playlists,
             colors = colors,
             fonts = fonts,
             u = u,
+            w = chipW,
+            h = chipH,
+            fontSize = chipFontSize,
             onClick = {
                 if (!(state.playlists && !state.albums)) {
                     controller.setOverviewFilter(!state.playlists, state.albums)
@@ -646,43 +767,92 @@ fun WideOverviewHud(
         )
         WideOverviewChoice(
             label = "专辑",
-            x = right - 108f,
+            x = right - chipW,
             y = top,
             checked = state.albums,
             colors = colors,
             fonts = fonts,
             u = u,
+            w = chipW,
+            h = chipH,
+            fontSize = chipFontSize,
             onClick = {
                 if (!(state.albums && !state.playlists)) {
                     controller.setOverviewFilter(state.playlists, !state.albums)
                 }
             },
         )
+        // 底部安全区操作条：左侧 ↑/↓ + 序号计数，右侧高对比确认按钮
+        if (state.columns.isNotEmpty()) {
+            WideActionButton(
+                label = "↑",
+                x = margin,
+                y = actionY,
+                w = stepW,
+                h = actionH,
+                colors = colors,
+                fonts = fonts,
+                u = u,
+                size = if (portrait) 18f else 22f,
+                centered = true,
+                onClick = { controller.stepOverview(-1) },
+            )
+            WideActionButton(
+                label = "↓",
+                x = margin + stepW + 8f,
+                y = actionY,
+                w = stepW,
+                h = actionH,
+                colors = colors,
+                fonts = fonts,
+                u = u,
+                size = if (portrait) 18f else 22f,
+                centered = true,
+                onClick = { controller.stepOverview(1) },
+            )
+            WideText(
+                text = "%02d / %02d".format(activePos, state.columns.size),
+                x = margin + stepW * 2f + 22f,
+                y = actionY + (if (portrait) 14f else 17f),
+                size = if (portrait) 13f else 16f,
+                color = colors.ink,
+                fonts = fonts,
+                u = u,
+                family = fonts.demibold,
+                width = 110f,
+            )
+        }
         if (state.selectedKey != null) {
-            // 上游 archiveOverviewHeader：确认是 148×54 描边控制件（control outlined），文字 20 demibold。
-            Box(
-                modifier = Modifier
-                    .offset(((right - (if (portrait) 128f else 148f)) * u).dp, (873f * u).dp)
-                    .size(((if (portrait) 128f else 148f) * u).dp, ((if (portrait) 48f else 54f) * u).dp)
-                    .border((1f * u).dp, colors.ink.copy(alpha = 0.55f))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = { confirmSelection() },
-                    ),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                Text(
-                    text = "确认 →",
-                    color = colors.ink,
-                    fontFamily = fonts.demibold,
-                    fontSize = with(LocalDensity.current) { (confirmSize * u).dp.toSp() },
-                    maxLines = 1,
-                    modifier = Modifier.padding(start = 10.dp),
-                )
-            }
+            WideActionButton(
+                label = "确认 →",
+                x = right - confirmW,
+                y = actionY,
+                w = confirmW,
+                h = actionH,
+                colors = colors,
+                fonts = fonts,
+                u = u,
+                primary = true,
+                size = confirmSize,
+                centered = true,
+                onClick = { confirmSelection() },
+            )
         } else {
-            WideText("没有符合条件的收藏", 59f, 330f, 20f, colors.ink, fonts, u)
+            WideText("没有符合条件的收藏", margin, 320f, if (portrait) 18f else 22f, colors.ink, fonts, u, family = fonts.demibold, width = W - margin * 2f)
+            WideActionButton(
+                label = "重置筛选",
+                x = margin,
+                y = 368f,
+                w = 132f,
+                h = 46f,
+                colors = colors,
+                fonts = fonts,
+                u = u,
+                primary = true,
+                size = 15f,
+                centered = true,
+                onClick = { controller.setOverviewFilter(true, true) },
+            )
         }
     }
 }
@@ -716,6 +886,7 @@ fun WideDetailSheet(
     inCurrentPlaylist: Boolean,
     canRemoveFromPlaylist: Boolean,
     wideTracks: List<MusicTrack>,
+    footerSession: String = "RHINE LAB",
     onClose: () -> Unit,
     onTogglePlay: () -> Unit,
     onPrev: () -> Unit,
@@ -845,8 +1016,14 @@ fun WideDetailSheet(
             width = usable,
         )
         // 主操作行（播放 / 喜欢 / 加入歌单）
+        val playLabel = when {
+            isCurrent && isLoading -> "⋯ 正在载入"
+            isCurrent && isPlaying -> "❚❚ 暂停播放"
+            isCurrent -> "▶ 继续播放"
+            else -> "▶ 播放歌曲"
+        }
         WideActionButton(
-            label = "▶ 播放歌曲",
+            label = playLabel,
             x = x,
             y = 476f,
             w = buttonWidth,
@@ -978,20 +1155,23 @@ fun WideDetailSheet(
                 )
             }
         }
-        // 标签页内容区（770..892）
+        // 标签页内容区（772..894，支持滚动与高亮当前曲目）
         when (tab) {
-            "overview" -> WideText(
-                text = detailBody.ifBlank { "暂无歌曲百科" },
-                x = x,
-                y = 786f,
-                size = 16f,
-                color = colors.ink,
-                fonts = fonts,
-                u = u,
-                width = usable,
-                maxLines = 4,
-                lineHeight = 31f,
-            )
+            "overview" -> Box(
+                modifier = Modifier
+                    .offset((x * u).dp, (774f * u).dp)
+                    .size((usable * u).dp, (118f * u).dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text(
+                    text = detailBody.ifBlank { "暂无歌曲百科" },
+                    color = colors.ink,
+                    fontFamily = fonts.regular,
+                    fontSize = with(density) { (15.5f * u).dp.toSp() },
+                    lineHeight = with(density) { (28f * u).dp.toSp() },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             "album" -> {
                 WideText("专辑：${resolvedAlbum.ifBlank { "—" }}", x, 786f, 16f, colors.ink, fonts, u, width = usable)
                 WideText("歌手：${resolvedArtist.ifBlank { "—" }}", x, 817f, 16f, colors.ink, fonts, u, width = usable)
@@ -1001,41 +1181,52 @@ fun WideDetailSheet(
                 if (wideTracks.isEmpty()) {
                     WideText("暂无曲目信息", x, 786f, 16f, colors.muted, fonts, u, width = usable)
                 } else {
-                    for ((index, item) in wideTracks.take(4).withIndex()) {
-                        val rowY = 778f + index * 30f
-                        Box(
-                            modifier = Modifier
-                                .offset((x * u).dp, ((rowY - 4f) * u).dp)
-                                .size((usable * u).dp, (30f * u).dp)
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                    onClick = { onWideTrackClick?.invoke(index) },
-                                ),
-                        )
-                        WideText("%02d".format(index + 1), x, rowY, 11f, colors.muted, fonts, u, width = 28f)
-                        WideText(
-                            text = item.title + " / " + item.artist,
-                            x = x + 35f,
-                            y = rowY - 2f,
-                            size = 15f,
-                            color = colors.ink,
-                            fonts = fonts,
-                            u = u,
-                            width = usable - 130f,
-                        )
-                        WideText(
-                            text = wideClock(item.durationMs),
-                            x = x + usable - 70f,
-                            y = rowY,
-                            size = 12f,
-                            color = colors.muted,
-                            fonts = fonts,
-                            u = u,
-                            width = 70f,
-                            align = TextAlign.End,
-                        )
-                        WideRule(x, rowY + 24f, usable, colors.ink, 0.12f, u)
+                    LazyColumn(
+                        modifier = Modifier
+                            .offset((x * u).dp, (772f * u).dp)
+                            .size((usable * u).dp, (122f * u).dp),
+                    ) {
+                        itemsIndexed(wideTracks) { index, item ->
+                            val isActiveRow = index == selectedIdx
+                            val rowBg = if (isActiveRow) colors.amber.copy(alpha = 0.12f) else Color.Transparent
+                            val rowInk = if (isActiveRow) colors.amber else colors.ink
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .size((usable * u).dp, (30f * u).dp)
+                                    .background(rowBg)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = { onWideTrackClick?.invoke(index) },
+                                    ),
+                            ) {
+                                WideText("%02d".format(index + 1), 4f, 6f, 11f, if (isActiveRow) colors.amber else colors.muted, fonts, u, width = 28f)
+                                WideText(
+                                    text = item.title + if (item.artist.isNotBlank()) " / " + item.artist else "",
+                                    x = 36f,
+                                    y = 4f,
+                                    size = 14f,
+                                    color = rowInk,
+                                    fonts = fonts,
+                                    u = u,
+                                    family = if (isActiveRow) fonts.demibold else fonts.regular,
+                                    width = usable - 116f,
+                                )
+                                WideText(
+                                    text = wideClock(item.durationMs),
+                                    x = usable - 74f,
+                                    y = 6f,
+                                    size = 11.5f,
+                                    color = colors.muted,
+                                    fonts = fonts,
+                                    u = u,
+                                    width = 70f,
+                                    align = TextAlign.End,
+                                )
+                                WideRule(0f, 29f, usable, colors.ink, 0.12f, u)
+                            }
+                        }
                     }
                 }
             }
@@ -1078,20 +1269,20 @@ fun WideDetailSheet(
             size = 13f,
             onClick = onOpenQueue,
         )
-        // 左侧（3D 区上方）：品牌、返回、曲目 ID、档案提示
+        // 左侧（3D 区上方）：品牌、返回、曲目 ID、快捷切歌/歌词按钮（与底栏页脚分离）
         WideText("RHINE LAB", 59f, 115.425f, 44f, colors.ink, fonts, u, family = fonts.bold, width = 720f)
         WideText("RHINE LAB / MUSIC DATABASE", 59f, 173f, 14f, colors.ink, fonts, u, family = fonts.demibold, tracking = 1f)
         Box(
             modifier = Modifier
-                .offset((59f * u).dp, (971f * u).dp)
+                .offset((59f * u).dp, (962f * u).dp)
                 .size((5f * u).dp)
                 .background(colors.amber),
         )
-        WideText("GUEST SESSION", 75f, 967f, 10f, colors.muted, fonts, u, width = 400f, tracking = 0.9f)
+        WideText(footerSession.ifBlank { "RHINE LAB" }, 75f, 958f, 10f, colors.muted, fonts, u, width = 400f, tracking = 0.9f)
         WideText(
             text = "POWERED BY RHINE LAB",
             x = W - 320f,
-            y = 967f,
+            y = 958f,
             size = 10f,
             color = colors.ink,
             fonts = fonts,
@@ -1101,10 +1292,11 @@ fun WideDetailSheet(
             align = TextAlign.End,
         )
         WideFlatButton("← 返回资料库", 59f, 211f, 360f, 54f, 20f, colors, fonts, u, onClick = onClose)
-        WideText(track?.id ?: "—", 60f, 845f, 37f, colors.ink, fonts, u, width = 330f)
-        WideText("MUSIC DATABASE", 60f, 893f, 10f, colors.muted, fonts, u, tracking = 0.6f)
-        WideText("DRAG TO INSPECT", 60f, 917f, 10f, colors.muted, fonts, u, tracking = 0.6f)
-        WideFlatButton("歌词 →", 60f, 938f, 200f, 42f, 15f, colors, fonts, u) { onOpenLyrics() }
+        WideText(track?.id ?: "—", 60f, 770f, 36f, colors.ink, fonts, u, width = 380f)
+        WideText("MUSIC DATABASE · DRAG TO INSPECT", 60f, 822f, 10f, colors.muted, fonts, u, tracking = 0.6f, width = 400f)
+        WideActionButton("← 上一首", 60f, 860f, 114f, 46f, colors, fonts, u, size = 14f, centered = true, onClick = onPrev)
+        WideActionButton("下一首 →", 184f, 860f, 114f, 46f, colors, fonts, u, size = 14f, centered = true, onClick = onNext)
+        WideActionButton("歌词 →", 308f, 860f, 108f, 46f, colors, fonts, u, size = 14f, centered = true, onClick = onOpenLyrics)
     }
 }
 
@@ -1132,10 +1324,11 @@ fun WideModalBox(
     val stage = modal.stage
     val u = stage.unit
     val W = stage.width
-    val modalW = minOf(1260f, W - 100f)
+    val modalW = minOf(1320f, W - 80f)
     val x = (W - modalW) / 2f
-    val y = 122f
-    val h = 836f
+    val y = 48f
+    val h = 916f
+    val headerH = 146f
     Box(modifier = Modifier.fillMaxSize()) {
         Box(
             modifier = Modifier
@@ -1168,10 +1361,10 @@ fun WideModalBox(
                 onClick = {},
             )
         Box(modifier = cardModifier) {
-            WideText(modal.caption, 53f, 37f, 11f, colors.muted, fonts, u, tracking = 0.6f)
+            WideText(modal.caption, 48f, 22f, 11f, colors.muted, fonts, u, tracking = 0.6f, width = modalW - 280f)
             WideActionButton(
                 label = "← 返回",
-                x = modalW - 220f,
+                x = modalW - 215f,
                 y = 18f,
                 w = 167f,
                 h = 54f,
@@ -1182,15 +1375,16 @@ fun WideModalBox(
                 centered = true,
                 onClick = modal.onBack,
             )
-            WideText(modal.title, 53f, 91f, 38f, colors.ink, fonts, u, family = fonts.demibold)
-            WideText(modal.subtitle, 53f, 147f, 15f, colors.muted, fonts, u)
-        }
-        Box(
-            modifier = Modifier
-                .offset((x * u).dp, ((y + 190f) * u).dp)
-                .size((modalW * u).dp, ((h - 190f) * u).dp),
-        ) {
-            content()
+            WideText(modal.title, 48f, 52f, 32f, colors.ink, fonts, u, family = fonts.demibold, width = modalW - 280f)
+            WideText(modal.subtitle, 48f, 100f, 13.5f, colors.muted, fonts, u, width = modalW - 96f)
+            WideRule(0f, headerH - 1f, modalW, colors.line, 1f, u)
+            Box(
+                modifier = Modifier
+                    .offset(0.dp, (headerH * u).dp)
+                    .size((modalW * u).dp, ((h - headerH) * u).dp),
+            ) {
+                content()
+            }
         }
     }
 }
@@ -1298,7 +1492,16 @@ fun WidePlayerBar(
                     onClick = onOpenDetail,
                 ),
         )
-        WideText("NOW PLAYING / 当前音轨", infoX, 997f, 11f, colors.muted, fonts, u, width = infoWidth)
+        WideText(
+            text = "NOW PLAYING" + if (statusText.isNotBlank()) " · $statusText" else "",
+            x = infoX,
+            y = 997f,
+            size = 11f,
+            color = colors.muted,
+            fonts = fonts,
+            u = u,
+            width = infoWidth,
+        )
         WideText(
             text = if (title.isBlank()) "尚未播放" else title,
             x = infoX,
@@ -1395,10 +1598,12 @@ fun WidePlayerBar(
         ) {
             RhineSkipIcon(color = colors.ink, isNext = true, size = with(density) { (20f * u).dp }, strokeWidth = with(density) { (1.5f * u).dp })
         }
-        // 歌词「词」
+        // 歌词「词」与播放模式（窄横屏自动避让中间时间标签）
+        val lyricsX = (W - 494f).coerceAtLeast(centerX + 200f)
+        val modeX = (W - 404f).coerceAtLeast(lyricsX + 66f)
         Box(
             modifier = Modifier
-                .offset(((W - 494f) * u).dp, ((centerY - 24f) * u).dp)
+                .offset((lyricsX * u).dp, ((centerY - 24f) * u).dp)
                 .size((48f * u).dp)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -1417,7 +1622,7 @@ fun WidePlayerBar(
         // 播放模式
         Box(
             modifier = Modifier
-                .offset(((W - 404f) * u).dp, ((centerY - 24f) * u).dp)
+                .offset((modeX * u).dp, ((centerY - 24f) * u).dp)
                 .size((48f * u).dp)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -1432,7 +1637,7 @@ fun WidePlayerBar(
                 else -> RhineRepeatIcon(colors.ink, with(density) { (21f * u).dp })
             }
         }
-        // 底行输出区：系统音量 + 队列
+        // 底行输出区：系统音量 / USB DAC 直通 + 队列
         Box(
             modifier = Modifier
                 .offset(((W - 323f) * u).dp, (1007f * u).dp)
@@ -1440,7 +1645,7 @@ fun WidePlayerBar(
                 .background(colors.line),
         )
         WideText("OUTPUT / 输出", W - 300f, 1013f, 11f, colors.muted, fonts, u)
-        WideText("系统音量", W - 300f, 1037f, 14f, colors.ink, fonts, u)
+        WideText(if (RhineMediaService.directOutputActive) "USB DAC 直通" else "系统音量", W - 300f, 1037f, 14f, colors.ink, fonts, u)
         Box(
             modifier = Modifier
                 .offset(((W - 79f) * u).dp, (999f * u).dp)
@@ -1472,8 +1677,8 @@ fun WidePlayerBar(
         }
         Box(
             modifier = Modifier
-                .offset((timelineLeft * u).dp, ((timelineTop - 6f) * u).dp)
-                .size((timelineWidth * u).dp, (18f * u).dp)
+                .offset((timelineLeft * u).dp, ((timelineTop - 16f) * u).dp)
+                .size((timelineWidth * u).dp, (36f * u).dp)
                 .pointerInput(durationMs, onSeekTo) {
                     detectTapGestures { offset ->
                         if (durationMs > 0L && size.width > 0) {

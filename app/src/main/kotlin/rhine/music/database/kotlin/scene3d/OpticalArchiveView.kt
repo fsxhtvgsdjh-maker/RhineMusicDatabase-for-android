@@ -3,6 +3,43 @@ package rhine.music.database.kotlin.scene3d
 import android.content.Context
 import android.opengl.GLSurfaceView
 import android.view.MotionEvent
+import rhine.music.database.kotlin.ui.MainNavTab
+
+/**
+ * 判断 3D 光学资料库场景是否已被上层不透明界面完全遮挡。
+ * 遮挡时暂停触发 GL 出帧（保留 EGL 上下文与 Surface，切回零黑屏），消除设置/发现/检索等页面滑动时的 GPU 竞争与掉帧。
+ */
+internal fun isArchiveSceneOccluded(
+    wideNow: Boolean,
+    isGlassTheme: Boolean,
+    activeNavTab: MainNavTab,
+    showInitOverlay: Boolean,
+    showQueue: Boolean,
+    showLyricsPage: Boolean,
+    showCachedPage: Boolean,
+    showComments: Boolean,
+    showPlaylistManager: Boolean,
+    hasPlaylistPicker: Boolean,
+    hasArtistOverlay: Boolean,
+    hasAlbumOverlay: Boolean,
+    showPlatformPicker: Boolean,
+    showLoginOverlay: Boolean,
+    collectionOverviewActive: Boolean,
+    detailUiProgress: Float,
+): Boolean {
+    if (showInitOverlay) return false
+    if (showQueue) return true
+    if (showCachedPage || showComments || showPlaylistManager || hasPlaylistPicker ||
+        hasArtistOverlay || hasAlbumOverlay || showPlatformPicker || showLoginOverlay
+    ) {
+        return true
+    }
+    if (showLyricsPage) return !wideNow && !isGlassTheme
+    if (!wideNow && !collectionOverviewActive && detailUiProgress <= 0.001f && activeNavTab != MainNavTab.ARCHIVE) {
+        return true
+    }
+    return false
+}
 
 /**
  * 3D CD 架触控视图：
@@ -26,7 +63,40 @@ class OpticalArchiveGlView(
     val renderer = OpticalArchiveRenderer(context, controller)
 
     /** 本视图自己的失效回调：每次构造都新建，解除时按身份比对。 */
-    private val invalidate: () -> Unit = { requestRender() }
+    private val invalidate: () -> Unit = {
+        if (sceneOccludedState && !renderer.autoBenchmarkActive) {
+            dirtyWhileOccluded = true
+        } else {
+            requestRender()
+        }
+    }
+
+    @Volatile
+    private var sceneOccludedState: Boolean = false
+
+    @Volatile
+    private var dirtyWhileOccluded: Boolean = false
+
+    /** 3D 场景是否被不透明上层页面完全覆盖：为真时阻止触发新帧，解除时立即补绘一帧恢复动画。 */
+    var sceneOccluded: Boolean
+        get() = sceneOccludedState
+        set(value) {
+            if (sceneOccludedState == value) return
+            sceneOccludedState = value
+            renderer.renderPaused = value
+            if (!value) {
+                dirtyWhileOccluded = false
+                requestRender()
+            }
+        }
+
+    private fun requestRenderIfVisible() {
+        if (sceneOccludedState && !renderer.autoBenchmarkActive) {
+            dirtyWhileOccluded = true
+        } else {
+            requestRender()
+        }
+    }
 
     init {
         setEGLContextClientVersion(3)
@@ -56,7 +126,7 @@ class OpticalArchiveGlView(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         attachInvalidate()
-        requestRender()
+        requestRenderIfVisible()
     }
 
     override fun onDetachedFromWindow() {
@@ -67,8 +137,8 @@ class OpticalArchiveGlView(
     override fun onResume() {
         super.onResume()
         attachInvalidate()
-        // 恢复后至少重绘一帧：GL 线程在后台可能已经丢掉上一帧的画面。
-        requestRender()
+        // 恢复后至少重绘一帧（若当前未被上层不透明页面遮挡）。
+        requestRenderIfVisible()
     }
 
     override fun onPause() {
@@ -82,11 +152,12 @@ class OpticalArchiveGlView(
         if (hasWindowFocus) {
             // 兜底：万一宿主只调了 onPause 没有调 onResume，窗口重新获得焦点时补回回调。
             attachInvalidate()
-            requestRender()
+            requestRenderIfVisible()
         }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (sceneOccludedState) return false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
