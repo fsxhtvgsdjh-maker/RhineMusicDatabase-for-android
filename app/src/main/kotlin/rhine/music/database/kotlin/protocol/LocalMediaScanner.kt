@@ -8,6 +8,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import java.util.concurrent.ConcurrentHashMap
 import android.provider.OpenableColumns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -101,13 +102,39 @@ class LocalMediaScanner(private val context: Context) : MusicSource {
             if (!it.isDirectory) it.mkdirs()
         }
 
+    private data class CachedImportedTrack(
+        val length: Long,
+        val lastModified: Long,
+        val track: MusicTrack,
+    )
+
+    private val importedMetaCache = ConcurrentHashMap<String, CachedImportedTrack>()
+
     private fun scanImportedTracks(): List<MusicTrack> {
         val files = runCatching {
             importedDir().listFiles { file -> file.isFile && !file.name.startsWith(".") }
-        }.getOrNull() ?: return emptyList()
-        return files
+        }.getOrNull() ?: run {
+            importedMetaCache.clear()
+            return emptyList()
+        }
+        val activeNames = HashSet<String>(files.size)
+        val result = files
             .sortedWith(compareByDescending<File> { it.lastModified() }.thenBy { it.name })
-            .map { importedTrackFor(it) }
+            .map { file ->
+                activeNames += file.name
+                val length = file.length()
+                val lastModified = file.lastModified()
+                val cached = importedMetaCache[file.name]
+                if (cached != null && cached.length == length && cached.lastModified == lastModified) {
+                    cached.track
+                } else {
+                    val track = importedTrackFor(file)
+                    importedMetaCache[file.name] = CachedImportedTrack(length, lastModified, track)
+                    track
+                }
+            }
+        importedMetaCache.keys.retainAll(activeNames)
+        return result
     }
 
     private fun importedTrackFor(file: File): MusicTrack {
@@ -182,14 +209,18 @@ class LocalMediaScanner(private val context: Context) : MusicSource {
                 } ?: false
             }.getOrDefault(false)
             if (!copied || temp.length() <= 0L) return false
-            // 验证能按音频解析；选中的非音频文件会在这里被拒绝。
+            // 验证能按音频解析；无音轨（如纯视频文件）或损坏文件会在这里被拒绝。
             val retriever = MediaMetadataRetriever()
-            try {
+            val isValidAudio = try {
                 retriever.setDataSource(temp.absolutePath)
-                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                val hasAudio = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)
+                val hasVideo = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)
+                val durationRaw = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                isValidAudioMetadata(hasAudio, hasVideo, durationRaw)
             } finally {
                 runCatching { retriever.release() }
             }
+            if (!isValidAudio) return false
             if (target.exists()) return false
             if (!temp.renameTo(target)) {
                 try {
@@ -299,7 +330,7 @@ class LocalMediaScanner(private val context: Context) : MusicSource {
                 retriever.setDataSource(context, songUri)
                 val embedded = retriever.embeddedPicture
                 if (embedded != null && embedded.isNotEmpty()) {
-                    return@withContext BitmapFactory.decodeByteArray(embedded, 0, embedded.size)
+                    return@withContext decodeSampledBitmap(embedded)
                 }
             } finally {
                 runCatching { retriever.release() }
@@ -310,7 +341,8 @@ class LocalMediaScanner(private val context: Context) : MusicSource {
         val albumArtUri = ContentUris.withAppendedId(Uri.parse("content://media/external/audio/albumart"), parsedAlbumId)
         runCatching {
             context.contentResolver.openInputStream(albumArtUri)?.use { stream ->
-                BitmapFactory.decodeStream(stream)
+                val bytes = stream.readBytes()
+                if (bytes.isNotEmpty()) decodeSampledBitmap(bytes) else null
             }
         }.getOrNull()
     }
@@ -323,7 +355,7 @@ class LocalMediaScanner(private val context: Context) : MusicSource {
                 retriever.setDataSource(context, Uri.parse(url))
                 val embedded = retriever.embeddedPicture
                 if (embedded != null && embedded.isNotEmpty()) {
-                    BitmapFactory.decodeByteArray(embedded, 0, embedded.size)
+                    decodeSampledBitmap(embedded)
                 } else {
                     null
                 }
@@ -333,11 +365,41 @@ class LocalMediaScanner(private val context: Context) : MusicSource {
         }.getOrNull()
     }
 
+    private fun decodeSampledBitmap(bytes: ByteArray, maxDim: Int = COVER_MAX_DIM): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val sample = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+        return BitmapFactory.decodeByteArray(
+            bytes,
+            0,
+            bytes.size,
+            BitmapFactory.Options().apply { inSampleSize = sample },
+        )
+    }
+
     companion object {
         /** 导入音频在应用私有目录下的子目录。 */
         const val IMPORT_DIR_NAME = "imported_audio"
         /** 导入曲目 id 前缀，避免与 MediaStore 的数字 id 冲突。 */
         const val IMPORT_ID_PREFIX = "imp-"
+        /** 本地封面降采样目标边长（与网络封面一致，避免高分嵌图占用几十 MB 内存）。 */
+        const val COVER_MAX_DIM = 512
+
+        internal fun isValidAudioMetadata(hasAudio: String?, hasVideo: String?, durationRaw: String?): Boolean {
+            if (hasAudio != null) return hasAudio.equals("yes", ignoreCase = true)
+            if (hasVideo != null && hasVideo.equals("yes", ignoreCase = true)) return false
+            val durationMs = durationRaw?.toLongOrNull() ?: 0L
+            return durationMs > 0L
+        }
+
+        internal fun calculateInSampleSize(width: Int, height: Int, maxDim: Int): Int {
+            if (width <= 0 || height <= 0 || maxDim <= 0) return 1
+            var sample = 1
+            while (width / sample > maxDim * 2 || height / sample > maxDim * 2) {
+                sample *= 2
+            }
+            return sample
+        }
 
         private val INVALID_NAME_CHARS = Regex("[\\\\/:*?\"<>|\\p{Cntrl}]")
         private val MULTI_SPACE = Regex("\\s+")

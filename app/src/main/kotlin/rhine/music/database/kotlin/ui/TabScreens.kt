@@ -1049,6 +1049,7 @@ data class SettingsCallbacks(
     val onSelectSinglePlayMode: (SinglePlayMode) -> Unit,
     val onSelectPlaylistTrackOrder: (PlaylistTrackOrder) -> Unit,
     val onUiScale: (Float) -> Unit,
+    val onSelectAutoRotate: (Boolean) -> Unit,
     val onSelectArchiveAtlasHighRes: (Boolean) -> Unit,
     val onSelectDetailAutoplay: (Boolean) -> Unit,
     val onSelectKeepListOnSwitch: (Boolean) -> Unit,
@@ -1777,7 +1778,7 @@ fun SettingsScreen(
                     SettingsCategoryRow(colors, fonts, "04", "资料库显示", "ARCHIVE",
                         "栏目与搜索栏内容") { settingsSection = "archive" }
                     SettingsCategoryRow(colors, fonts, "05", "终端偏好", "TERMINAL",
-                        settings.themeMode.label + " · 界面 " + settings.uiScalePercent + "%") { settingsSection = "terminal" }
+                        settings.themeMode.label + " · 界面 " + settings.uiScalePercent + "% · " + if (settings.autoRotate) "自动旋转" else "锁定竖屏") { settingsSection = "terminal" }
                     SettingsCategoryRow(colors, fonts, "06", "渲染设置", "RENDERING",
                         settings.renderScalePercent.toString() + "% · " + settings.aaMode.label) { settingsSection = "render" }
                     SettingsCategoryRow(colors, fonts, "07", "实验性功能", "EXPERIMENTAL",
@@ -2152,6 +2153,16 @@ fun SettingsScreen(
                         valueLabel = "${settings.uiScalePercent}%",
                         fraction = (settings.uiScalePercent - 70) / 80f,
                         onFraction = { callbacks.onUiScale(it) },
+                    )
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "自动旋转",
+                        subtitle = "开启时跟随手机系统自动旋转（系统关闭时保持不旋转）；关闭则锁定竖屏",
+                        valueLabel = if (settings.autoRotate) "开启（跟随系统）" else "关闭（锁定竖屏）",
+                        options = listOf("开启（跟随系统）", "关闭（锁定竖屏）"),
+                        selectedIndex = if (settings.autoRotate) 0 else 1,
+                        onSelect = { callbacks.onSelectAutoRotate(it == 0) },
                     )
                     SettingDropdownRow(
                         colors = colors,

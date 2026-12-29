@@ -196,7 +196,6 @@ import rhine.music.database.kotlin.ui.WideArchiveHud
 import rhine.music.database.kotlin.ui.WideOverviewHud
 import rhine.music.database.kotlin.ui.WidePlayerBar
 import rhine.music.database.kotlin.ui.isLandscapeUi
-import rhine.music.database.kotlin.ui.isLandscapeUi
 import rhine.music.database.kotlin.ui.RhineFonts
 import rhine.music.database.kotlin.ui.SearchScreen
 import rhine.music.database.kotlin.ui.SettingsCallbacks
@@ -223,6 +222,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        requestedOrientation = RhineAppSettings.requestedOrientationFor(
+            RhineSettingsStore.loadAutoRotate(this),
+        )
         enableEdgeToEdge()
         // 「启动时不要默认继续播放」：是否算启动要等旧界面实例销毁后才能判定，
         // 判定放在 RhineDatabaseApp 的启动 effect 里（先建后拆的顺序下 onCreate 会早于旧实例的 onDestroy）。
@@ -305,6 +307,13 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     var settings by remember { mutableStateOf(settingsStore.load()) }
     LaunchedEffect(settings.uiScalePercent) {
         uiScale.floatValue = settings.uiScalePercent / 100f
+    }
+    LaunchedEffect(settings.autoRotate) {
+        val activity = context as? Activity ?: return@LaunchedEffect
+        val target = settings.resolveRequestedOrientation()
+        if (activity.requestedOrientation != target) {
+            activity.requestedOrientation = target
+        }
     }
     val systemDark = isSystemInDarkTheme()
     // 透明主题按上游约定固定暗色画面；只影响最终呈现，不改动已保存的「界面配色」设置项。
@@ -641,7 +650,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         if (lyricOffsetMs == 0L) currentLyricDoc else currentLyricDoc.withOffset(lyricOffsetMs)
     }
 
-    val coverCache = remember { LruCache<String, Bitmap>(16) }
+    val coverCache = remember { LruCache<String, Bitmap>(24) }
+    val inFlightCovers = remember { java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Deferred<Bitmap?>>() }
     var glViewRef by remember { mutableStateOf<OpticalArchiveGlView?>(null) }
 
     // ── 手动缓存（独立配额：与播放时的流式缓存互不挤占） ────────────────
@@ -1052,14 +1062,28 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         downloadCoverBitmap(coverHttp, url, maxDim)
 
     suspend fun fetchTrackCoverBitmap(track: MusicTrack): Bitmap? {
-        coverCache.get(track.cacheKey)?.let { if (!it.isRecycled) return it }
-        val bmp = when {
-            track.platform == MusicPlatform.LOCAL -> localScanner.loadEmbeddedCover(track.localCoverSongId, track.albumId, track.directAudioUrl)
-            track.coverUrl.isNotEmpty() -> downloadScaledCover(track.coverUrl)
-            else -> null
+        val key = track.cacheKey
+        coverCache.get(key)?.let { if (!it.isRecycled) return it }
+        val holder = arrayOfNulls<kotlinx.coroutines.Deferred<Bitmap?>>(1)
+        val created = scope.async(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            try {
+                val bmp = when {
+                    track.platform == MusicPlatform.LOCAL -> localScanner.loadEmbeddedCover(
+                        track.localCoverSongId, track.albumId, track.directAudioUrl,
+                    )
+                    track.coverUrl.isNotEmpty() -> downloadScaledCover(track.coverUrl)
+                    else -> null
+                }
+                if (bmp != null) coverCache.put(key, bmp)
+                bmp
+            } finally {
+                holder[0]?.let { inFlightCovers.remove(key, it) }
+            }
         }
-        if (bmp != null) coverCache.put(track.cacheKey, bmp)
-        return bmp
+        holder[0] = created
+        val active = inFlightCovers.putIfAbsent(key, created) ?: created
+        if (active !== created) created.cancel()
+        return active.await()
     }
 
     fun prefetchCoverForColumn(columnKey: String, trackIdx: Int, track: MusicTrack) {
@@ -1809,9 +1833,9 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                         )
                         val url = entry.coverUrl
                         if (url.isNotBlank()) {
-                            val bmp = withContext(Dispatchers.IO) {
-                                runCatching { downloadCoverBitmap(coverHttp, url, 512) }.getOrNull()
-                            }
+                            val ovKey = "ov:$url"
+                            val bmp = coverCache.get(ovKey)?.takeIf { !it.isRecycled }
+                                ?: downloadCoverBitmap(coverHttp, url, 512)?.also { coverCache.put(ovKey, it) }
                             if (bmp != null) glViewRef?.renderer?.setCoverForId(coverId, bmp)
                         }
                     }
@@ -4642,6 +4666,12 @@ private fun SettingsTabHost(
             },
             onUiScale = { fraction ->
                 onUpdateSettings { it.copy(uiScalePercent = (70 + fraction * 80).roundToInt().coerceIn(70, 150)) }
+            },
+            onSelectAutoRotate = { enabled ->
+                onUpdateSettings { it.copy(autoRotate = enabled) }
+                onSettingsBanner(
+                    if (enabled) "横竖屏自动旋转已开启（跟随手机系统自动旋转）" else "已关闭自动旋转并锁定竖屏",
+                )
             },
             onSelectArchiveAtlasHighRes = { high ->
                 onUpdateSettings { it.copy(archiveAtlasHighRes = high) }

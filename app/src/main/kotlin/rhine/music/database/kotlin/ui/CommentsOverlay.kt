@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
+import rhine.music.database.kotlin.protocol.LocalMediaScanner
 import androidx.compose.foundation.Image
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
@@ -238,7 +239,15 @@ private fun CommentAvatar(url: String, colors: RhineColors) {
                 val bytes = avatarHttp.newCall(okhttp3.Request.Builder().url(url).build()).execute().use { res ->
                     res.body?.bytes()
                 } ?: return@runCatching null
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                val sample = LocalMediaScanner.calculateInSampleSize(bounds.outWidth, bounds.outHeight, 128)
+                BitmapFactory.decodeByteArray(
+                    bytes,
+                    0,
+                    bytes.size,
+                    BitmapFactory.Options().apply { inSampleSize = sample },
+                )
             }.getOrNull()
         }
         if (loaded != null) {

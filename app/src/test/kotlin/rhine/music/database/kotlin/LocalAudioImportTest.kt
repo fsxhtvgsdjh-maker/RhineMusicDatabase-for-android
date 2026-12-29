@@ -65,6 +65,25 @@ class LocalAudioImportTest {
         assertEquals(IMPORTED_ID_LENGTH, a.length)
     }
 
+    @Test
+    fun isValidAudioMetadataAcceptsAudioAndRejectsMuteVideoOrCorrupt() {
+        assertTrue(LocalMediaScanner.isValidAudioMetadata("yes", null, "180000"))
+        assertTrue(LocalMediaScanner.isValidAudioMetadata(null, null, "210000"))
+        assertFalse(LocalMediaScanner.isValidAudioMetadata(null, "yes", "12000"))
+        assertFalse(LocalMediaScanner.isValidAudioMetadata(null, null, null))
+        assertFalse(LocalMediaScanner.isValidAudioMetadata(null, null, "0"))
+        assertFalse(LocalMediaScanner.isValidAudioMetadata("no", null, "12000"))
+    }
+
+    @Test
+    fun calculateInSampleSizeDownsamplesLargeBitmapsToPowerOfTwo() {
+        assertEquals(1, LocalMediaScanner.calculateInSampleSize(300, 300, 512))
+        assertEquals(1, LocalMediaScanner.calculateInSampleSize(1024, 1024, 512))
+        assertEquals(4, LocalMediaScanner.calculateInSampleSize(3000, 3000, 512))
+        assertEquals(4, LocalMediaScanner.calculateInSampleSize(4000, 600, 512))
+        assertEquals(1, LocalMediaScanner.calculateInSampleSize(0, 0, 512))
+    }
+
     private companion object {
         // "imp-" 前缀 + SHA-1 前 8 字节的 16 位十六进制
         const val IMPORTED_ID_LENGTH = 4 + 16

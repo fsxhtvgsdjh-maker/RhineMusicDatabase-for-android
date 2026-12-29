@@ -457,6 +457,21 @@ class OpticalArchiveRenderer(
     private var postProgramsReady = false
     private var postProgramsFailed = false
 
+    private var finalUseAaLoc = -1
+    private var finalSkipAcrylicLoc = -1
+    private var finalSceneExtentLoc = -1
+    private var taaCurInvViewProjLoc = -1
+    private var taaCurViewProjLoc = -1
+    private var taaPrevViewProjLoc = -1
+    private var taaHistoryValidLoc = -1
+    private var easuCon0Loc = -1
+    private var easuCon1Loc = -1
+    private var rcasCon0Loc = -1
+
+    private var cassetteInstanceBoundVbo = 0
+    private var glassInstanceBoundVbo = 0
+    private val identityMat = Mat4.identity()
+
     /** 上一帧未抖动的 viewProj；null 表示没有可用历史。 */
     private var prevViewProj: Mat4? = null
 
@@ -610,7 +625,7 @@ class OpticalArchiveRenderer(
         Log.i(TAG, "Surface created: $rendererInfo | ${GLES30.glGetString(GLES30.GL_VERSION)}")
 
         val atlasHighRes = runCatching {
-            rhine.music.database.kotlin.data.RhineSettingsStore(context).load().archiveAtlasHighRes
+            rhine.music.database.kotlin.data.RhineSettingsStore.loadArchiveAtlasHighRes(context)
         }.getOrDefault(false)
         val loaded = BakedAssets.load(context.assets, atlasHighRes)
         assets = loaded
@@ -680,6 +695,18 @@ class OpticalArchiveRenderer(
         rcasProgram = 0
         postProgramsReady = false
         postProgramsFailed = false
+        finalUseAaLoc = -1
+        finalSkipAcrylicLoc = -1
+        finalSceneExtentLoc = -1
+        taaCurInvViewProjLoc = -1
+        taaCurViewProjLoc = -1
+        taaPrevViewProjLoc = -1
+        taaHistoryValidLoc = -1
+        easuCon0Loc = -1
+        easuCon1Loc = -1
+        rcasCon0Loc = -1
+        cassetteInstanceBoundVbo = 0
+        glassInstanceBoundVbo = 0
 
         // 上下文重建后所有离屏目标都要重新分配：fbo 与 tex 必须一起清零。
         // 只清 fbo 不清 tex 的话，重建时 deleteColorTarget 会按旧编号去删，
@@ -754,6 +781,10 @@ class OpticalArchiveRenderer(
         GLES30.glUniform1i(GLES30.glGetUniformLocation(taaProgram, "currentColor"), 2)
         GLES30.glUniform1i(GLES30.glGetUniformLocation(taaProgram, "historyColor"), 3)
         GLES30.glUniform1i(GLES30.glGetUniformLocation(taaProgram, "depthTex"), 4)
+        taaCurInvViewProjLoc = GLES30.glGetUniformLocation(taaProgram, "uCurInvViewProj")
+        taaCurViewProjLoc = GLES30.glGetUniformLocation(taaProgram, "uCurViewProj")
+        taaPrevViewProjLoc = GLES30.glGetUniformLocation(taaProgram, "uPrevViewProj")
+        taaHistoryValidLoc = GLES30.glGetUniformLocation(taaProgram, "uHistoryValid")
 
         GLES30.glUseProgram(fxaaProgram)
         GLES30.glUniform1i(GLES30.glGetUniformLocation(fxaaProgram, "color"), 2)
@@ -762,11 +793,14 @@ class OpticalArchiveRenderer(
         val egIdx = GLES30.glGetUniformBlockIndex(easuProgram, "GlobalBlock")
         if (egIdx >= 0) GLES30.glUniformBlockBinding(easuProgram, egIdx, 0)
         GLES30.glUniform1i(GLES30.glGetUniformLocation(easuProgram, "color"), 2)
+        easuCon0Loc = GLES30.glGetUniformLocation(easuProgram, "uCon0")
+        easuCon1Loc = GLES30.glGetUniformLocation(easuProgram, "uCon1")
 
         GLES30.glUseProgram(rcasProgram)
         val rgIdx = GLES30.glGetUniformBlockIndex(rcasProgram, "GlobalBlock")
         if (rgIdx >= 0) GLES30.glUniformBlockBinding(rcasProgram, rgIdx, 0)
         GLES30.glUniform1i(GLES30.glGetUniformLocation(rcasProgram, "color"), 2)
+        rcasCon0Loc = GLES30.glGetUniformLocation(rcasProgram, "uCon0")
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -901,8 +935,8 @@ class OpticalArchiveRenderer(
             GLES30.glBindBufferBase(GLES30.GL_UNIFORM_BUFFER, 0, globalUbo)
             bindTexture(GLES30.GL_TEXTURE2, GLES30.GL_TEXTURE_2D, fboColorTex)
             bindTexture(GLES30.GL_TEXTURE7, GLES30.GL_TEXTURE_2D, whiteTex)
-            GLES30.glUniform1f(GLES30.glGetUniformLocation(finalProgram, "useAa"), 0f)
-            GLES30.glUniform1f(GLES30.glGetUniformLocation(finalProgram, "skipAcrylic"), 1f)
+            if (finalUseAaLoc >= 0) GLES30.glUniform1f(finalUseAaLoc, 0f)
+            if (finalSkipAcrylicLoc >= 0) GLES30.glUniform1f(finalSkipAcrylicLoc, 1f)
             setSceneExtent(extentX, extentY)
             drawFullscreenQuad()
 
@@ -921,8 +955,8 @@ class OpticalArchiveRenderer(
             GLES30.glBindBufferBase(GLES30.GL_UNIFORM_BUFFER, 0, globalUbo)
             bindTexture(GLES30.GL_TEXTURE2, GLES30.GL_TEXTURE_2D, fboColorTex)
             bindTexture(GLES30.GL_TEXTURE7, GLES30.GL_TEXTURE_2D, aaTex)
-            GLES30.glUniform1f(GLES30.glGetUniformLocation(finalProgram, "useAa"), 1f)
-            GLES30.glUniform1f(GLES30.glGetUniformLocation(finalProgram, "skipAcrylic"), 0f)
+            if (finalUseAaLoc >= 0) GLES30.glUniform1f(finalUseAaLoc, 1f)
+            if (finalSkipAcrylicLoc >= 0) GLES30.glUniform1f(finalSkipAcrylicLoc, 0f)
             setSceneExtent(extentX, extentY)
             drawFullscreenQuad()
             // 只有 TAA 维护历史：其他模式清掉有效标记，之后切回 TAA 时从当前帧重新积累。
@@ -936,8 +970,8 @@ class OpticalArchiveRenderer(
             GLES30.glBindBufferBase(GLES30.GL_UNIFORM_BUFFER, 0, globalUbo)
             bindTexture(GLES30.GL_TEXTURE2, GLES30.GL_TEXTURE_2D, fboColorTex)
             bindTexture(GLES30.GL_TEXTURE7, GLES30.GL_TEXTURE_2D, whiteTex)
-            GLES30.glUniform1f(GLES30.glGetUniformLocation(finalProgram, "useAa"), 0f)
-            GLES30.glUniform1f(GLES30.glGetUniformLocation(finalProgram, "skipAcrylic"), 0f)
+            if (finalUseAaLoc >= 0) GLES30.glUniform1f(finalUseAaLoc, 0f)
+            if (finalSkipAcrylicLoc >= 0) GLES30.glUniform1f(finalSkipAcrylicLoc, 0f)
             setSceneExtent(extentX, extentY)
             drawFullscreenQuad()
             prevViewProj = null
@@ -1015,11 +1049,14 @@ class OpticalArchiveRenderer(
         pendingCoverBitmap?.let { bmp ->
             pendingCoverBitmap = null
             if (!bmp.isRecycled) {
-                activeSealColor = averageColor(bmp)
-                // 同一张位图（宿主封面缓存命中）重复投递时不重传。
-                if (!(activeCoverTex != 0 && activeCoverRef?.get() === bmp)) {
+                // 同一张位图（宿主封面缓存命中）重复投递时不重传，也不重复采样平均色。
+                val isNew = activeCoverTex == 0 || activeCoverRef?.get() !== bmp
+                if (isNew) {
                     activeCoverTex = uploadBitmapToGlTexture(activeCoverTex, bmp)
                     activeCoverRef = java.lang.ref.WeakReference(bmp)
+                    activeSealColor = averageColor(bmp)
+                } else if (activeSealColor == null) {
+                    activeSealColor = averageColor(bmp)
                 }
             }
         }
@@ -1257,8 +1294,7 @@ class OpticalArchiveRenderer(
         GLES30.glEnable(GLES30.GL_CULL_FACE)
         GLES30.glCullFace(GLES30.GL_BACK)
 
-        GLES30.glBindVertexArray(cassetteVao)
-        setupInstanceAttribs(cassetteInstanceVbo)
+        bindCassetteVaoWithInstance(cassetteInstanceVbo)
 
         if (rackProgram != 0) {
             // 精简变体只读 GlobalBlock 与三张烘焙图集：不需要逐部件上传材质，
@@ -1330,8 +1366,7 @@ class OpticalArchiveRenderer(
             val heroFlag = if (actor.isSelected) 1f else 0f
 
             // Opaque cassette parts
-            GLES30.glBindVertexArray(cassetteVao)
-            setupInstanceAttribs(heroSingleInstanceVbo)
+            bindCassetteVaoWithInstance(heroSingleInstanceVbo)
             for (part in loaded.parts) {
                 if (part.name == "Frosted_Polymer" || part.name.startsWith("Optical_Film")) continue
                 setCullForDoubleSided(true) // 焦点 & 邻壳保留双面内壁细节
@@ -1423,8 +1458,7 @@ class OpticalArchiveRenderer(
             GLES30.glDrawArraysInstanced(GLES30.GL_TRIANGLES, 0, discHubCount, 1)
 
             // Optical_Film & Frosted_Polymer
-            GLES30.glBindVertexArray(cassetteVao)
-            setupInstanceAttribs(heroSingleInstanceVbo)
+            bindCassetteVaoWithInstance(heroSingleInstanceVbo)
             val frostedAlpha = 0.62f + (0.20f - 0.62f) * snap.detail
             for (part in loaded.parts) {
                 if (part.name != "Frosted_Polymer" && !part.name.startsWith("Optical_Film")) continue
@@ -1583,7 +1617,6 @@ class OpticalArchiveRenderer(
                 GLES30.glDisable(GLES30.GL_BLEND)
                 GLES30.glDisable(GLES30.GL_CULL_FACE)
                 GLES30.glBindVertexArray(spineVao)
-                setupInstanceAttribs(heroSingleInstanceVbo)
                 began = true
             }
             uploadSingleInstance(actor.model, 0f, 0f, actor.theme, 0f)
@@ -1718,8 +1751,7 @@ class OpticalArchiveRenderer(
         GLES30.glEnable(GLES30.GL_CULL_FACE)
         GLES30.glCullFace(GLES30.GL_BACK)
         if (rackCount > 0) {
-            GLES30.glBindVertexArray(glassVao)
-            setupInstanceAttribs(cassetteInstanceVbo)
+            bindGlassVaoWithInstance(cassetteInstanceVbo)
             for (part in glass.parts) {
                 when (part.name) {
                     "Glass_Rack" -> {
@@ -1743,8 +1775,7 @@ class OpticalArchiveRenderer(
             val heroFlag = if (actor.isSelected) 1f else 0f
             // 透明主题资料库盘片保持纯色颜料；详情页当前 CD 随 detail 进度淡入封面印花。
             val coverFade = if (actor.isSelected) detailCoverFade(snap.detail) else 0f
-            GLES30.glBindVertexArray(glassVao)
-            setupInstanceAttribs(heroSingleInstanceVbo)
+            bindGlassVaoWithInstance(heroSingleInstanceVbo)
             for (part in glass.parts) {
                 when (part.name) {
                     "Glass_Disc" -> {
@@ -1795,8 +1826,7 @@ class OpticalArchiveRenderer(
         GLES30.glEnable(GLES30.GL_CULL_FACE)
         GLES30.glCullFace(GLES30.GL_BACK)
         if (rackCount > 0) {
-            GLES30.glBindVertexArray(glassVao)
-            setupInstanceAttribs(cassetteInstanceVbo)
+            bindGlassVaoWithInstance(cassetteInstanceVbo)
             glass.parts.firstOrNull { it.name == "Glass_RackGlass" }?.let { part ->
                 uploadGlassSurface(
                     part,
@@ -1815,8 +1845,7 @@ class OpticalArchiveRenderer(
             val heroFlag = if (actor.isSelected) 1f else 0f
             // 详情态当前 CD 的玻璃外盖在盘面圆环内平滑镂空，让封面印花清晰透出。
             val coverCutout = if (actor.isSelected) detailCoverFade(snap.detail) else 0f
-            GLES30.glBindVertexArray(glassVao)
-            setupInstanceAttribs(heroSingleInstanceVbo)
+            bindGlassVaoWithInstance(heroSingleInstanceVbo)
             glass.parts.firstOrNull { it.name == "Glass_Glass" }?.let { part ->
                 uploadGlassSurface(
                     part,
@@ -1842,10 +1871,26 @@ class OpticalArchiveRenderer(
         }
     }
 
+    private fun bindCassetteVaoWithInstance(vbo: Int) {
+        GLES30.glBindVertexArray(cassetteVao)
+        if (cassetteInstanceBoundVbo != vbo) {
+            setupInstanceAttribs(vbo)
+            cassetteInstanceBoundVbo = vbo
+        }
+    }
+
+    private fun bindGlassVaoWithInstance(vbo: Int) {
+        GLES30.glBindVertexArray(glassVao)
+        if (glassInstanceBoundVbo != vbo) {
+            setupInstanceAttribs(vbo)
+            glassInstanceBoundVbo = vbo
+        }
+    }
+
     private fun uploadGlobals(snap: SceneFrameSnapshot, projection: Mat4, glassActive: Boolean) {
         val projInv = projection.inverse()
-        val aoInv = snap.aoProjection.inverse()
-        val id = Mat4.identity()
+        val aoInv = if (projection === snap.projection) projInv else snap.aoProjection.inverse()
+        val id = identityMat
 
         var i = 0
         fun putMat(mat: Mat4) {
@@ -1969,6 +2014,9 @@ class OpticalArchiveRenderer(
         if (fgIdx >= 0) GLES30.glUniformBlockBinding(finalProgram, fgIdx, 0)
         GLES30.glUniform1i(GLES30.glGetUniformLocation(finalProgram, "sceneColor"), 2)
         GLES30.glUniform1i(GLES30.glGetUniformLocation(finalProgram, "aaColor"), 7)
+        finalUseAaLoc = GLES30.glGetUniformLocation(finalProgram, "useAa")
+        finalSkipAcrylicLoc = GLES30.glGetUniformLocation(finalProgram, "skipAcrylic")
+        finalSceneExtentLoc = GLES30.glGetUniformLocation(finalProgram, "sceneExtent")
 
         if (glassProgram != 0) {
             GLES30.glUseProgram(glassProgram)
@@ -2228,8 +2276,7 @@ class OpticalArchiveRenderer(
     }
 
     private fun setSceneExtent(x: Float, y: Float) {
-        val loc = GLES30.glGetUniformLocation(finalProgram, "sceneExtent")
-        if (loc >= 0) GLES30.glUniform2f(loc, x, y)
+        if (finalSceneExtentLoc >= 0) GLES30.glUniform2f(finalSceneExtentLoc, x, y)
     }
 
     private fun drawFullscreenQuad() {
@@ -2443,28 +2490,18 @@ class OpticalArchiveRenderer(
         bindTexture(GLES30.GL_TEXTURE4, GLES30.GL_TEXTURE_2D, if (depthCopyTex != 0) depthCopyTex else whiteTex)
         // 深度是带抖动投影渲染的：先用抖动后的逆矩阵还原像素真正采到的世界点，
         // 再分别用当前 / 上一帧的未抖动 viewProj 求屏幕位移（与上游 Qt 的 velocity 同口径）。
-        GLES30.glUniformMatrix4fv(
-            GLES30.glGetUniformLocation(taaProgram, "uCurInvViewProj"),
-            1,
-            false,
-            jitteredViewProj.inverse().m,
-            0,
-        )
-        GLES30.glUniformMatrix4fv(
-            GLES30.glGetUniformLocation(taaProgram, "uCurViewProj"),
-            1,
-            false,
-            unjitteredViewProj.m,
-            0,
-        )
-        GLES30.glUniformMatrix4fv(
-            GLES30.glGetUniformLocation(taaProgram, "uPrevViewProj"),
-            1,
-            false,
-            (previous ?: unjitteredViewProj).m,
-            0,
-        )
-        GLES30.glUniform1f(GLES30.glGetUniformLocation(taaProgram, "uHistoryValid"), if (valid) 1f else 0f)
+        if (taaCurInvViewProjLoc >= 0) {
+            GLES30.glUniformMatrix4fv(taaCurInvViewProjLoc, 1, false, jitteredViewProj.inverse().m, 0)
+        }
+        if (taaCurViewProjLoc >= 0) {
+            GLES30.glUniformMatrix4fv(taaCurViewProjLoc, 1, false, unjitteredViewProj.m, 0)
+        }
+        if (taaPrevViewProjLoc >= 0) {
+            GLES30.glUniformMatrix4fv(taaPrevViewProjLoc, 1, false, (previous ?: unjitteredViewProj).m, 0)
+        }
+        if (taaHistoryValidLoc >= 0) {
+            GLES30.glUniform1f(taaHistoryValidLoc, if (valid) 1f else 0f)
+        }
         drawFullscreenQuad()
 
         taaIndex = next
@@ -2494,13 +2531,7 @@ class OpticalArchiveRenderer(
         GLES30.glUseProgram(rcasProgram)
         GLES30.glBindBufferBase(GLES30.GL_UNIFORM_BUFFER, 0, globalUbo)
         bindTexture(GLES30.GL_TEXTURE2, GLES30.GL_TEXTURE_2D, resolvedTex)
-        GLES30.glUniform4f(
-            GLES30.glGetUniformLocation(rcasProgram, "uCon0"),
-            TAA_SHARPEN_CON0,
-            0f,
-            0f,
-            0f,
-        )
+        if (rcasCon0Loc >= 0) GLES30.glUniform4f(rcasCon0Loc, TAA_SHARPEN_CON0, 0f, 0f, 0f)
         drawFullscreenQuad()
         return ldrTarget.tex
     }
@@ -2523,20 +2554,24 @@ class OpticalArchiveRenderer(
         GLES30.glUseProgram(easuProgram)
         GLES30.glBindBufferBase(GLES30.GL_UNIFORM_BUFFER, 0, globalUbo)
         bindTexture(GLES30.GL_TEXTURE2, GLES30.GL_TEXTURE_2D, inputTex)
-        GLES30.glUniform4f(
-            GLES30.glGetUniformLocation(easuProgram, "uCon0"),
-            iw / ow,
-            ih / oh,
-            0.5f * iw / ow - 0.5f,
-            0.5f * ih / oh - 0.5f,
-        )
-        GLES30.glUniform4f(
-            GLES30.glGetUniformLocation(easuProgram, "uCon1"),
-            1f / iw,
-            1f / ih,
-            1f / iw,
-            -1f / ih,
-        )
+        if (easuCon0Loc >= 0) {
+            GLES30.glUniform4f(
+                easuCon0Loc,
+                iw / ow,
+                ih / oh,
+                0.5f * iw / ow - 0.5f,
+                0.5f * ih / oh - 0.5f,
+            )
+        }
+        if (easuCon1Loc >= 0) {
+            GLES30.glUniform4f(
+                easuCon1Loc,
+                1f / iw,
+                1f / ih,
+                1f / iw,
+                -1f / ih,
+            )
+        }
         drawFullscreenQuad()
 
         // 锐化档位：设置百分比 → 档（0 = 最锐），再按 1/√放大倍数 衰减。
@@ -2549,7 +2584,7 @@ class OpticalArchiveRenderer(
         GLES30.glUseProgram(rcasProgram)
         GLES30.glBindBufferBase(GLES30.GL_UNIFORM_BUFFER, 0, globalUbo)
         bindTexture(GLES30.GL_TEXTURE2, GLES30.GL_TEXTURE_2D, fsrTargets[0].tex)
-        GLES30.glUniform4f(GLES30.glGetUniformLocation(rcasProgram, "uCon0"), 2f.pow(-stops), 0f, 0f, 0f)
+        if (rcasCon0Loc >= 0) GLES30.glUniform4f(rcasCon0Loc, 2f.pow(-stops), 0f, 0f, 0f)
         drawFullscreenQuad()
         return fsrTargets[1].tex
     }

@@ -2,6 +2,7 @@ package rhine.music.database.kotlin.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.pm.ActivityInfo
 import rhine.music.database.kotlin.audio.PlaybackFailurePolicy
 import rhine.music.database.kotlin.audio.SongCacheEngine
 import rhine.music.database.kotlin.protocol.AaMode
@@ -40,6 +41,8 @@ data class RhineAppSettings(
     val playlistTrackOrder: PlaylistTrackOrder = PlaylistTrackOrder.ASC,
     /** 界面整体缩放（百分比，无级调节）。 */
     val uiScalePercent: Int = 100,
+    /** 横竖屏自动旋转：开启时跟随手机系统自动旋转（系统关闭时保持不旋转）；关闭则锁定竖屏。 */
+    val autoRotate: Boolean = true,
     /** CD 盒正面图集分辨率：true = 高（2048²），false = 低（1024²）。 */
     val archiveAtlasHighRes: Boolean = false,
     /** CD 盒侧面（封条）显示歌曲标题。 */
@@ -107,6 +110,17 @@ data class RhineAppSettings(
         ThemeMode.LIGHT -> false
     }
 
+    fun resolveRequestedOrientation(): Int = requestedOrientationFor(autoRotate)
+
+    companion object {
+        /**
+         * 开启时使用 SCREEN_ORIENTATION_USER（跟随系统自动旋转设置：系统开则横竖屏自动旋转，系统关则保持不自动旋转）；
+         * 关闭时使用 SCREEN_ORIENTATION_PORTRAIT 锁定竖屏。
+         */
+        fun requestedOrientationFor(autoRotate: Boolean): Int =
+            if (autoRotate) ActivityInfo.SCREEN_ORIENTATION_USER else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+    }
+
     fun restoredDefaults(): RhineAppSettings = RhineAppSettings(
         platform = platform,
         neteaseCookie = neteaseCookie,
@@ -127,7 +141,7 @@ data class RhineAppSettings(
  */
 class RhineSettingsStore(context: Context) {
     private val prefs: SharedPreferences =
-        context.getSharedPreferences("rhine_kotlin_settings", Context.MODE_PRIVATE)
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val vault = CredentialVault(context)
 
     fun load(): RhineAppSettings {
@@ -160,6 +174,7 @@ class RhineSettingsStore(context: Context) {
             playbackMode = PlaybackMode.fromId(prefs.getString(KEY_PLAYBACK_MODE, PlaybackMode.ORDER.id)),
             playlistTrackOrder = PlaylistTrackOrder.fromId(prefs.getString(KEY_PLAYLIST_TRACK_ORDER, PlaylistTrackOrder.ASC.id)),
             uiScalePercent = prefs.getInt(KEY_UI_SCALE, 100).coerceIn(70, 150),
+            autoRotate = prefs.getBoolean(KEY_AUTO_ROTATE, true),
             archiveAtlasHighRes = prefs.getBoolean(KEY_ARCHIVE_ATLAS_HI, false),
             spineTitle = prefs.getBoolean(KEY_SPINE_TITLE, false),
             autoPerformanceTuned = prefs.getBoolean(KEY_AUTO_PERFORMANCE_TUNED, false),
@@ -227,6 +242,7 @@ class RhineSettingsStore(context: Context) {
             .putString(KEY_PLAYBACK_MODE, settings.playbackMode.id)
             .putString(KEY_PLAYLIST_TRACK_ORDER, settings.playlistTrackOrder.id)
             .putInt(KEY_UI_SCALE, settings.uiScalePercent)
+            .putBoolean(KEY_AUTO_ROTATE, settings.autoRotate)
             .putBoolean(KEY_ARCHIVE_ATLAS_HI, settings.archiveAtlasHighRes)
             .putBoolean(KEY_SPINE_TITLE, settings.spineTitle)
             .putBoolean(KEY_AUTO_PERFORMANCE_TUNED, settings.autoPerformanceTuned)
@@ -268,61 +284,71 @@ class RhineSettingsStore(context: Context) {
             .apply()
     }
 
-    private companion object {
-        const val KEY_PLATFORM = "platform"
-        const val KEY_COOKIE = "netease_cookie"
-        const val KEY_UID = "netease_uid"
-        const val KEY_NICKNAME = "netease_nickname"
-        const val KEY_AVATAR = "netease_avatar"
-        const val KEY_QQ_COOKIE = "qq_cookie"
-        const val KEY_KUGOU_COOKIE = "kugou_cookie"
-        const val KEY_BODIAN_COOKIE = "bodian_cookie"
-        const val KEY_QUALITY = "sound_quality"
-        const val KEY_AUDIO_OUTPUT = "audio_output_policy"
-        const val KEY_ALTERNATE_SOURCE = "alternate_source"
-        const val KEY_PLAYBACK_FAILURE_POLICY = "playback_failure_policy"
-        const val KEY_SINGLE_PLAY_MODE = "single_play_mode"
-        const val KEY_PLAYBACK_MODE = "playback_mode"
-        const val KEY_PLAYLIST_TRACK_ORDER = "playlist_track_order"
-        const val KEY_UI_SCALE = "ui_scale_percent"
-        const val KEY_ARCHIVE_ATLAS_HI = "archive_atlas_high_res"
-        const val KEY_SPINE_TITLE = "cd_spine_title"
-        const val KEY_AUTO_PERFORMANCE_TUNED = "auto_performance_tuned"
-        const val KEY_DETAIL_AUTOPLAY = "detail_autoplay"
-        const val KEY_KEEP_LIST_ON_SWITCH = "keep_list_on_switch"
-        const val KEY_SHOW_LIKED = "archive_show_liked"
-        const val KEY_LANE2 = "archive_lane2"
-        const val KEY_LANE3 = "archive_lane3"
-        const val KEY_SHOW_ALBUMS = "archive_show_albums"
-        const val KEY_SHOW_SEARCH = "archive_show_search"
-        const val KEY_SEARCH_SLOT_MODE = "archive_search_slot_mode"
-        const val KEY_THEME_MODE = "theme_mode"
-        const val KEY_ARCHIVE_THEME = "archive_scene_theme"
-        const val KEY_GLASS_BOX_TRANSPARENCY = "glass_box_transparency_percent"
-        const val KEY_DARK = "theme_dark"
-        const val KEY_ARCHIVE_MASK = "archive_mask_percent"
-        const val KEY_STARTUP_ANIMATION = "startup_animation"
-        const val KEY_VSYNC = "vsync_enabled"
-        const val KEY_RENDER_SCALE = "render_scale_percent"
-        const val KEY_DYNAMIC_RESOLUTION = "dynamic_resolution"
-        const val KEY_DYNAMIC_RESOLUTION_PERCENT = "dynamic_resolution_percent"
-        const val KEY_AUTO_COLLECTION_OVERVIEW = "auto_collection_overview"
-        const val KEY_AA_MODE = "aa_mode"
-        const val KEY_AA_SCALE = "aa_scale_percent"
-        const val KEY_FSR_SHARPNESS = "fsr_sharpness_percent"
-        const val KEY_CD_DETAIL_SCOPE = "cd_detail_scope"
-        const val KEY_MOTION_MODE = "motion_mode"
-        const val KEY_ANIMATION_SPEED = "animation_speed"
-        const val KEY_CD_ROTATION_SPEED = "cd_rotation_speed"
-        const val KEY_DISC_ROTATION = "disc_rotation"
-        const val KEY_PERFORMANCE_HUD = "performance_hud"
-        const val KEY_RENDER_PROFILING = "render_profiling"
-        const val KEY_CHECK_UPDATE = "check_update_on_startup"
-        const val KEY_UI_SOUNDS = "ui_sounds"
-        const val KEY_AUDIO_CACHE_LIMIT = "audio_cache_limit_mb"
-        const val KEY_SONG_CACHE_LIMIT = "song_cache_limit_mb"
-        const val KEY_VOLUME = "volume"
-        const val KEY_LYRICS_TRANSLATION = "lyrics_translation"
-        const val KEY_LYRICS_WORD_HIGHLIGHT = "lyrics_word_highlight"
+    companion object {
+        private const val PREFS_NAME = "rhine_kotlin_settings"
+        private const val KEY_AUTO_ROTATE = "auto_rotate"
+        private const val KEY_PLATFORM = "platform"
+        private const val KEY_COOKIE = "netease_cookie"
+        private const val KEY_UID = "netease_uid"
+        private const val KEY_NICKNAME = "netease_nickname"
+        private const val KEY_AVATAR = "netease_avatar"
+        private const val KEY_QQ_COOKIE = "qq_cookie"
+        private const val KEY_KUGOU_COOKIE = "kugou_cookie"
+        private const val KEY_BODIAN_COOKIE = "bodian_cookie"
+        private const val KEY_QUALITY = "sound_quality"
+        private const val KEY_AUDIO_OUTPUT = "audio_output_policy"
+        private const val KEY_ALTERNATE_SOURCE = "alternate_source"
+        private const val KEY_PLAYBACK_FAILURE_POLICY = "playback_failure_policy"
+        private const val KEY_SINGLE_PLAY_MODE = "single_play_mode"
+        private const val KEY_PLAYBACK_MODE = "playback_mode"
+        private const val KEY_PLAYLIST_TRACK_ORDER = "playlist_track_order"
+        private const val KEY_UI_SCALE = "ui_scale_percent"
+        private const val KEY_ARCHIVE_ATLAS_HI = "archive_atlas_high_res"
+        private const val KEY_SPINE_TITLE = "cd_spine_title"
+        private const val KEY_AUTO_PERFORMANCE_TUNED = "auto_performance_tuned"
+        private const val KEY_DETAIL_AUTOPLAY = "detail_autoplay"
+        private const val KEY_KEEP_LIST_ON_SWITCH = "keep_list_on_switch"
+        private const val KEY_SHOW_LIKED = "archive_show_liked"
+        private const val KEY_LANE2 = "archive_lane2"
+        private const val KEY_LANE3 = "archive_lane3"
+        private const val KEY_SHOW_ALBUMS = "archive_show_albums"
+        private const val KEY_SHOW_SEARCH = "archive_show_search"
+        private const val KEY_SEARCH_SLOT_MODE = "archive_search_slot_mode"
+        private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_ARCHIVE_THEME = "archive_scene_theme"
+        private const val KEY_GLASS_BOX_TRANSPARENCY = "glass_box_transparency_percent"
+        private const val KEY_DARK = "theme_dark"
+        private const val KEY_ARCHIVE_MASK = "archive_mask_percent"
+        private const val KEY_STARTUP_ANIMATION = "startup_animation"
+        private const val KEY_VSYNC = "vsync_enabled"
+        private const val KEY_RENDER_SCALE = "render_scale_percent"
+        private const val KEY_DYNAMIC_RESOLUTION = "dynamic_resolution"
+        private const val KEY_DYNAMIC_RESOLUTION_PERCENT = "dynamic_resolution_percent"
+        private const val KEY_AUTO_COLLECTION_OVERVIEW = "auto_collection_overview"
+        private const val KEY_AA_MODE = "aa_mode"
+        private const val KEY_AA_SCALE = "aa_scale_percent"
+        private const val KEY_FSR_SHARPNESS = "fsr_sharpness_percent"
+        private const val KEY_CD_DETAIL_SCOPE = "cd_detail_scope"
+        private const val KEY_MOTION_MODE = "motion_mode"
+        private const val KEY_ANIMATION_SPEED = "animation_speed"
+        private const val KEY_CD_ROTATION_SPEED = "cd_rotation_speed"
+        private const val KEY_DISC_ROTATION = "disc_rotation"
+        private const val KEY_PERFORMANCE_HUD = "performance_hud"
+        private const val KEY_RENDER_PROFILING = "render_profiling"
+        private const val KEY_CHECK_UPDATE = "check_update_on_startup"
+        private const val KEY_UI_SOUNDS = "ui_sounds"
+        private const val KEY_AUDIO_CACHE_LIMIT = "audio_cache_limit_mb"
+        private const val KEY_SONG_CACHE_LIMIT = "song_cache_limit_mb"
+        private const val KEY_VOLUME = "volume"
+        private const val KEY_LYRICS_TRANSLATION = "lyrics_translation"
+        private const val KEY_LYRICS_WORD_HIGHLIGHT = "lyrics_word_highlight"
+
+        fun loadAutoRotate(context: Context): Boolean =
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_AUTO_ROTATE, true)
+
+        fun loadArchiveAtlasHighRes(context: Context): Boolean =
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_ARCHIVE_ATLAS_HI, false)
     }
 }

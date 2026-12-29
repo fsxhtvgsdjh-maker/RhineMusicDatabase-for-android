@@ -222,6 +222,13 @@ class OpticalSceneController {
             2 to 6, 3 to 7, 4 to 5, 4 to 6, 5 to 7, 6 to 7,
         )
 
+        private val BG_LIGHT_LINEAR = BakedAssets.srgbHexToLinear(0xEAE5E1)
+        private val BG_DARK_LINEAR = BakedAssets.srgbHexToLinear(0x11181B)
+        private val FOG_DARK_LINEAR = BakedAssets.srgbHexToLinear(0x263136)
+        private val FLOOR_LIGHT_LINEAR = BakedAssets.srgbHexToLinear(0xD8C9B9)
+        private val FLOOR_DARK_LINEAR = BakedAssets.srgbHexToLinear(0x192125)
+        private val EMPTY_FLOAT_ARRAY = FloatArray(0)
+
         /** SceneMotion::track：单调 Hermite 插值；stationaryEnds 时两端速度归零。 */
         private fun track(keys: List<Pair<Double, Double>>, time: Double, stationaryEnds: Boolean): Double {
             if (keys.isEmpty()) return 0.0
@@ -787,6 +794,8 @@ class OpticalSceneController {
 
     private val lock = Any()
     private val columns = LinkedHashMap<String, Column>()
+    private var rackMatricesScratch = FloatArray(128 * 16)
+    private var rackStatesScratch = FloatArray(128 * 4)
     private var nextColumnId = 1
     private var nextActorId = 3
     private var activeKey: String = ""
@@ -2048,11 +2057,10 @@ class OpticalSceneController {
         val cells = if (overviewEmpty) emptyList() else visibleCellsLocked(aspect, projection, view)
         val cameraLane = columnCamera.value / LANE_PITCH + 2.0
         val actorCell = CellCoord(actorLane, actorRow)
-        val returningCells = returning.map { it.cell }.toSet()
+        val returningCells = if (returning.isEmpty()) emptySet() else returning.mapTo(HashSet(returning.size)) { it.cell }
         val extended = detailScope == CdDetailScope.EXTENDED
 
-        val instMatrices = ArrayList<Float>(max(64, cells.size) * 16)
-        val instStates = ArrayList<Float>(max(64, cells.size) * 4)
+        var rackCount = 0
         val heroActors = mutableListOf<CardActorState>()
         drawnCells.clear()
         drawnMatrices.clear()
@@ -2106,11 +2114,20 @@ class OpticalSceneController {
             val model = Mat4.compose(position, rx = slope * tilt)
             drawnCells += cell
             drawnMatrices += model
-            for (value in model.m) instMatrices.add(value)
-            instStates.add(0f) // quality
-            instStates.add(0f) // clarity
-            instStates.add(cellTheme)
-            instStates.add(0f) // mode
+            val matOffset = rackCount * 16
+            if (matOffset + 16 > rackMatricesScratch.size) {
+                rackMatricesScratch = rackMatricesScratch.copyOf(max(matOffset + 16, rackMatricesScratch.size * 2))
+            }
+            val stateOffset = rackCount * 4
+            if (stateOffset + 4 > rackStatesScratch.size) {
+                rackStatesScratch = rackStatesScratch.copyOf(max(stateOffset + 4, rackStatesScratch.size * 2))
+            }
+            System.arraycopy(model.m, 0, rackMatricesScratch, matOffset, 16)
+            rackStatesScratch[stateOffset] = 0f // quality
+            rackStatesScratch[stateOffset + 1] = 0f // clarity
+            rackStatesScratch[stateOffset + 2] = cellTheme
+            rackStatesScratch[stateOffset + 3] = 0f // mode
+            rackCount++
         }
 
         // ---- 主体与归位卡片 ----
@@ -2187,8 +2204,10 @@ class OpticalSceneController {
 
         // 远 -> 近排序主列焦点与邻近卡片，确保半透明玻璃外壳叠加顺序正确
         heroActors.sortByDescending { actor ->
-            val p = Vec3(actor.model.m[12], actor.model.m[13], actor.model.m[14])
-            (p - eye).lengthSquared()
+            val dx = actor.model.m[12] - eye.x
+            val dy = actor.model.m[13] - eye.y
+            val dz = actor.model.m[14] - eye.z
+            dx * dx + dy * dy + dz * dz
         }
 
         // ---- 可检视（详情态旋转）与净空 ----
@@ -2206,11 +2225,11 @@ class OpticalSceneController {
         clearance = actorPosition.y - neighborTop
         canInspect = targetDetailMode && detail > 0.9 && pulseGain < 0.01 && clearance > 0.3
 
-        val (bgLightR, bgLightG, bgLightB) = BakedAssets.srgbHexToLinear(0xEAE5E1)
-        val (bgDarkR, bgDarkG, bgDarkB) = BakedAssets.srgbHexToLinear(0x11181B)
-        val (fogDarkR, fogDarkG, fogDarkB) = BakedAssets.srgbHexToLinear(0x263136)
-        val (floorLightR, floorLightG, floorLightB) = BakedAssets.srgbHexToLinear(0xD8C9B9)
-        val (floorDarkR, floorDarkG, floorDarkB) = BakedAssets.srgbHexToLinear(0x192125)
+        val (bgLightR, bgLightG, bgLightB) = BG_LIGHT_LINEAR
+        val (bgDarkR, bgDarkG, bgDarkB) = BG_DARK_LINEAR
+        val (fogDarkR, fogDarkG, fogDarkB) = FOG_DARK_LINEAR
+        val (floorLightR, floorLightG, floorLightB) = FLOOR_LIGHT_LINEAR
+        val (floorDarkR, floorDarkG, floorDarkB) = FLOOR_DARK_LINEAR
 
         val fogColor = Vec3(
             bgLightR + (fogDarkR - bgLightR) * bgTheme.toFloat(),
@@ -2248,9 +2267,9 @@ class OpticalSceneController {
             floorModel = Mat4.compose(Vec3(0f, -4.63f, 0f), rx = (-PI / 2.0).toFloat()),
             floorColor = floorColor,
             rackInstances = RackInstanceData(
-                matrices = instMatrices.toFloatArray(),
-                states = instStates.toFloatArray(),
-                instanceCount = instStates.size / 4,
+                matrices = if (rackCount == 0) EMPTY_FLOAT_ARRAY else rackMatricesScratch.copyOf(rackCount * 16),
+                states = if (rackCount == 0) EMPTY_FLOAT_ARRAY else rackStatesScratch.copyOf(rackCount * 4),
+                instanceCount = rackCount,
             ),
             heroActors = heroActors,
             motionRenderLow = motionResolution.low() && !bootActive,

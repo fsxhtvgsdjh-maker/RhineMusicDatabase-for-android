@@ -1,5 +1,6 @@
 package rhine.music.database.kotlin
 
+import android.content.pm.ActivityInfo
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -158,6 +159,9 @@ class NeteaseProtocolParsingTest {
     @Test
     fun expandedSettingsDefaultsPreserveCredentialsAndResolveThemeAndScope() {
         assertEquals(listOf(CdDetailScope.EXTENDED, CdDetailScope.SELECTED_ONLY), CdDetailScope.entries)
+        assertTrue(RhineAppSettings().autoRotate)
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_USER, RhineAppSettings.requestedOrientationFor(true))
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, RhineAppSettings.requestedOrientationFor(false))
         val custom = RhineAppSettings(
             platform = MusicPlatform.KUGOU,
             qqCookie = "uin=123; qm_keyst=abc",
@@ -165,6 +169,7 @@ class NeteaseProtocolParsingTest {
             audioOutputPolicy = AudioOutputPolicy.SOURCE,
             alternateSource = true,
             singlePlayMode = SinglePlayMode.APPEND,
+            autoRotate = false,
             detailAutoplay = true,
             keepListOnSwitch = true,
             themeMode = ThemeMode.SYSTEM,
@@ -181,11 +186,14 @@ class NeteaseProtocolParsingTest {
         )
         assertTrue(custom.resolveDark(systemDark = true))
         assertTrue(!custom.resolveDark(systemDark = false))
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, custom.resolveRequestedOrientation())
 
         val restored = custom.restoredDefaults()
         assertEquals(MusicPlatform.KUGOU, restored.platform)
         assertEquals("uin=123; qm_keyst=abc", restored.qqCookie)
         assertEquals("userid=99; token=tok", restored.kugouCookie)
+        assertTrue(restored.autoRotate)
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_USER, restored.resolveRequestedOrientation())
         assertEquals(CdDetailScope.EXTENDED, restored.cdDetailScope)
         assertEquals(85, restored.renderScalePercent)
         assertEquals(SoundQuality.LOSSLESS, restored.soundQuality)

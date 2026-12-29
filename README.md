@@ -52,7 +52,7 @@ Android 实机截图（竖屏）：
 
 ## 下载与安装
 
-前往 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载最新的 `RMDKOTLIN.V4.1-android-arm64-v8a-signed.apk` 侧载安装。
+前往 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载最新的 `RMDKOTLIN.V4.2-android-arm64-v8a-signed.apk` 侧载安装。
 
 - **系统要求**：Android 9.0（API 28）及以上、`arm64-v8a`、OpenGL ES 3.0+。
 - **音频后端**：Media3 / ExoPlayer 1.5.1；`RhineMediaService` 前台媒体服务维护通知栏、锁屏元数据与音频焦点调度。
@@ -114,6 +114,7 @@ Android 实机截图（竖屏）：
 ### 界面与系统
 
 - [x] 竖屏 / 横屏 3D 光盘盒 / 唱片 / 资料库交互，莱茵与透明两套场景主题；横屏按原项目 iPad 宽屏布局（右栏档案卡、通栏播放条、居中弹层页）
+- [x] 自动旋转开关（开启时遵循手机系统自动旋转设置，关闭锁定竖屏）
 - [x] 资料库栏位可配置（第 1~4 栏与搜索栏内容），每个栏位对应 3D 机架上一栏
 - [x] 设置二级菜单（12 个分类）与三级浮层，系统返回键逐级回退
 - [x] 界面大小无级调节（70%–150%）、CD 盒正面图集高低分辨率
@@ -169,7 +170,15 @@ Qt 实现收在 `legacy-qt/`，**当前布局下无法直接构建**：`CMakeLis
 
 完整逐版记录见 [HANDOVER.md](HANDOVER.md)。近期：
 
-### `V4.1`（当前发布版）
+### `V4.2`（当前发布版）
+
+- **新增横竖屏「自动旋转」开关并遵循系统旋转锁**：清单方向由 `fullSensor` 改为 `user`，并在 设置 → 05 终端偏好 新增「自动旋转」开关（默认「开启（跟随系统）」）：开启时使用 `SCREEN_ORIENTATION_USER`（系统开启自动旋转时横竖屏自动切换，系统关闭自动旋转时保持不旋转）；关闭时使用 `SCREEN_ORIENTATION_PORTRAIT` 锁定竖屏并持久化至冷启动。
+- **3D 场景与 OpenGL ES 渲染热路径优化**：消除 `OpticalSceneController` 每帧 `ArrayList<Float>` 装箱与冗余 `Vec3`/`HashSet` 分配；`OpticalArchiveRenderer` 缓存后处理 uniform location 与 VAO 实例 VBO 绑定状态，启动与 GL 创建跳过 KeyStore 解密直读设置，非 TAA 帧跳过重复矩阵求逆，重复封面跳过平均色采样。
+- **本地音频导入校验与封面/头像内存优化**：修复 `importOne` 未校验音轨的问题（拒绝无音轨纯视频与损坏文件）；导入曲目扫描增加元数据缓存避免重复解封装；本地内嵌封面 / 专辑图按 512px、评论头像按 128px 降采样；资料库封面 LRU 扩至 24、并发取图去重，选择专辑俯瞰复用封面缓存。
+- 单元测试 192 项通过；MuMu 12（Android 12）冒烟与回归测试通过。
+- 兼容 V4.1 的全部内容（见下）。
+
+### `V4.1`
 
 - **本地音乐新增「导入本地音频」**：设置 → 01 音乐平台 切到「本地音乐」后出现「导入」入口，从系统文件选择器多选音频复制到应用私有目录（`files/imported_audio`）并加入本地歌曲列表；不修改原文件、不依赖媒体读取权限，重名自动编号，非音频文件会被拒绝。
 - **多格式与标签 / 封面**：复制时用 `MediaMetadataRetriever` 校验并在缺扩展名时按 MIME 补齐，实测 MP3 / FLAC / M4A(AAC) / OGG(Vorbis) / Opus / WAV 均可导入并播放；读取内嵌标题、歌手、专辑、时长与内嵌封面，缺失时回退文件名 /「本地音乐」/「本地设备」。
