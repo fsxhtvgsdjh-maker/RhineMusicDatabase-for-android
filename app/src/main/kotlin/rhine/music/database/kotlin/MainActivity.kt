@@ -3849,7 +3849,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 },
                 text = {
                     Text(
-                        text = "哒哒～(｡•ᴗ•｡)✧\n这套超好听的 Rhine DSP 声学引擎、Flick 调音链路，还有酷酷的莱茵界面灵感，都是上游原作者 MikeQu223 爆肝打磨出来的喔！\n\n如果它有悄悄戳中你的耳朵，有空去 GitHub 给原作者点颗小星星吧 ⭐\n你的每一份喜欢，都会变成原作者继续更新的能量小电池哟 (つ´ω`)つ♡",
+                        text = "哒哒～(｡•ᴗ•｡)✧\n这套超好听的音频链路和 Rhine DSP / Flick 调音引擎，是上游贡献者 迢辰（Aibeto）和原作者 MikeQu223 一起爆肝打磨出来的喔！\n\n如果它有悄悄戳中你的耳朵，有空去 GitHub 给他们点颗小星星吧 ⭐\n你的每一份喜欢，都会变成大家继续更新的能量小电池哟 (つ´ω`)つ♡",
                         fontFamily = fonts.regular,
                         fontSize = 13.sp,
                         lineHeight = 20.sp,
@@ -3870,7 +3870,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                             )
                         }
                     }) {
-                        Text("去给原作者点星星 ⭐", color = colors.muted, fontFamily = fonts.regular)
+                        Text("去给他们点星星 ⭐", color = colors.muted, fontFamily = fonts.regular)
                     }
                 },
             )

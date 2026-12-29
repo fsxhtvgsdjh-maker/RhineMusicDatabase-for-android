@@ -2478,8 +2478,8 @@ fun SettingsScreen(
                         SettingActionRow(
                             colors = colors,
                             fonts = fonts,
-                            title = "支持原作者 MikeQu223",
-                            subtitle = "声学引擎与 UI 灵感源自上游 Rhine-Music-Database（MIT Flick DSP）",
+                            title = "支持原作者与贡献者",
+                            subtitle = "音频链路与引擎源自上游 MikeQu223 与 迢辰（Aibeto）（MIT Flick DSP）",
                             actionLabel = "GitHub ↗",
                             onClick = {
                                 runCatching {
