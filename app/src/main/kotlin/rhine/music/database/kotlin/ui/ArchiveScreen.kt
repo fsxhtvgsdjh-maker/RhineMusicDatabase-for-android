@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -31,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
@@ -82,21 +84,36 @@ fun ArchiveScreen(
 
     LaunchedEffect(selectedIdx, tracks.firstOrNull()?.cacheKey, tracks.size) {
         if (selectedIdx in tracks.indices) {
-            listState.animateScrollToItem(selectedIdx)
+            // 对齐上游 iOS：选中项固定在第 2 槽，上下都能看到相邻曲目。
+            listState.animateScrollToItem((selectedIdx - 1).coerceAtLeast(0))
         } else if (tracks.isNotEmpty()) {
             listState.scrollToItem(0)
         }
     }
 
+    val glass = colors.isGlass
     Column(
         modifier = modifier
             .fillMaxSize()
+            .then(
+                if (glass) {
+                    Modifier.background(
+                        Brush.verticalGradient(
+                            0.00f to colors.paper.copy(alpha = 0.56f),
+                            0.20f to colors.paper.copy(alpha = 0.22f),
+                            0.32f to Color.Transparent,
+                        ),
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .statusBarsPadding(),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 10.dp),
+                .padding(horizontal = 20.dp, vertical = 8.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -108,15 +125,15 @@ fun ArchiveScreen(
                         text = "RHINE LAB",
                         color = colors.ink,
                         fontFamily = fonts.bold,
-                        fontSize = 20.sp,
+                        fontSize = 18.sp,
                         letterSpacing = 0.8.sp,
                     )
-                    Spacer(Modifier.height(2.dp))
+                    Spacer(Modifier.height(1.dp))
                     Text(
                         text = "MUSIC ARCHIVE / 音乐资料库",
                         color = colors.muted,
                         fontFamily = fonts.regular,
-                        fontSize = 9.sp,
+                        fontSize = 8.sp,
                         letterSpacing = 0.5.sp,
                     )
                 }
@@ -124,17 +141,17 @@ fun ArchiveScreen(
                     text = "AUDIO TERMINAL / RL–004",
                     color = colors.muted,
                     fontFamily = fonts.regular,
-                    fontSize = 9.sp,
+                    fontSize = 8.sp,
                     letterSpacing = 0.4.sp,
                     modifier = Modifier.padding(top = 4.dp),
                 )
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(0.7.dp)
-                    .background(colors.line),
+                    .background(colors.line.copy(alpha = if (glass) 0.55f else 1f)),
             )
         }
 
@@ -142,37 +159,63 @@ fun ArchiveScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(horizontal = if (glass) 12.dp else 20.dp, vertical = if (glass) 2.dp else 0.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (glass) 4.dp else 8.dp),
             ) {
                 visibleTabs.forEach { tab ->
                     val active = tab.key == activeTab.key
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = { onSelectTab(tab) },
-                            ),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Text(
-                            text = tab.title,
-                            color = if (active) colors.ink else colors.muted,
-                            fontFamily = if (active) fonts.bold else fonts.regular,
-                            fontSize = 11.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(vertical = 8.dp),
-                        )
+                    if (glass) {
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .height(if (active) 2.5.dp else 0.7.dp)
-                                .background(if (active) colors.amber else colors.line),
-                        )
+                                .weight(1f)
+                                .glassPill(colors, selected = active)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = { onSelectTab(tab) },
+                                )
+                                .padding(horizontal = 3.dp, vertical = 7.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = tab.title,
+                                color = if (active) colors.ink else colors.muted,
+                                fontFamily = if (active) fonts.bold else fonts.regular,
+                                fontSize = if (visibleTabs.size >= 5) 9.5.sp else 10.5.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = { onSelectTab(tab) },
+                                ),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = tab.title,
+                                color = if (active) colors.ink else colors.muted,
+                                fontFamily = if (active) fonts.bold else fonts.regular,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(vertical = 8.dp),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(if (active) 2.5.dp else 0.7.dp)
+                                    .background(if (active) colors.amber else colors.line),
+                            )
+                        }
                     }
                 }
             }
@@ -181,53 +224,66 @@ fun ArchiveScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = activeTab.title,
                 color = colors.ink,
                 fontFamily = fonts.bold,
-                fontSize = 24.sp,
+                fontSize = if (glass) 20.sp else 23.sp,
                 letterSpacing = 0.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
+                        .then(
+                            if (glass) Modifier.glassPill(colors).padding(horizontal = 9.dp, vertical = 5.dp)
+                            else Modifier.padding(vertical = 4.dp, horizontal = 4.dp),
+                        )
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                             onClick = onCacheAll,
-                        )
-                        .padding(vertical = 4.dp, horizontal = 4.dp),
+                        ),
                 ) {
                     Text(
                         text = "⬇ 缓存本单",
                         color = colors.muted,
                         fontFamily = fonts.regular,
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(6.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
+                        .then(
+                            if (glass) Modifier.glassPill(colors, selected = true).padding(horizontal = 9.dp, vertical = 5.dp)
+                            else Modifier.padding(vertical = 4.dp, horizontal = 4.dp),
+                        )
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                             onClick = onPlayAll,
-                        )
-                        .padding(vertical = 4.dp, horizontal = 4.dp),
+                        ),
                 ) {
-                    RhineTriangleIcon(color = colors.ink, filled = false, size = 13.dp, strokeWidth = 1.3.dp)
-                    Spacer(Modifier.width(6.dp))
+                    RhineTriangleIcon(color = colors.ink, filled = false, size = 11.dp, strokeWidth = 1.3.dp)
+                    Spacer(Modifier.width(4.dp))
                     Text(
                         text = "播放全部",
                         color = colors.ink,
                         fontFamily = fonts.regular,
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
@@ -240,12 +296,21 @@ fun ArchiveScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(
-                    Brush.verticalGradient(
-                        0.00f to Color.Transparent,
-                        0.22f to colors.paper.copy(alpha = (0.48f * maskScale).coerceIn(0.05f, 0.92f)),
-                        0.68f to colors.paper.copy(alpha = (0.84f * maskScale).coerceIn(0.15f, 0.98f)),
-                        1.00f to colors.paper.copy(alpha = (0.94f * maskScale).coerceIn(0.25f, 1.00f)),
-                    ),
+                    if (glass) {
+                        Brush.verticalGradient(
+                            0.00f to Color.Transparent,
+                            0.18f to colors.paper.copy(alpha = (0.44f * maskScale).coerceIn(0.08f, 0.80f)),
+                            0.60f to colors.paper.copy(alpha = (0.68f * maskScale).coerceIn(0.18f, 0.88f)),
+                            1.00f to colors.paper.copy(alpha = (0.82f * maskScale).coerceIn(0.28f, 0.94f)),
+                        )
+                    } else {
+                        Brush.verticalGradient(
+                            0.00f to Color.Transparent,
+                            0.22f to colors.paper.copy(alpha = (0.48f * maskScale).coerceIn(0.05f, 0.92f)),
+                            0.68f to colors.paper.copy(alpha = (0.84f * maskScale).coerceIn(0.15f, 0.98f)),
+                            1.00f to colors.paper.copy(alpha = (0.94f * maskScale).coerceIn(0.25f, 1.00f)),
+                        )
+                    },
                 )
                 .padding(top = 12.dp, bottom = 6.dp),
         ) {
@@ -258,7 +323,7 @@ fun ArchiveScreen(
             ) {
                 Text(
                     text = "上下滑动浏览 / TRACK INDEX",
-                    color = colors.muted,
+                    color = if (glass) colors.ink.copy(alpha = 0.78f) else colors.muted,
                     fontFamily = fonts.regular,
                     fontSize = 10.sp,
                     letterSpacing = 0.5.sp,
@@ -272,7 +337,7 @@ fun ArchiveScreen(
                             tracks.size,
                         )
                     },
-                    color = colors.muted,
+                    color = if (glass) colors.ink.copy(alpha = 0.78f) else colors.muted,
                     fontFamily = fonts.regular,
                     fontSize = 10.sp,
                     letterSpacing = 0.5.sp,
@@ -333,7 +398,22 @@ fun ArchiveScreen(
                             .fillMaxWidth()
                             .padding(horizontal = 20.dp)
                             .height(IntrinsicSize.Min)
-                            .background(if (active) colors.amber.copy(alpha = 0.14f) else Color.Transparent)
+                            .then(
+                                if (active && glass) {
+                                    Modifier.liquidGlass(
+                                        shape = RoundedCornerShape(12.dp),
+                                        base = colors.amber,
+                                        opacity = 0.20f,
+                                        borderAlpha = 0.45f,
+                                        borderWidth = 0.9.dp,
+                                        accentBorder = true,
+                                    )
+                                } else if (active) {
+                                    Modifier.background(colors.amber.copy(alpha = 0.14f))
+                                } else {
+                                    Modifier
+                                },
+                            )
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,

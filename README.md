@@ -52,7 +52,7 @@ Android 实机截图（竖屏）：
 
 ## 下载与安装
 
-前往 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载最新的 `RMDKOTLIN.V4.2-android-arm64-v8a-signed.apk` 侧载安装。
+前往 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载最新的 `RMDKOTLIN.V4.3-android-arm64-v8a-signed.apk` 侧载安装。
 
 - **系统要求**：Android 9.0（API 28）及以上、`arm64-v8a`、OpenGL ES 3.0+。
 - **音频后端**：Media3 / ExoPlayer 1.5.1；`RhineMediaService` 前台媒体服务维护通知栏、锁屏元数据与音频焦点调度。
@@ -121,7 +121,7 @@ Android 实机截图（竖屏）：
 - [x] 界面切换动画与「减少动效」开关
 - [x] 亮色 / 暗色 / 跟随系统
 - [x] 通知栏与锁屏媒体控制；蓝牙断开防外放暂停
-- [x] 本项目更新检查（对比 Releases 与当前版本）
+- [x] 本项目应用内更新检查、断点/进度条下载并拉起系统安装器（不再强制跳浏览器）
 
 ### 关于 USB DAC 直通
 
@@ -151,7 +151,7 @@ git clone https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android.gi
 cd RhineMusicDatabase-for-android
 
 export JAVA_HOME="<你的 JDK 21 路径>"
-./gradlew :app:testDebugUnitTest      # 单元测试（157 项）
+./gradlew :app:testDebugUnitTest      # 单元测试（206 项）
 ./gradlew :app:assembleRelease        # 正式签名包
 ```
 
@@ -170,7 +170,20 @@ Qt 实现收在 `legacy-qt/`，**当前布局下无法直接构建**：`CMakeLis
 
 完整逐版记录见 [HANDOVER.md](HANDOVER.md)。近期：
 
-### `V4.2`（当前发布版）
+### `V4.3`（当前发布版）
+
+- **俯瞰视角（选择专辑）全面对齐上游 `v2.0.0` 3D 风格**：
+  - 新增纯 Kotlin / OpenGL ES 3.0 的三维空间歌单标识（`Archive_HUD`，8 槽 `2048×256` R8 字形图集与逐槽 0..6 级防串色 mip 链）与三维全息索引标尺（`Archive_Index`，0–9 等宽数字条 + 菱形准星 + 四角直角定位框 + 引导条）。
+  - 每条歌单名称（`PL/AL 001`、完整粗体歌单名、分割线与曲目数）在 3D 空间内平铺贴合于对应那一列 CD 顶面并沿列方向展开；选中列与左侧 `[003]` 定位准星齐平，支持直接点击 3D 歌单名或标牌进行三维射线选排/确认。
+  - 白色全息轨道主干与副刻度随最外侧 CD 盒平滑渐隐归零，不再延伸至顶部按钮或空白区域；2D 叠加层精简为上游极简页眉（`选择专辑` / `RHINE LAB / MUSIC DATABASE` / `← 返回`）、直角 `歌单 / 专辑` 勾选角标与开放式底部控制。
+- **竖屏布局对齐上游 iOS 版式 & 透明主题精修**：
+  - 同步优化竖屏资料库、详情页、发现页、设置页、歌单/评论/目录/缓存浮层版式与间距；透明主题 3D 清屏与雾色对齐上游 `#0E1420 / #182132`，统一液态玻璃卡片/胶囊与冰空蓝强调色，并在亮面玻璃上为 3D 歌单文字叠加无边框暗晕保证清晰度。
+- **应用内更新下载与安装**：
+  - 设置 → 关于页面支持在应用内直接拉取 GitHub Releases 签名 APK（展示下载进度、已下载大小、取消/重试与断点校验），下载完成后通过 `FileProvider` 直接拉起系统安装界面；未授予「安装未知应用」权限时自动引导授权并在返回前台后自动继续安装，不再需要跳转浏览器。
+- 单元测试 206 项全部通过；MuMu 12（Android 12）完成莱茵暗色 / 透明主题 3D 俯瞰、三维点击拾取、3D 遮挡 `0 FPS`、应用内更新与全页冒烟回归测试。
+- 兼容 V4.2 的全部内容（见下）。
+
+### `V4.2`
 
 - **新增横竖屏「自动旋转」开关并遵循系统旋转锁**：清单方向由 `fullSensor` 改为 `user`，并在 设置 → 05 终端偏好 新增「自动旋转」开关（默认「开启（跟随系统）」）：开启时使用 `SCREEN_ORIENTATION_USER`（系统开启自动旋转时横竖屏自动切换，系统关闭自动旋转时保持不旋转）；关闭时使用 `SCREEN_ORIENTATION_PORTRAIT` 锁定竖屏并持久化至冷启动。
 - **3D 场景与 OpenGL ES 渲染热路径优化**：消除 `OpticalSceneController` 每帧 `ArrayList<Float>` 装箱与冗余 `Vec3`/`HashSet` 分配；`OpticalArchiveRenderer` 缓存后处理 uniform location 与 VAO 实例 VBO 绑定状态，启动与 GL 创建跳过 KeyStore 解密直读设置，非 TAA 帧跳过重复矩阵求逆，重复封面跳过平均色采样。

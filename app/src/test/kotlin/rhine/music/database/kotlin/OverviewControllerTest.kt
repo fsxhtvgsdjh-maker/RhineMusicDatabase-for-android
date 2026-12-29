@@ -309,4 +309,101 @@ class OverviewControllerTest {
         controller.onPointerUp(x0 + 100f, y0 - 100f, cancelled = false)
         assertTrue(controller.overviewActive)
     }
+
+    @Test
+    fun `portrait overview camera has generous lane spacing and suppresses bottom acrylic`() {
+        val controller = OpticalSceneController()
+        controller.syncColumns(listOf(search, daily, albums), "daily")
+        controller.fastForwardForTest(2.0)
+        controller.stepAndBuildFrame(1216, 2688)
+        assertTrue(controller.openOverview())
+        controller.fastForwardForTest(1.2)
+        val snap = controller.stepAndBuildFrame(1216, 2688)
+        assertTrue("俯瞰态应关闭底部亚克力遮罩带 (got ${snap.songPanelTop})", snap.songPanelTop >= 1.0f)
+
+        val state = controller.overviewUiState()!!
+        val selected = state.entries.single { it.selected }
+        val neighbor = state.entries.firstOrNull { !it.selected && kotlin.math.abs(it.lane - selected.lane) == 1 }
+        assertNotNull("竖屏俯瞰应包含相邻排标签", neighbor)
+        val ndcGap = kotlin.math.abs(neighbor!!.ndcY - selected.ndcY)
+        assertTrue("竖屏相邻排 NDC 垂直间距应 >= 0.16f (got $ndcGap)", ndcGap >= 0.16f)
+    }
+
+    @Test
+    fun `portrait overview label relaxation prevents overlap across aspect ratios`() {
+        // 输入全部紧贴甚至重叠在同一个 Y 附近
+        val crowded = listOf(300f, 305f, 310f, 312f, 318f)
+        val resolved = rhine.music.database.kotlin.ui.resolvePortraitOverviewLabelPositions(
+            rawYCenters = crowded,
+            selectedIndex = 2,
+            minY = 128f,
+            maxY = 720f,
+            selectedHalfHeight = 34f,
+            otherHalfHeight = 18f,
+            minGap = 10f,
+        )
+        assertEquals(crowded.size, resolved.size)
+        val halves = listOf(18f, 18f, 34f, 18f, 18f)
+        assertTrue("顶边不应越界", resolved.first() - halves.first() >= 127.9f)
+        assertTrue("底边不应越界", resolved.last() + halves.last() <= 720.1f)
+        for (i in 0 until resolved.lastIndex) {
+            val actualGap = (resolved[i + 1] - halves[i + 1]) - (resolved[i] + halves[i])
+            assertTrue("标签 $i 与 ${i + 1} 之间应至少留出 10dp 间隙 (got $actualGap)", actualGap >= 9.9f)
+        }
+    }
+
+    @Test
+    fun `overview3d aligns labels parallel to each CD column and supports 3D ray picking`() {
+        val controller = OpticalSceneController()
+        controller.syncColumns(listOf(search, daily, albums), "daily")
+        controller.fastForwardForTest(2.0)
+        val normalSnap = controller.stepAndBuildFrame(1216, 2688)
+        assertNull("非俯瞰态不应生成 3D 歌单标签数据", normalSnap.overview3d)
+
+        assertTrue(controller.openOverview())
+        controller.fastForwardForTest(1.2)
+        val snap = controller.stepAndBuildFrame(1216, 2688)
+        val ov3d = snap.overview3d
+        assertNotNull("俯瞰态应生成 3D 歌单标签与标尺数据", ov3d)
+        assertTrue("3D 歌单标签透明度应收敛到接近 1", ov3d!!.opacity > 0.95f)
+        assertTrue("3D 歌单标签至少覆盖中心及邻近多列", ov3d.labels.size >= 5)
+        val railSegs = ov3d.indexItems.filter { it.code < -1.5f && it.code > -2.5f }
+        assertTrue("应包含轨道段 (-2)", railSegs.isNotEmpty())
+        assertTrue("主干中心段应清晰 (fade >= 0.95)", railSegs.any { it.fade >= 0.95f && it.selection >= 0.95f })
+        assertTrue("主干远端应随 CD 盒渐隐至接近 0", railSegs.any { kotlin.math.min(it.fade, it.selection) <= 0.1f })
+        assertTrue("应包含中心固定准星 (-3)", ov3d.indexItems.any { it.code < -2.5f })
+        assertTrue("应包含随排滑动编号 (>=1)", ov3d.indexItems.any { it.code >= 0.5f })
+
+        val selectedLabel = ov3d.labels.single { it.selected }
+        assertEquals("daily", selectedLabel.key)
+        // 验证 3D 标签局部 X 轴沿世界 +Z（贴着对应 CD 列延伸）、局部 Y 轴沿世界 +X（跨列方向）
+        assertTrue("标签应沿世界 +Z 展开贴合 CD 列", selectedLabel.model.m[2] > 20f)
+        assertTrue("标签高度应沿世界 +X 方向展开", selectedLabel.model.m[4] > 2.5f)
+        val selectedActor = snap.heroActors.single { it.isSelected }
+        val deltaY = selectedLabel.model.m[13] - selectedActor.model.m[13]
+        assertTrue("3D 歌单标签应贴合在所选 CD 列顶面之上且与标尺齐平 (deltaY=$deltaY)", deltaY in 3.6f..4.6f)
+
+        // 点击相邻列 3D 标签文字区域应直接通过射线求交切过去
+        val neighbor = ov3d.labels.first { !it.selected && it.key != "daily" && kotlin.math.abs(it.lane - selectedLabel.lane) == 1 }
+        val vp = snap.projection * snap.view
+        val hitWorld = neighbor.model.transformPoint(rhine.music.database.kotlin.scene3d.Vec3(-0.35f, 0f, 0f))
+        val ndc = vp.transformPoint(hitWorld)
+        val sx = (ndc.x * 0.5f + 0.5f) * 1216f
+        val sy = (1f - (ndc.y * 0.5f + 0.5f)) * 2688f
+        controller.onPointerDown(sx, sy)
+        controller.onPointerUp(sx, sy, cancelled = false)
+        assertEquals("点击 3D 歌单标签文字应选中该列", neighbor.key, controller.overviewUiState()!!.selectedKey)
+    }
+
+    @Test
+    fun `overview3d mip downsampler averages 2x2 coverage accurately`() {
+        val src = byteArrayOf(
+            0, 100.toByte(), 200.toByte(), 200.toByte(),
+            100.toByte(), 200.toByte(), 200.toByte(), 200.toByte(),
+        )
+        val dst = rhine.music.database.kotlin.scene3d.Overview3dGlyphs.downsample2x2(src, 4, 2)
+        assertEquals(2, dst.size)
+        assertEquals(100, dst[0].toInt() and 0xFF)
+        assertEquals(200, dst[1].toInt() and 0xFF)
+    }
 }

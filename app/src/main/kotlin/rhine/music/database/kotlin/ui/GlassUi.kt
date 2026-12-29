@@ -4,9 +4,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -30,7 +32,7 @@ val GlassAccentColor = Color(0xFF6EB4FF)
 val GlassHighlightColor = Color(0xFFECF1F8)
 
 /**
- * 液态玻璃表面：半透明深蓝渐变 + 顶部斜向高光 + 冷白 / 冰蓝描边。
+ * 液态玻璃表面：半透明深蓝渐变 + 顶部斜向高光 + 冷白 / 冰蓝三段描边。
  * 近似 iOS 26 UIGlassEffect 与上游 Frosted 面板的观感（Android 无系统级液态玻璃 API）。
  */
 fun Modifier.liquidGlass(
@@ -39,11 +41,12 @@ fun Modifier.liquidGlass(
     opacity: Float = 0.74f,
     borderAlpha: Float = 0.34f,
     borderWidth: Dp = 1.dp,
+    accentBorder: Boolean = false,
 ): Modifier = this
     .clip(shape)
     .background(
         Brush.verticalGradient(
-            0f to base.copy(alpha = (opacity * 0.76f).coerceIn(0f, 1f)),
+            0f to base.copy(alpha = (opacity * 0.74f).coerceIn(0f, 1f)),
             0.46f to base.copy(alpha = (opacity * 0.88f).coerceIn(0f, 1f)),
             1f to base.copy(alpha = opacity.coerceIn(0f, 1f)),
         ),
@@ -51,22 +54,114 @@ fun Modifier.liquidGlass(
     )
     .background(
         Brush.linearGradient(
-            0f to Color.White.copy(alpha = 0.15f),
-            0.32f to Color.White.copy(alpha = 0.035f),
-            0.62f to Color.Transparent,
-            1f to Color.White.copy(alpha = 0.025f),
+            0f to Color.White.copy(alpha = if (accentBorder) 0.22f else 0.18f),
+            0.30f to Color.White.copy(alpha = 0.04f),
+            0.66f to Color.Transparent,
+            1f to GlassAccentColor.copy(alpha = if (accentBorder) 0.10f else 0.04f),
         ),
         shape,
     )
     .border(
         borderWidth,
         Brush.verticalGradient(
-            0f to Color.White.copy(alpha = borderAlpha),
-            0.45f to GlassAccentColor.copy(alpha = borderAlpha * 0.32f),
-            1f to Color.White.copy(alpha = borderAlpha * 0.38f),
+            0f to if (accentBorder) GlassAccentColor.copy(alpha = (borderAlpha * 1.25f).coerceIn(0f, 1f)) else Color.White.copy(alpha = borderAlpha),
+            0.48f to GlassAccentColor.copy(alpha = if (accentBorder) borderAlpha * 0.78f else borderAlpha * 0.42f),
+            1f to Color.White.copy(alpha = borderAlpha * 0.40f),
         ),
         shape,
     )
+
+/**
+ * 全屏页面的轻量玻璃底幕：非 Glass 主题直接铺纸色；Glass 主题使用深海蓝纵向渐变 + 双径向柔和光晕，
+ * 纯 2D 绘制、零 3D 开销（不破坏遮挡态 0 FPS 暂停策略）。
+ */
+fun Modifier.glassBackdrop(colors: RhineColors): Modifier =
+    if (!colors.isGlass) {
+        this.background(colors.paper)
+    } else {
+        this
+            .background(
+                Brush.verticalGradient(
+                    0f to Color(0xFF0A101C),
+                    0.50f to Color(0xFF0E1420),
+                    1f to Color(0xFF0B1220),
+                ),
+            )
+            .drawBehind {
+                val maxDim = maxOf(size.width, size.height).coerceAtLeast(1f)
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            GlassAccentColor.copy(alpha = 0.14f),
+                            Color.Transparent,
+                        ),
+                        center = Offset(size.width * 0.16f, size.height * 0.12f),
+                        radius = maxDim * 0.62f,
+                    ),
+                )
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xFF335B99).copy(alpha = 0.10f),
+                            Color.Transparent,
+                        ),
+                        center = Offset(size.width * 0.88f, size.height * 0.82f),
+                        radius = maxDim * 0.56f,
+                    ),
+                )
+            }
+    }
+
+/** 通用卡片容器：Glass 主题用圆角液态玻璃，莱茵主题保持方正实底细描边。 */
+fun Modifier.glassCard(
+    colors: RhineColors,
+    cornerRadius: Dp = 16.dp,
+    opacity: Float = 0.60f,
+    selected: Boolean = false,
+): Modifier = if (colors.isGlass) {
+    this.liquidGlass(
+        shape = RoundedCornerShape(cornerRadius),
+        base = if (selected) colors.raised else colors.surface,
+        opacity = opacity,
+        borderAlpha = if (selected) 0.55f else 0.30f,
+        accentBorder = selected,
+    )
+} else {
+    this
+        .background(if (selected) colors.raised else colors.surface)
+        .border(0.7.dp, if (selected) colors.amber else colors.line)
+}
+
+/** 通用胶囊 / 按钮修饰：Glass 主题圆角玻璃（主按钮冰空蓝实心），莱茵主题方正风格。 */
+fun Modifier.glassPill(
+    colors: RhineColors,
+    selected: Boolean = false,
+    primary: Boolean = false,
+): Modifier = if (colors.isGlass) {
+    val shape = RoundedCornerShape(50)
+    when {
+        primary -> this.clip(shape).background(colors.amber)
+        selected -> this.liquidGlass(
+            shape = shape,
+            base = colors.amber,
+            opacity = 0.24f,
+            borderAlpha = 0.62f,
+            accentBorder = true,
+        )
+        else -> this.liquidGlass(
+            shape = shape,
+            base = colors.surface,
+            opacity = 0.54f,
+            borderAlpha = 0.30f,
+        )
+    }
+} else {
+    when {
+        primary -> this.background(colors.ink)
+        selected -> this.background(colors.raised).border(0.9.dp, colors.amber)
+        else -> this.background(colors.surface).border(0.7.dp, colors.line)
+    }
+}
 
 /** 底部导航胶囊图标（对应上游 SF Symbols：music.note.square.stack / safari / magnifyingglass / slider.horizontal.3）。 */
 @Composable

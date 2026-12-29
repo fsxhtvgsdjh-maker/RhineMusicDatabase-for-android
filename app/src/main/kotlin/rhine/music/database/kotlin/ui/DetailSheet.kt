@@ -275,20 +275,21 @@ fun DetailSheet(
             }
         }
 
-        // 面板背景：顶边对齐 top，保留竖向渐变；透明主题为圆角液态玻璃面板。
-        val panelShape = RoundedCornerShape(topStart = (24f * unit).dp, topEnd = (24f * unit).dp)
+        // 面板背景：顶边对齐 top，保留竖向渐变；透明主题为通透圆角液态玻璃面板。
+        val panelShape = RoundedCornerShape(topStart = (28f * unit).dp, topEnd = (28f * unit).dp)
+        val glass = colors.isGlass
         Box(
             modifier = Modifier
                 .offset(0.dp, (top * unit).dp)
                 .fillMaxWidth()
                 .height(((screenH - top) * unit).dp)
                 .background(
-                    if (colors.isGlass) {
+                    if (glass) {
                         Brush.verticalGradient(
                             0.00f to Color.Transparent,
-                            0.10f to colors.paper.copy(alpha = 0.56f),
-                            0.30f to colors.paper.copy(alpha = 0.80f),
-                            1.00f to colors.paper.copy(alpha = 0.92f),
+                            0.08f to colors.paper.copy(alpha = 0.44f),
+                            0.28f to colors.paper.copy(alpha = 0.68f),
+                            1.00f to colors.paper.copy(alpha = 0.84f),
                         )
                     } else {
                         Brush.verticalGradient(
@@ -301,12 +302,13 @@ fun DetailSheet(
                     panelShape,
                 )
                 .then(
-                    if (colors.isGlass) {
+                    if (glass) {
                         Modifier.border(
                             (1f * unit).dp,
                             Brush.verticalGradient(
-                                0f to Color.White.copy(alpha = 0.22f),
-                                0.12f to Color.Transparent,
+                                0f to Color.White.copy(alpha = 0.28f),
+                                0.08f to GlassAccentColor.copy(alpha = 0.16f),
+                                0.22f to Color.Transparent,
                                 1f to Color.Transparent,
                             ),
                             panelShape,
@@ -317,34 +319,46 @@ fun DetailSheet(
                 ),
         )
 
-        // 1. 琥珀色小方块 + TRACK RECORD / 唱片档案
+        // 顶部安全区三段式导航（对齐上游 iOS v2.0.0：左收起箭头 / 中档案标 / 右序号）。
+        val topNavY = 54f
+        Canvas(
+            modifier = Modifier
+                .offset((20f * unit).dp, ((topNavY + 12f) * unit).dp)
+                .size((22f * unit).dp, (14f * unit).dp),
+        ) {
+            val sw = 1.9f * unitPx
+            drawLine(colors.ink, Offset(size.width * 0.10f, size.height * 0.20f), Offset(size.width * 0.50f, size.height * 0.82f), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(colors.ink, Offset(size.width * 0.90f, size.height * 0.20f), Offset(size.width * 0.50f, size.height * 0.82f), strokeWidth = sw, cap = StrokeCap.Round)
+        }
         Box(
             modifier = Modifier
-                .offset((15f * unit).dp, ((top + 3f) * unit).dp)
-                .size((5f * unit).dp)
-                .background(colors.amber),
+                .offset((8f * unit).dp, ((topNavY - 4f) * unit).dp)
+                .size((48f * unit).dp)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onClose,
+                ),
         )
         DetailText(
             text = "TRACK RECORD / 唱片档案",
             unit = unit,
-            left = 28f,
-            top = top + 2f,
-            width = 250f,
-            size = 7f,
-            color = colors.muted,
-            fontFamily = fonts.regular,
+            left = 72f,
+            top = topNavY + 13f,
+            width = 249f,
+            size = 9.5f,
+            color = colors.ink.copy(alpha = 0.82f),
+            fontFamily = fonts.demibold,
+            align = TextAlign.Center,
         )
-
-        // 2. 右上序号
         DetailText(
-            // selectedIdx < 0：详情曲目不在当前栏（跨栏播放），这里不猜序号。
             text = if (selectedIdx in 0 until totalCount) "%02d / %d".format(selectedIdx + 1, totalCount) else "—",
             unit = unit,
-            left = 256f,
-            top = top + 2f,
-            width = 120f,
-            size = 7f,
-            color = colors.muted,
+            left = 296f,
+            top = topNavY + 13f,
+            width = 80f,
+            size = 9.5f,
+            color = colors.ink.copy(alpha = 0.82f),
             fontFamily = fonts.regular,
             align = TextAlign.End,
         )
@@ -363,14 +377,24 @@ fun DetailSheet(
             maxLines = 2,
         )
 
-        // 4. 副行：歌手 / 专辑
+        // 4. 歌手与专辑（对齐上游 iOS 两行清晰排版）
         DetailText(
-            text = "$resolvedArtist   /   $resolvedAlbum",
+            text = resolvedArtist,
             unit = unit,
             left = 15f,
-            top = body + 69f,
+            top = body + 67f,
             width = 296f,
-            size = 11f,
+            size = 12f,
+            color = colors.ink,
+            fontFamily = fonts.regular,
+        )
+        DetailText(
+            text = resolvedAlbum,
+            unit = unit,
+            left = 15f,
+            top = body + 82f,
+            width = 296f,
+            size = 9.5f,
             color = colors.muted,
             fontFamily = fonts.regular,
         )
@@ -420,18 +444,20 @@ fun DetailSheet(
             }
         }
         val heartBase = if (isLiked) colors.amber else colors.ink
-        Box(
-            modifier = Modifier
-                .offset((343f * unit).dp, ((top + 35f) * unit).dp)
-                .size((33f * unit).dp, (35f * unit).dp)
-                .border((1f * unit).dp, colors.line),
-        )
+        if (glass) {
+            Box(
+                modifier = Modifier
+                    .offset((341f * unit).dp, ((top + 34f) * unit).dp)
+                    .size((36f * unit).dp)
+                    .liquidGlass(CircleShape, base = colors.surface, opacity = 0.56f, borderAlpha = 0.30f),
+            )
+        }
         DetailHeartIcon(
             color = lerp(heartBase, RhineLikeFailRed, likeFlash.value),
             filled = isLiked,
-            size = (15f * unit).dp,
-            strokeWidth = (1.4f * unit).dp,
-            modifier = Modifier.offset(((352f + likeShake.value) * unit).dp, ((top + 45f) * unit).dp),
+            size = (18f * unit).dp,
+            strokeWidth = (1.6f * unit).dp,
+            modifier = Modifier.offset(((350f + likeShake.value) * unit).dp, ((top + 43f) * unit).dp),
         )
         Box(
             modifier = Modifier
@@ -446,12 +472,14 @@ fun DetailSheet(
 
         // 5b. 歌单收藏 / 移除键：与喜欢键同尺寸，放在它左侧 8 单位处。
         if (canPlaylistAction) {
-            Box(
-                modifier = Modifier
-                    .offset((302f * unit).dp, ((top + 35f) * unit).dp)
-                    .size((33f * unit).dp, (35f * unit).dp)
-                    .border((1f * unit).dp, colors.line),
-            )
+            if (glass) {
+                Box(
+                    modifier = Modifier
+                        .offset((299f * unit).dp, ((top + 34f) * unit).dp)
+                        .size((36f * unit).dp)
+                        .liquidGlass(CircleShape, base = colors.surface, opacity = 0.56f, borderAlpha = 0.30f),
+                )
+            }
             // 失败反馈与红心一致：图标闪红 + 横向抖动，不弹文字。
             val plShake = remember { Animatable(0f) }
             val plFlash = remember { Animatable(0f) }
@@ -629,24 +657,30 @@ fun DetailSheet(
                 size = Size(3f * unitPx, 10f * unitPx),
             )
             for (tick in 0..20) {
+                val major = tick % 5 == 0
                 drawRect(
-                    color = colors.line,
+                    color = colors.ink.copy(alpha = if (major) 0.52f else 0.30f),
                     topLeft = Offset(tick * 18.05f * unitPx, 11f * unitPx),
-                    size = Size(0.6f * unitPx, 7f * unitPx),
+                    size = Size(0.6f * unitPx, (if (major) 8f else 4f) * unitPx),
                 )
             }
         }
-        for (tick in 0..20 step 5) {
-            DetailText(
-                text = "%02d".format(tick / 5),
-                unit = unit,
-                left = 15f + tick * 17.7f,
-                top = body + 175f,
-                width = 30f,
-                size = 6f,
-                color = colors.muted,
-                fontFamily = fonts.regular,
-            )
+        // 对齐上游 iOS v2.0.0：25% / 50% / 75% 处显示真实时间刻度。
+        if (isCurrent && durationMs > 0L) {
+            for (tick in listOf(5, 10, 15)) {
+                val tickMs = (durationMs * (tick / 20.0)).toLong()
+                DetailText(
+                    text = formatClockMs(tickMs),
+                    unit = unit,
+                    left = (15f + tick * 18.05f - 24f).coerceIn(15f, 328f),
+                    top = body + 174f,
+                    width = 48f,
+                    size = 7f,
+                    color = colors.ink.copy(alpha = 0.72f),
+                    fontFamily = fonts.demibold,
+                    align = TextAlign.Center,
+                )
+            }
         }
         Box(
             modifier = Modifier
@@ -671,105 +705,78 @@ fun DetailSheet(
                 },
         )
 
-        // 9. 传输区
-        val centerY = body + 249f
-        DetailText(
-            text = "TRANSPORT",
-            unit = unit,
-            left = 15f,
-            top = centerY - 10f,
-            width = 120f,
-            size = 7f,
-            color = colors.muted,
-            fontFamily = fonts.regular,
-        )
-        DetailText(
-            text = "播放控制",
-            unit = unit,
-            left = 15f,
-            top = centerY + 5f,
-            width = 120f,
-            size = 8f,
-            color = colors.muted,
-            fontFamily = fonts.regular,
-        )
-        DetailText(
-            text = if (isPlaying) "PLAYING" else "PAUSED",
-            unit = unit,
-            left = 276f,
-            top = centerY - 10f,
-            width = 100f,
-            size = 7f,
-            color = colors.muted,
-            fontFamily = fonts.regular,
-            align = TextAlign.End,
-        )
-        DetailText(
-            text = "音频输出正常",
-            unit = unit,
-            left = 276f,
-            top = centerY + 5f,
-            width = 100f,
-            size = 8f,
-            color = colors.muted,
-            fontFamily = fonts.regular,
-            align = TextAlign.End,
-        )
+        // 9. 传输区（对齐上游 iOS v2.0.0：去掉两侧杂乱文字，使用真正透明细双环）
+        val centerY = body + 245f
 
         Canvas(
             modifier = Modifier
-                .offset((156.5f * unit).dp, ((centerY - 40f) * unit).dp)
-                .size((80f * unit).dp),
+                .offset((152.5f * unit).dp, ((centerY - 44f) * unit).dp)
+                .size((88f * unit).dp),
         ) {
             val c = Offset(size.width / 2f, size.height / 2f)
-            // 与 Qt 的 ellipse 画法一致：line 色实心圆叠内缩 0.6 的 paper 圆，留下 0.6 宽的细环。
-            drawCircle(color = colors.line, radius = 40f * unitPx, center = c, style = Fill)
-            drawCircle(color = colors.paper, radius = 39.4f * unitPx, center = c, style = Fill)
-            drawCircle(color = colors.line, radius = 35f * unitPx, center = c, style = Fill)
-            drawCircle(color = colors.paper, radius = 34.4f * unitPx, center = c, style = Fill)
-            drawCircle(color = colors.ink, radius = 29f * unitPx, center = c, style = Fill)
+            // 透明 Stroke 双环（不再用实心 paper 圆盖底，彻底消除 Glass 主题背后黑斑）
+            drawCircle(
+                color = colors.ink.copy(alpha = if (glass) 0.34f else 0.65f),
+                radius = 43.5f * unitPx,
+                center = c,
+                style = Stroke(width = 1f * unitPx),
+            )
+            drawCircle(
+                color = colors.ink.copy(alpha = if (glass) 0.24f else 0.48f),
+                radius = 38.5f * unitPx,
+                center = c,
+                style = Stroke(width = 0.8f * unitPx),
+            )
+            drawCircle(
+                color = if (glass) colors.amber else colors.ink,
+                radius = 27f * unitPx,
+                center = c,
+                style = Fill,
+            )
             val rad = orbitAngleState.value
             drawCircle(
-                color = colors.amber,
-                radius = 2.5f * unitPx,
+                color = if (glass) Color.White else colors.amber,
+                radius = 2.6f * unitPx,
                 center = Offset(
-                    x = c.x + cos(rad) * 35f * unitPx,
-                    y = c.y + sin(rad) * 35f * unitPx,
+                    x = c.x + cos(rad) * 38.5f * unitPx,
+                    y = c.y + sin(rad) * 38.5f * unitPx,
                 ),
             )
         }
+        val playIconTint = if (glass) Color(0xFF0A1220) else colors.paper
         if (isLoading) {
             DetailMoreIcon(
-                color = colors.paper,
-                size = (22f * unit).dp,
-                modifier = Modifier.offset((185.5f * unit).dp, ((centerY - 11f) * unit).dp),
+                color = playIconTint,
+                size = (21f * unit).dp,
+                modifier = Modifier.offset((186f * unit).dp, ((centerY - 10.5f) * unit).dp),
             )
         } else if (isPlaying) {
             RhinePauseIcon(
-                color = colors.paper,
-                size = (22f * unit).dp,
+                color = playIconTint,
+                size = (21f * unit).dp,
                 barWidth = (3f * unit).dp,
-                modifier = Modifier.offset((185.5f * unit).dp, ((centerY - 11f) * unit).dp),
+                modifier = Modifier.offset((186f * unit).dp, ((centerY - 10.5f) * unit).dp),
             )
         } else {
             RhineTriangleIcon(
-                color = colors.paper,
+                color = playIconTint,
                 filled = true,
-                size = (22f * unit).dp,
-                modifier = Modifier.offset((185.5f * unit).dp, ((centerY - 11f) * unit).dp),
+                size = (21f * unit).dp,
+                modifier = Modifier.offset((186f * unit).dp, ((centerY - 10.5f) * unit).dp),
             )
         }
 
         RhineSkipIcon(
             color = colors.ink,
             isNext = false,
-            size = (17f * unit).dp,
-            modifier = Modifier.offset((126f * unit).dp, ((centerY - 8f) * unit).dp),
+            size = (21f * unit).dp,
+            strokeWidth = (1.6f * unit).dp,
+            modifier = Modifier.offset((102f * unit).dp, ((centerY - 10.5f) * unit).dp),
         )
         Box(
             modifier = Modifier
-                .offset((112f * unit).dp, ((centerY - 22f) * unit).dp)
-                .size((44f * unit).dp)
+                .offset((88f * unit).dp, ((centerY - 24f) * unit).dp)
+                .size((48f * unit).dp)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -779,13 +786,14 @@ fun DetailSheet(
         RhineSkipIcon(
             color = colors.ink,
             isNext = true,
-            size = (17f * unit).dp,
-            modifier = Modifier.offset((250f * unit).dp, ((centerY - 8f) * unit).dp),
+            size = (21f * unit).dp,
+            strokeWidth = (1.6f * unit).dp,
+            modifier = Modifier.offset((270f * unit).dp, ((centerY - 10.5f) * unit).dp),
         )
         Box(
             modifier = Modifier
-                .offset((236f * unit).dp, ((centerY - 22f) * unit).dp)
-                .size((44f * unit).dp)
+                .offset((256f * unit).dp, ((centerY - 24f) * unit).dp)
+                .size((48f * unit).dp)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -794,8 +802,8 @@ fun DetailSheet(
         )
         Box(
             modifier = Modifier
-                .offset((164.5f * unit).dp, ((centerY - 32f) * unit).dp)
-                .size((64f * unit).dp)
+                .offset((160f * unit).dp, ((centerY - 34f) * unit).dp)
+                .size((73f * unit).dp, (68f * unit).dp)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -806,139 +814,75 @@ fun DetailSheet(
         // 10. 分隔线
         Box(
             modifier = Modifier
-                .offset((15f * unit).dp, ((body + 301f) * unit).dp)
-                .size((361f * unit).dp, (0.6f * unit).dp)
-                .background(colors.line),
+                .offset((20f * unit).dp, ((body + 300f) * unit).dp)
+                .size((353f * unit).dp, (0.6f * unit).dp)
+                .background(colors.ink.copy(alpha = if (glass) 0.16f else 0.25f)),
         )
 
-        // 11. 工具行
-        Box(
-            modifier = Modifier
-                .offset((12f * unit).dp, ((body + 309f) * unit).dp)
-                .size((70f * unit).dp, (44f * unit).dp)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = { if (isCurrent) onOpenLyrics() },
-                ),
-        ) {
-            DetailLyricsIcon(
-                color = colors.muted,
-                size = (15f * unit).dp,
-                modifier = Modifier.offset((6f * unit).dp, (12f * unit).dp),
-            )
-            DetailText(
-                text = "歌词",
-                unit = unit,
-                left = 26f,
-                top = 12f,
-                width = 44f,
-                size = 11f,
-                color = colors.muted,
-                fontFamily = fonts.regular,
-            )
+        // 11. 5 等分工具行（对齐上游 iOS v2.0.0：歌词 · 评论 · 模式 · 队列 · 更多）
+        val utilColW = 353f / 5f
+        val modeShort = when (playbackMode) {
+            PlaybackMode.SHUFFLE -> "随机"
+            PlaybackMode.LOOP_ALL -> "循环"
+            PlaybackMode.LOOP_ONE -> "单曲"
+            PlaybackMode.ORDER -> "顺序"
         }
-
-        Box(
-            modifier = Modifier
-                .offset((82f * unit).dp, ((body + 309f) * unit).dp)
-                .size((94f * unit).dp, (44f * unit).dp)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onCycleMode,
-                ),
-        ) {
-            DetailModeIcon(
-                mode = playbackMode,
-                color = colors.muted,
-                size = (15f * unit).dp,
-                unit = unit,
-                badgeFont = fonts.bold,
-                modifier = Modifier.offset((6f * unit).dp, (12f * unit).dp),
-            )
-            DetailText(
-                text = playbackMode.label,
-                unit = unit,
-                left = 26f,
-                top = 12f,
-                width = 66f,
-                size = 10f,
-                color = colors.muted,
-                fontFamily = fonts.regular,
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .offset((178f * unit).dp, ((body + 309f) * unit).dp)
-                .size((120f * unit).dp, (44f * unit).dp)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onOpenQueue,
-                ),
-        ) {
-            DetailQueueNoteIcon(
-                color = colors.muted,
-                size = (15f * unit).dp,
-                modifier = Modifier.offset((6f * unit).dp, (12f * unit).dp),
-            )
-            DetailText(
-                text = if (queueCount > 0) "队列 $queueCount" else "播放队列",
-                unit = unit,
-                left = 26f,
-                top = 12f,
-                width = 92f,
-                size = 10f,
-                color = colors.muted,
-                fontFamily = fonts.regular,
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .offset((308f * unit).dp, ((body + 309f) * unit).dp)
-                .size((72f * unit).dp, (44f * unit).dp)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = { showActions = true },
-                ),
-        ) {
-            DetailMoreIcon(
-                color = colors.muted,
-                size = (15f * unit).dp,
-                modifier = Modifier.offset((8f * unit).dp, (12f * unit).dp),
-            )
-            DetailText(
-                text = "更多",
-                unit = unit,
-                left = 28f,
-                top = 12f,
-                width = 44f,
-                size = 10f,
-                color = colors.muted,
-                fontFamily = fonts.regular,
-            )
+        val utilItems = listOf(
+            Triple("歌词", isCurrent, colors.ink) to { if (isCurrent) onOpenLyrics() },
+            Triple("评论", supportsComments, if (supportsComments) colors.ink else colors.muted.copy(alpha = 0.45f)) to { if (supportsComments) onOpenComments() },
+            Triple(modeShort, true, if (playbackMode == PlaybackMode.ORDER) colors.ink else colors.amber) to onCycleMode,
+            Triple(if (queueCount > 0) "队列 $queueCount" else "队列", true, colors.ink) to onOpenQueue,
+            Triple("更多", true, colors.ink) to { showActions = true },
+        )
+        utilItems.forEachIndexed { idx, (meta, action) ->
+            val (label, enabled, tint) = meta
+            Box(
+                modifier = Modifier
+                    .offset(((20f + idx * utilColW) * unit).dp, ((body + 309f) * unit).dp)
+                    .size((utilColW * unit).dp, (44f * unit).dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        enabled = enabled,
+                        onClick = action,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    color = tint,
+                    fontFamily = fonts.demibold,
+                    fontSize = (13.5f * unit).sp,
+                    maxLines = 1,
+                )
+            }
         }
 
         // 12. 歌曲操作面板
         if (showActions) {
             val sheetTop = max(118f, screenH - 16f - 416f)
+            val sheetShape = RoundedCornerShape(topStart = (26f * unit).dp, topEnd = (26f * unit).dp)
             Box(
                 modifier = Modifier
                     .offset(0.dp, (sheetTop * unit).dp)
                     .fillMaxWidth()
                     .height(((screenH - sheetTop) * unit).dp)
-                    .background(colors.surface),
+                    .then(
+                        if (glass) {
+                            Modifier.liquidGlass(sheetShape, base = colors.surface, opacity = 0.84f, borderAlpha = 0.36f)
+                        } else {
+                            Modifier.background(colors.surface)
+                        },
+                    ),
             )
-            Box(
-                modifier = Modifier
-                    .offset((20f * unit).dp, (sheetTop * unit).dp)
-                    .size((353f * unit).dp, (1f * unit).dp)
-                    .background(colors.line),
-            )
+            if (!glass) {
+                Box(
+                    modifier = Modifier
+                        .offset((20f * unit).dp, (sheetTop * unit).dp)
+                        .size((353f * unit).dp, (1f * unit).dp)
+                        .background(colors.line),
+                )
+            }
             DetailText(
                 text = "歌曲操作",
                 unit = unit,
@@ -975,7 +919,7 @@ fun DetailSheet(
                     modifier = Modifier
                         .offset((bx * unit).dp, (by * unit).dp)
                         .size((172f * unit).dp, (44f * unit).dp)
-                        .border((1f * unit).dp, colors.line)
+                        .glassCard(colors, cornerRadius = (12f * unit).dp, opacity = 0.56f)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -1030,24 +974,6 @@ fun DetailSheet(
                     ),
             )
         }
-
-        // 顶部关闭：始终位于最上层，操作面板展开时依然可点。
-        RhineCloseIcon(
-            color = colors.ink,
-            size = (23f * unit).dp,
-            strokeWidth = (1.9f * unit).dp,
-            modifier = Modifier.offset((185f * unit).dp, (65.5f * unit).dp),
-        )
-        Box(
-            modifier = Modifier
-                .offset((168.5f * unit).dp, (49f * unit).dp)
-                .size((56f * unit).dp)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onClose,
-                ),
-        )
     }
 }
 

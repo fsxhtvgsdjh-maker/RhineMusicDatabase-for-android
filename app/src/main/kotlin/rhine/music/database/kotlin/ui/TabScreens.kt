@@ -58,6 +58,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import rhine.music.database.kotlin.data.AppUpdateDownloader
+import rhine.music.database.kotlin.data.AppUpdatePhase
+import rhine.music.database.kotlin.data.AppUpdateUiState
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -107,6 +110,8 @@ fun BottomPlayerAndNav(
     currentCover: Bitmap?,
     isPlaying: Boolean,
     activeNavTab: MainNavTab,
+    positionMs: Long = 0L,
+    durationMs: Long = 0L,
     onOpenDetail: () -> Unit,
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
@@ -114,6 +119,7 @@ fun BottomPlayerAndNav(
     onSelectNavTab: (MainNavTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
     if (colors.isGlass) {
         GlassBottomPlayerAndNav(
             colors = colors,
@@ -123,6 +129,7 @@ fun BottomPlayerAndNav(
             currentCover = currentCover,
             isPlaying = isPlaying,
             activeNavTab = activeNavTab,
+            progress = progress,
             onOpenDetail = onOpenDetail,
             onTogglePlay = onTogglePlay,
             onNext = onNext,
@@ -141,9 +148,18 @@ fun BottomPlayerAndNav(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(0.7.dp)
+                .height(2.dp)
                 .background(colors.line),
-        )
+        ) {
+            if (progress > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progress)
+                        .fillMaxHeight()
+                        .background(colors.amber),
+                )
+            }
+        }
 
         Row(
             modifier = Modifier
@@ -275,6 +291,7 @@ fun BottomPlayerAndNav(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .padding(horizontal = 12.dp)
                                 .height(2.5.dp)
                                 .background(colors.amber)
                                 .align(Alignment.TopCenter),
@@ -313,6 +330,7 @@ fun BottomPlayerAndNav(
     }
 }
 
+
 /**
  * 透明主题的竖屏底部控制层：参考上游 iOS 液态玻璃布局，
  * 迷你播放器与底部导航各是一枚悬浮的圆角玻璃胶囊，3D 场景从胶囊下方透出。
@@ -326,6 +344,7 @@ private fun GlassBottomPlayerAndNav(
     currentCover: Bitmap?,
     isPlaying: Boolean,
     activeNavTab: MainNavTab,
+    progress: Float,
     onOpenDetail: () -> Unit,
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
@@ -341,95 +360,130 @@ private fun GlassBottomPlayerAndNav(
             .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(60.dp)
-                .liquidGlass(capsule, base = colors.paper, opacity = 0.66f)
+                .liquidGlass(capsule, base = colors.paper, opacity = 0.58f, borderAlpha = 0.34f)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = onOpenDetail,
-                )
-                .padding(start = 11.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                ),
         ) {
-            Box(
+            Row(
                 modifier = Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color.White.copy(alpha = 0.10f)),
-                contentAlignment = Alignment.Center,
+                    .fillMaxSize()
+                    .padding(start = 11.dp, end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (currentCover != null && !currentCover.isRecycled) {
-                    Image(
-                        bitmap = currentCover.asImageBitmap(),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    Text(text = "♪", color = colors.muted, fontSize = 16.sp)
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.White.copy(alpha = 0.10f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (currentCover != null && !currentCover.isRecycled) {
+                        Image(
+                            bitmap = currentCover.asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Text(text = "♪", color = colors.muted, fontSize = 16.sp)
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    if (currentSubtitle.isBlank()) {
+                        Text(
+                            text = currentTitle.ifBlank { "未在播放" },
+                            color = colors.ink.copy(alpha = 0.88f),
+                            fontFamily = fonts.demibold,
+                            fontSize = 13.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else {
+                        Text(
+                            text = currentTitle.ifBlank { "未在播放" },
+                            color = colors.ink,
+                            fontFamily = fonts.demibold,
+                            fontSize = 13.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(1.dp))
+                        Text(
+                            text = currentSubtitle,
+                            color = colors.ink.copy(alpha = 0.68f),
+                            fontFamily = fonts.regular,
+                            fontSize = 10.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onTogglePlay,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (isPlaying) {
+                        RhinePauseIcon(color = GlassHighlightColor, size = 16.dp, barWidth = 2.2.dp)
+                    } else {
+                        RhineTriangleIcon(color = GlassHighlightColor, filled = true, size = 16.dp)
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onNext,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    RhineSkipIcon(color = GlassHighlightColor, isNext = true, size = 17.dp, strokeWidth = 1.6.dp)
+                }
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onOpenQueue,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    RhineQueueIcon(color = GlassHighlightColor.copy(alpha = 0.85f), size = 16.dp, strokeWidth = 1.5.dp)
                 }
             }
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                if (currentSubtitle.isBlank()) {
-                    Text(
-                        text = currentTitle.ifBlank { "未在播放" },
-                        color = colors.ink.copy(alpha = 0.88f),
-                        fontFamily = fonts.demibold,
-                        fontSize = 13.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                } else {
-                    Text(
-                        text = currentTitle.ifBlank { "未在播放" },
-                        color = colors.ink,
-                        fontFamily = fonts.demibold,
-                        fontSize = 13.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(1.dp))
-                    Text(
-                        text = currentSubtitle,
-                        color = colors.ink.copy(alpha = 0.68f),
-                        fontFamily = fonts.regular,
-                        fontSize = 10.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+            if (progress > 0f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(horizontal = 24.dp, vertical = 2.dp)
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .clip(capsule)
+                        .background(Color.White.copy(alpha = 0.14f)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(progress)
+                            .fillMaxHeight()
+                            .background(colors.amber),
                     )
                 }
-            }
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onTogglePlay,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (isPlaying) {
-                    RhinePauseIcon(color = GlassHighlightColor, size = 16.dp, barWidth = 2.2.dp)
-                } else {
-                    RhineTriangleIcon(color = GlassHighlightColor, filled = true, size = 16.dp)
-                }
-            }
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onNext,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                RhineSkipIcon(color = GlassHighlightColor, isNext = true, size = 18.dp, strokeWidth = 1.6.dp)
             }
         }
 
@@ -437,19 +491,27 @@ private fun GlassBottomPlayerAndNav(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(62.dp)
-                .liquidGlass(capsule, base = colors.paper, opacity = 0.68f)
+                .liquidGlass(capsule, base = colors.paper, opacity = 0.62f, borderAlpha = 0.34f)
                 .padding(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             MainNavTab.entries.forEach { tab ->
                 val selected = tab == activeNavTab
-                val fg = if (selected) colors.amber else GlassHighlightColor.copy(alpha = 0.86f)
+                val fg = if (selected) colors.amber else GlassHighlightColor.copy(alpha = 0.84f)
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .clip(RoundedCornerShape(50))
-                        .background(if (selected) Color.White.copy(alpha = 0.12f) else Color.Transparent)
+                        .clip(capsule)
+                        .then(
+                            if (selected) {
+                                Modifier
+                                    .background(colors.amber.copy(alpha = 0.16f))
+                                    .border(0.8.dp, colors.amber.copy(alpha = 0.42f), capsule)
+                            } else {
+                                Modifier
+                            },
+                        )
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -474,6 +536,7 @@ private fun GlassBottomPlayerAndNav(
     }
 }
 
+
 @Composable
 private fun TerminalPageHeader(
     colors: RhineColors,
@@ -485,7 +548,7 @@ private fun TerminalPageHeader(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.paper)
+            .then(if (colors.isGlass) Modifier else Modifier.background(colors.paper))
             .statusBarsPadding()
             .padding(horizontal = 20.dp),
     ) {
@@ -531,6 +594,7 @@ private fun TerminalPageHeader(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 modifier = Modifier
+                    .then(if (colors.isGlass) Modifier.clip(RoundedCornerShape(6.dp)) else Modifier)
                     .background(colors.amber)
                     .padding(horizontal = 10.dp, vertical = 2.dp),
             ) {
@@ -555,7 +619,7 @@ private fun TerminalPageHeader(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(0.8.dp)
-                .background(colors.ink.copy(alpha = 0.8f)),
+                .background(if (colors.isGlass) colors.line.copy(alpha = 0.55f) else colors.ink.copy(alpha = 0.8f)),
         )
     }
 }
@@ -578,12 +642,18 @@ private fun TerminalSectionHeader(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 modifier = Modifier
-                    .background(colors.ink)
+                    .then(
+                        if (colors.isGlass) {
+                            Modifier.clip(RoundedCornerShape(6.dp)).background(colors.amber.copy(alpha = 0.22f))
+                        } else {
+                            Modifier.background(colors.ink)
+                        },
+                    )
                     .padding(horizontal = 8.dp, vertical = 2.dp),
             ) {
                 Text(
                     text = num,
-                    color = colors.paper,
+                    color = if (colors.isGlass) colors.amber else colors.paper,
                     fontFamily = fonts.bold,
                     fontSize = 10.sp,
                 )
@@ -643,7 +713,7 @@ private fun SettingChoiceRow(
             Row(
                 modifier = Modifier
                     .width(174.dp)
-                    .background(colors.surface)
+                    .glassCard(colors, cornerRadius = 10.dp, opacity = 0.52f)
                     .let { base ->
                         if (onClick != null) base.clickable(onClick = onClick) else base
                     }
@@ -719,7 +789,7 @@ private fun SettingDropdownRow(
                 Row(
                     modifier = Modifier
                         .width(174.dp)
-                        .background(colors.surface)
+                        .glassCard(colors, cornerRadius = 10.dp, opacity = 0.52f)
                         .clickable { expanded = true }
                         .padding(horizontal = 12.dp, vertical = 11.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -825,8 +895,7 @@ private fun SettingStepperRow(
                     Box(
                         modifier = Modifier
                             .size(44.dp, 38.dp)
-                            .background(colors.surface)
-                            .border(0.6.dp, colors.line)
+                            .glassCard(colors, cornerRadius = 10.dp, opacity = 0.52f)
                             .clickable(onClick = onDecrement),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -840,8 +909,7 @@ private fun SettingStepperRow(
                     Box(
                         modifier = Modifier
                             .size(44.dp, 38.dp)
-                            .background(colors.surface)
-                            .border(0.6.dp, colors.line)
+                            .glassCard(colors, cornerRadius = 10.dp, opacity = 0.52f)
                             .clickable(onClick = onIncrement),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -970,8 +1038,12 @@ private fun SettingActionRow(
             Row(
                 modifier = Modifier
                     .width(174.dp)
-                    .background(if (highlight) colors.amber.copy(alpha = 0.14f) else colors.surface)
-                    .border(0.6.dp, if (highlight) colors.amber else colors.line)
+                    .glassCard(
+                        colors,
+                        cornerRadius = 10.dp,
+                        opacity = if (highlight) 0.65f else 0.52f,
+                        selected = highlight,
+                    )
                     .clickable(onClick = onClick)
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1097,6 +1169,9 @@ data class SettingsCallbacks(
     val onSelectCheckUpdate: (Boolean) -> Unit,
     val onCheckUpdateNow: () -> Unit,
     val onCheckProjectUpdateNow: () -> Unit,
+    val onDownloadProjectUpdate: (Boolean) -> Unit = {},
+    val onCancelProjectUpdateDownload: () -> Unit = {},
+    val onInstallProjectUpdate: () -> Unit = {},
 )
 
 @Composable
@@ -1153,7 +1228,7 @@ fun SearchScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(if (wideModal != null && colors.isGlass) Color.Transparent else colors.paper),
+            .then(if (wideModal != null && colors.isGlass) Modifier else Modifier.glassBackdrop(colors)),
     ) {
         if (wideModal == null) TerminalPageHeader(
             colors = colors,
@@ -1171,8 +1246,7 @@ fun SearchScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(colors.surface)
-                    .border(0.8.dp, colors.line)
+                    .glassCard(colors, cornerRadius = 18.dp, opacity = 0.56f)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -1284,8 +1358,7 @@ fun SearchScreen(
                         items(suggestions) { hint ->
                             Box(
                                 modifier = Modifier
-                                    .background(colors.surface)
-                                    .border(0.6.dp, colors.line)
+                                    .glassPill(colors)
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null,
@@ -1342,8 +1415,7 @@ fun SearchScreen(
                             items(history) { keyword ->
                                 Box(
                                     modifier = Modifier
-                                        .background(colors.surface)
-                                        .border(0.7.dp, colors.line)
+                                        .glassPill(colors)
                                         .clickable(
                                             interactionSource = remember { MutableInteractionSource() },
                                             indication = null,
@@ -1623,6 +1695,51 @@ private fun SettingsCategoryRow(
     summary: String,
     onClick: () -> Unit,
 ) {
+    if (colors.isGlass) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .glassCard(colors, cornerRadius = 14.dp, opacity = 0.50f)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onClick,
+                    )
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp, 22.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(colors.amber.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(text = index, color = colors.amber, fontFamily = fonts.bold, fontSize = 10.sp)
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = title, color = colors.ink, fontFamily = fonts.demibold, fontSize = 14.sp)
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = summary,
+                        color = colors.muted,
+                        fontFamily = fonts.regular,
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Text(text = en, color = colors.muted, fontFamily = fonts.regular, fontSize = 8.5.sp)
+                Spacer(Modifier.width(8.dp))
+                Text(text = "→", color = colors.amber.copy(alpha = 0.85f), fontFamily = fonts.regular, fontSize = 13.sp)
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+        return
+    }
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -1686,6 +1803,7 @@ fun SettingsScreen(
     songCacheSummaryText: String = "",
     updateStatusText: String,
     projectUpdateStatusText: String = "",
+    projectUpdateState: AppUpdateUiState = AppUpdateUiState(),
     searchHistoryCount: Int,
     playHistoryCount: Int,
     playlistCount: Int,
@@ -1715,7 +1833,7 @@ fun SettingsScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(if (wideModal != null && colors.isGlass) Color.Transparent else colors.paper),
+            .then(if (wideModal != null && colors.isGlass) Modifier else Modifier.glassBackdrop(colors)),
     ) {
         if (wideModal == null) TerminalPageHeader(
             colors = colors,
@@ -1789,8 +1907,21 @@ fun SettingsScreen(
                         fps.toString() + " FPS · " + renderWidth + "×" + renderHeight) { settingsSection = "performance" }
                     SettingsCategoryRow(colors, fonts, "10", "配置管理", "CONFIG",
                         "恢复默认与历史清理") { settingsSection = "config" }
+                    val updateSummary = when {
+                        projectUpdateState.phase == AppUpdatePhase.DOWNLOADING && projectUpdateState.totalBytes > 0L -> {
+                            val pct = ((projectUpdateState.downloadedBytes * 100L) / projectUpdateState.totalBytes)
+                                .coerceIn(0L, 100L)
+                            "下载中 $pct%"
+                        }
+                        projectUpdateState.phase == AppUpdatePhase.DOWNLOADING -> "下载中…"
+                        projectUpdateState.phase == AppUpdatePhase.VERIFYING -> "正在校验安装包…"
+                        projectUpdateState.phase == AppUpdatePhase.READY_TO_INSTALL -> "安装包已就绪 · 点击安装"
+                        projectUpdateState.hasNewerVersion && projectUpdateState.latestRelease != null ->
+                            "发现新版本 ${projectUpdateState.latestRelease.tagName}"
+                        else -> versionLabel
+                    }
                     SettingsCategoryRow(colors, fonts, "11", "软件更新", "UPDATE",
-                        versionLabel) { settingsSection = "update" }
+                        updateSummary) { settingsSection = "update" }
                     SettingsCategoryRow(colors, fonts, "12", "项目与开源参考", "PROJECT",
                         "上游仓库与许可证") { settingsSection = "project" }
                 }
@@ -1800,7 +1931,7 @@ fun SettingsScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(colors.surface),
+                            .glassCard(colors, cornerRadius = 16.dp, opacity = 0.56f),
                     ) {
                         Box(
                             modifier = Modifier
@@ -2514,6 +2645,18 @@ fun SettingsScreen(
 
                 if (section == "update") {
                     TerminalSectionHeader(colors, fonts, "11", "软件更新", "SOFTWARE UPDATE")
+                    InAppUpdateCard(
+                        colors = colors,
+                        fonts = fonts,
+                        currentVersion = versionLabel,
+                        state = projectUpdateState,
+                        fallbackStatus = projectUpdateStatusText,
+                        onCheck = callbacks.onCheckProjectUpdateNow,
+                        onDownload = { force -> callbacks.onDownloadProjectUpdate(force) },
+                        onCancel = callbacks.onCancelProjectUpdateDownload,
+                        onInstall = callbacks.onInstallProjectUpdate,
+                    )
+                    Spacer(Modifier.height(10.dp))
                     SettingDropdownRow(
                         colors = colors,
                         fonts = fonts,
@@ -2601,8 +2744,13 @@ fun PerformanceHudCard(
             .statusBarsPadding()
             .padding(top = 56.dp, end = 12.dp)
             .width(196.dp)
-            .background(colors.paper.copy(alpha = 0.88f))
-            .border(0.8.dp, colors.amber.copy(alpha = 0.7f))
+            .then(
+                if (colors.isGlass) {
+                    Modifier.liquidGlass(RoundedCornerShape(14.dp), base = colors.paper, opacity = 0.72f, borderAlpha = 0.45f, accentBorder = true)
+                } else {
+                    Modifier.background(colors.paper.copy(alpha = 0.88f)).border(0.8.dp, colors.amber.copy(alpha = 0.7f))
+                },
+            )
             .padding(horizontal = 10.dp, vertical = 8.dp),
     ) {
         Text(
@@ -2644,7 +2792,10 @@ fun PlatformPickerOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.paper.copy(alpha = 0.92f))
+            .then(
+                if (colors.isGlass) Modifier.background(Color.Black.copy(alpha = 0.58f))
+                else Modifier.background(colors.paper.copy(alpha = 0.92f)),
+            )
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -2656,8 +2807,7 @@ fun PlatformPickerOverlay(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 24.dp)
-                .background(colors.surface)
-                .border(0.8.dp, colors.line)
+                .glassCard(colors, cornerRadius = 22.dp, opacity = 0.82f)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -2750,6 +2900,7 @@ fun PlatformPickerOverlay(
         }
     }
 }
+
 
 /** 登录浮层内的结果反馈：成功 / 失败 + 文案。 */
 data class LoginFeedback(val message: String, val isError: Boolean)
@@ -2867,7 +3018,10 @@ fun PlatformLoginOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.paper.copy(alpha = 0.94f))
+            .then(
+                if (colors.isGlass) Modifier.background(Color.Black.copy(alpha = 0.62f))
+                else Modifier.background(colors.paper.copy(alpha = 0.94f)),
+            )
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -3134,8 +3288,8 @@ fun QueueOverlay(
     Column(
         modifier = modifier
             .fillMaxSize()
-            // 队列是全屏模态：实底纸色，避免下层详情/设置内容透出形成“被遮挡”的错觉。
-            .background(colors.paper)
+            // 队列是全屏模态：莱茵用实底纸色，透明主题用深海蓝微光底幕（保持 3D 遮挡 0 FPS）。
+            .glassBackdrop(colors)
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
@@ -3322,3 +3476,286 @@ fun QueueOverlay(
         }
     }
 }
+
+/**
+ * 设置 → 11 软件更新：应用内检查、下载进度/速率、取消/重试、校验状态与一键拉起覆盖安装卡片。
+ */
+@Composable
+private fun InAppUpdateCard(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    currentVersion: String,
+    state: AppUpdateUiState,
+    fallbackStatus: String,
+    onCheck: () -> Unit,
+    onDownload: (Boolean) -> Unit,
+    onCancel: () -> Unit,
+    onInstall: () -> Unit,
+) {
+    val release = state.latestRelease
+    val releaseTag = release?.tagName
+    val progress = if (state.totalBytes > 0L) {
+        (state.downloadedBytes.toFloat() / state.totalBytes.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val percent = (progress * 100f).toInt().coerceIn(0, 100)
+    val speedText = if (state.speedBytesPerSec > 0L) {
+        " · ${AppUpdateDownloader.formatBytes(state.speedBytesPerSec)}/s"
+    } else {
+        ""
+    }
+    val notesPreview = remember(release?.body) {
+        val raw = release?.body.orEmpty()
+        raw.substringBefore("## 校验")
+            .lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") }
+            .take(4)
+            .joinToString("\n")
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .glassCard(colors, cornerRadius = 16.dp, opacity = 0.56f, selected = state.hasNewerVersion)
+            .padding(14.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "IN-APP UPDATE / 应用内更新",
+                    color = colors.muted,
+                    fontFamily = fonts.regular,
+                    fontSize = 9.sp,
+                    letterSpacing = 0.5.sp,
+                )
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = if (releaseTag != null) "$currentVersion → $releaseTag" else currentVersion,
+                        color = colors.ink,
+                        fontFamily = fonts.bold,
+                        fontSize = 16.sp,
+                    )
+                    if (state.hasNewerVersion) {
+                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .then(if (colors.isGlass) Modifier.clip(RoundedCornerShape(6.dp)) else Modifier)
+                                .background(colors.amber)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "NEW",
+                                color = colors.paper,
+                                fontFamily = fonts.bold,
+                                fontSize = 9.sp,
+                            )
+                        }
+                    }
+                }
+            }
+            if (release != null) {
+                Column(horizontalAlignment = Alignment.End) {
+                    if (release.publishedAt.length >= 10) {
+                        Text(
+                            text = release.publishedAt.take(10),
+                            color = colors.muted,
+                            fontFamily = fonts.regular,
+                            fontSize = 10.sp,
+                        )
+                    }
+                    if (release.apkSizeBytes > 0L) {
+                        Text(
+                            text = AppUpdateDownloader.formatBytes(release.apkSizeBytes),
+                            color = colors.muted,
+                            fontFamily = fonts.regular,
+                            fontSize = 10.sp,
+                        )
+                    }
+                }
+            }
+        }
+
+        val displayStatus = state.statusText.ifBlank { fallbackStatus }
+        if (displayStatus.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = displayStatus,
+                color = when (state.phase) {
+                    AppUpdatePhase.FAILED -> RhineLikeFailRed
+                    AppUpdatePhase.READY_TO_INSTALL -> colors.amber
+                    else -> colors.ink.copy(alpha = 0.86f)
+                },
+                fontFamily = fonts.regular,
+                fontSize = 11.sp,
+            )
+        }
+
+        if (state.phase == AppUpdatePhase.FAILED && !state.errorMessage.isNullOrBlank() &&
+            state.errorMessage != displayStatus
+        ) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = state.errorMessage,
+                color = RhineLikeFailRed.copy(alpha = 0.88f),
+                fontFamily = fonts.regular,
+                fontSize = 10.sp,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        if (notesPreview.isNotBlank() && state.phase != AppUpdatePhase.DOWNLOADING) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = notesPreview,
+                color = colors.muted,
+                fontFamily = fonts.regular,
+                fontSize = 10.5.sp,
+                lineHeight = 15.sp,
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        if (state.phase == AppUpdatePhase.DOWNLOADING || state.phase == AppUpdatePhase.VERIFYING) {
+            Spacer(Modifier.height(10.dp))
+            val barShape = RoundedCornerShape(50)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(barShape)
+                    .background(colors.line.copy(alpha = 0.45f)),
+            ) {
+                val fillFraction = when {
+                    state.phase == AppUpdatePhase.VERIFYING -> 1f
+                    state.totalBytes > 0L -> progress
+                    else -> 0.35f
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(fillFraction)
+                        .fillMaxHeight()
+                        .clip(barShape)
+                        .background(colors.amber),
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            val metricText = if (state.phase == AppUpdatePhase.VERIFYING) {
+                "正在校验 SHA-256 与安装包签名…"
+            } else {
+                val downloaded = AppUpdateDownloader.formatBytes(state.downloadedBytes)
+                val total = if (state.totalBytes > 0L) AppUpdateDownloader.formatBytes(state.totalBytes) else "未知大小"
+                val pctLabel = if (state.totalBytes > 0L) " ($percent%)" else ""
+                val nodePrefix = if (state.sourceLabel.isNotBlank()) "${state.sourceLabel} · " else ""
+                "$nodePrefix$downloaded / $total$pctLabel$speedText"
+            }
+            Text(
+                text = metricText,
+                color = colors.muted,
+                fontFamily = fonts.regular,
+                fontSize = 10.sp,
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            when (state.phase) {
+                AppUpdatePhase.CHECKING -> {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                            .glassPill(colors),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("正在检查…", color = colors.muted, fontFamily = fonts.demibold, fontSize = 12.sp)
+                    }
+                }
+                AppUpdatePhase.DOWNLOADING -> {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                            .glassPill(colors)
+                            .clickable(onClick = onCancel),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("取消下载", color = colors.ink, fontFamily = fonts.demibold, fontSize = 12.sp)
+                    }
+                }
+                AppUpdatePhase.VERIFYING -> {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                            .glassPill(colors),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("正在校验…", color = colors.amber, fontFamily = fonts.demibold, fontSize = 12.sp)
+                    }
+                }
+                AppUpdatePhase.READY_TO_INSTALL -> {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                            .glassPill(colors, primary = true)
+                            .clickable(onClick = onInstall),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("立即安装", color = colors.paper, fontFamily = fonts.bold, fontSize = 12.5.sp)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .height(40.dp)
+                            .glassPill(colors)
+                            .clickable { onDownload(true) }
+                            .padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("重新下载", color = colors.ink, fontFamily = fonts.regular, fontSize = 12.sp)
+                    }
+                }
+                AppUpdatePhase.IDLE, AppUpdatePhase.FAILED -> {
+                    val primaryLabel = when {
+                        release != null && state.hasNewerVersion -> "应用内下载并安装 ${release.tagName}"
+                        release != null -> "应用内重新下载 ${release.tagName}"
+                        else -> "检查并获取安装包"
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                            .glassPill(colors, primary = release != null && state.hasNewerVersion, selected = release != null && !state.hasNewerVersion)
+                            .clickable {
+                                if (release != null) onDownload(state.phase == AppUpdatePhase.FAILED) else onCheck()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = primaryLabel,
+                            color = if (release != null && state.hasNewerVersion) colors.paper else colors.ink,
+                            fontFamily = fonts.bold,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

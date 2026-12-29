@@ -898,6 +898,197 @@ void main() {
 }
 """
 
+    /**
+     * 俯瞰态 3D 歌单标识（Archive_HUD）与 3D 全息索引标尺（Archive_Index）共用顶点着色器。
+     * 与上游 opticalGeometry.vert 同一实例化布局：mat4 model + vec4 state。
+     */
+    const val ARCHIVE_HUD_VERT = """#version 300 es
+precision highp float;
+$COMMON_BLOCK
+layout(location = 0) in vec3 position;
+layout(location = 1) in vec3 normal;
+layout(location = 2) in vec2 uv;
+layout(location = 3) in vec4 model0;
+layout(location = 4) in vec4 model1;
+layout(location = 5) in vec4 model2;
+layout(location = 6) in vec4 model3;
+layout(location = 7) in vec4 state;
+
+out vec2 v_uv;
+flat out float v_a;
+flat out float v_b;
+flat out float v_c;
+
+void main() {
+    mat4 model = mat4(model0, model1, model2, model3);
+    vec4 world = model * vec4(position, 1.0);
+    gl_Position = correction * g.projection * (g.view * world);
+    v_uv = uv;
+    v_a = state.x;
+    v_b = state.y;
+    v_c = state.z;
+}
+"""
+
+    /**
+     * 上游 `opticalCommon.glsl::archiveHudColor` 的完整移植：
+     * 8 槽 R8 字形覆盖率图集 + 逐槽 mip 夹紧防串色，明暗与选中色实时着色；
+     * 并在暗色/透明玻璃主题下为字形叠加极轻无边框暗晕，确保斜贴在亮面玻璃 CD 上仍锐利可读。
+     */
+    const val ARCHIVE_HUD_FRAG = """#version 300 es
+precision highp float;
+$COMMON_BLOCK
+uniform sampler2D hudAtlas;
+uniform float uOpacity;
+uniform float uGlassMode;
+in vec2 v_uv;
+flat in float v_a;
+flat in float v_b;
+flat in float v_c;
+out vec4 fragColor;
+
+void main() {
+    if (v_a < 0.0) {
+        discard;
+    }
+    float row = mod(floor(v_a + 0.5), 8.0);
+    vec2 atlasSize = vec2(textureSize(hudAtlas, 0));
+    vec2 tileSize = atlasSize / vec2(1.0, 8.0);
+    vec2 pixel = vec2(v_uv.x, 1.0 - v_uv.y) * tileSize;
+    float footprint = max(length(dFdx(pixel)), length(dFdy(pixel)));
+    float lod = clamp(log2(max(1.0, footprint)), 0.0, 6.0);
+    float inset = 0.5 * exp2(ceil(lod));
+    pixel = clamp(pixel, vec2(inset), tileSize - inset);
+    vec2 atlasUv = (pixel + vec2(0.0, row * tileSize.y)) / atlasSize;
+    float alpha = textureLod(hudAtlas, atlasUv, lod).r;
+    float fade = clamp(v_b, 0.0, 1.0);
+    float theme = g.viewport.z;
+
+    vec3 rhineInk = mix(vec3(0.125, 0.169, 0.161), vec3(0.949, 0.949, 0.910), theme);
+    vec3 rhineAccent = mix(vec3(128.0 / 255.0, 86.0 / 255.0, 0.0), vec3(1.0, 0.81, 0.42), theme);
+    vec3 ink = mix(rhineInk, vec3(0.94, 0.96, 0.99), uGlassMode);
+    vec3 accent = mix(rhineAccent, vec3(0.45, 0.74, 1.0), uGlassMode);
+    vec3 textCol = linearColor(mix(ink, accent, step(7.5, v_a)));
+
+    float haloLod = clamp(lod + 2.2, 1.5, 6.0);
+    float haloInset = 0.5 * exp2(ceil(haloLod));
+    vec2 haloPixel = clamp(vec2(v_uv.x, 1.0 - v_uv.y) * tileSize, vec2(haloInset), tileSize - haloInset);
+    vec2 haloUv = (haloPixel + vec2(0.0, row * tileSize.y)) / atlasSize;
+    float darkOrGlass = max(theme, uGlassMode);
+    float halo = textureLod(hudAtlas, haloUv, haloLod).r * mix(0.32, 0.80, uGlassMode) * darkOrGlass;
+
+    float textA = alpha;
+    float outA = clamp(textA + halo * (1.0 - textA), 0.0, 1.0);
+    vec3 haloCol = mix(vec3(0.012, 0.018, 0.022), vec3(0.010, 0.018, 0.036), uGlassMode);
+    vec3 outRgb = outA > 0.001 ? (textCol * textA + haloCol * halo * (1.0 - textA)) / outA : textCol;
+    float finalA = outA * uOpacity * fade;
+    if (finalA < 0.003) {
+        discard;
+    }
+    fragColor = vec4(outRgb, finalA);
+}
+"""
+
+    /**
+     * 上游 `opticalCommon.glsl::archiveIndexColor` 的完整移植：
+     * - code < -2.5：中心固定全息定位准星（菱形准星 + 四角定位框 + 向右引导条与端帽）
+     * - -2.5 <= code < -1.5：贯穿视口外的笔直粗轨道线 + 段内副刻度
+     * - code >= 0.5：随排滑动的主刻度与三位等宽编号（0-9 数字图集）
+     */
+    const val ARCHIVE_INDEX_FRAG = """#version 300 es
+precision highp float;
+$COMMON_BLOCK
+uniform sampler2D digitAtlas;
+uniform float uOpacity;
+uniform float uGlassMode;
+in vec2 v_uv;
+flat in float v_a;
+flat in float v_b;
+flat in float v_c;
+out vec4 fragColor;
+
+void main() {
+    vec2 uvFw = max(fwidth(v_uv), vec2(1e-5));
+    vec2 digitBaseUv = vec2((v_uv.x - 0.26) / (0.18 * 10.0), 1.0 - (v_uv.y - 0.24) / 0.52);
+    vec2 digitDx = dFdx(digitBaseUv);
+    vec2 digitDy = dFdy(digitBaseUv);
+
+    float theme = g.viewport.z;
+    vec3 rhineInk = mix(vec3(0.125, 0.169, 0.161), vec3(0.949, 0.949, 0.910), theme);
+    vec3 rhineAccent = mix(vec3(128.0 / 255.0, 86.0 / 255.0, 0.0), vec3(1.0, 0.81, 0.42), theme);
+    vec3 ink = mix(rhineInk, vec3(0.94, 0.96, 0.99), uGlassMode);
+    vec3 accent = mix(rhineAccent, vec3(0.45, 0.74, 1.0), uGlassMode);
+
+    float code = v_a;
+    float fade = clamp(v_b, 0.0, 1.0);
+    vec4 res = vec4(0.0);
+
+    if (code < -2.5) {
+        float hx = max(0.022, 1.30 * uvFw.x);
+        float hy = max(0.034, 1.30 * uvFw.y);
+        vec2 rDelta = vec2((v_uv.x - 0.14) / 0.056, (v_uv.y - 0.5) / 0.098);
+        float diamond = abs(rDelta.x) + abs(rDelta.y);
+        float diamondFw = max(uvFw.x / 0.056 + uvFw.y / 0.098, 1e-4);
+        float reticleRing = 1.0 - smoothstep(0.26, 0.26 + diamondFw * 1.2, abs(diamond - 1.0));
+        float reticleCore = 1.0 - smoothstep(0.44, 0.44 + diamondFw * 1.2, diamond);
+
+        float inBoxX = step(0.22, v_uv.x) * step(v_uv.x, 0.84);
+        float inBoxY = step(0.14, v_uv.y) * step(v_uv.y, 0.86);
+        float cornerX = (step(0.22, v_uv.x) * step(v_uv.x, 0.33)) + (step(0.73, v_uv.x) * step(v_uv.x, 0.84));
+        float cornerY = (step(0.14, v_uv.y) * step(v_uv.y, 0.32)) + (step(0.68, v_uv.y) * step(v_uv.y, 0.86));
+        float frameH = (1.0 - smoothstep(hy * 0.50, hy * 1.35, min(abs(v_uv.y - 0.14), abs(v_uv.y - 0.86)))) *
+                       min(cornerX, 1.0) * inBoxX;
+        float frameV = (1.0 - smoothstep(hx * 0.50, hx * 1.35, min(abs(v_uv.x - 0.22), abs(v_uv.x - 0.84)))) *
+                       min(cornerY, 1.0) * inBoxY;
+        float bracket = max(frameH, frameV);
+
+        float leaderLine = (1.0 - smoothstep(hy * 0.50, hy * 1.35, abs(v_uv.y - 0.5))) *
+                           step(0.84, v_uv.x) * step(v_uv.x, 0.98);
+        float leaderCap = step(0.955, v_uv.x) * step(v_uv.x, 0.998) * step(0.41, v_uv.y) * step(v_uv.y, 0.59);
+
+        float cov = max(max(reticleRing, reticleCore), max(bracket, max(leaderLine, leaderCap)));
+        res = vec4(linearColor(accent), cov * uOpacity);
+    } else if (code < -1.5) {
+        float lineHalf = max(0.068, 1.35 * uvFw.x);
+        float spine = 1.0 - smoothstep(lineHalf * 0.50, lineHalf * 1.35, abs(v_uv.x - 0.5));
+        float subV = fract(v_uv.y * 4.0 + 0.5) - 0.5;
+        float tickHalf = max(0.022, 1.05 * uvFw.y);
+        float subTickMask = step(0.10, v_uv.y) * step(v_uv.y, 0.90) * step(0.16, v_uv.x) * step(v_uv.x, 0.50);
+        float subTick = (1.0 - smoothstep(tickHalf * 0.50, tickHalf * 1.35, abs(subV / 4.0))) * subTickMask * 0.85;
+        float cov = max(spine * 0.92, subTick * 0.82);
+        // 轨道主干与副刻度沿段内 v_uv.y 在两端衰减值之间连续插值，随最外侧 CD 盒一同平滑淡出。
+        float segFade = mix(clamp(v_b, 0.0, 1.0), clamp(v_c, 0.0, 1.0), clamp(v_uv.y, 0.0, 1.0));
+        res = vec4(linearColor(ink), cov * uOpacity * segFade);
+    } else if (code >= 0.5) {
+        float sel = clamp(v_c, 0.0, 1.0);
+        float hy = max(0.032, 1.25 * uvFw.y);
+        float majorTick = (1.0 - smoothstep(hy * 0.50, hy * 1.35, abs(v_uv.y - 0.5))) *
+                          step(0.02, v_uv.x) * step(v_uv.x, 0.24);
+
+        float inDigitBox = step(0.26, v_uv.x) * step(v_uv.x, 0.80) * step(0.24, v_uv.y) * step(v_uv.y, 0.76);
+        float slotCoord = clamp((v_uv.x - 0.26) / 0.18, 0.0, 2.9999);
+        float slot = floor(slotCoord);
+        float localU = fract(slotCoord);
+        float localV = clamp(1.0 - (v_uv.y - 0.24) / 0.52, 0.0, 1.0);
+        float num = clamp(floor(code + 0.5), 0.0, 999.0);
+        float d0 = floor(num / 100.0);
+        float d1 = mod(floor(num / 10.0), 10.0);
+        float d2 = mod(num, 10.0);
+        float digit = slot < 0.5 ? d0 : (slot < 1.5 ? d1 : d2);
+        vec2 atlasUv = vec2((digit + (localU * 95.0 + 0.5) / 96.0) / 10.0, (localV * 127.0 + 0.5) / 128.0);
+        float digitAlpha = textureGrad(digitAtlas, atlasUv, digitDx, digitDy).a * inDigitBox;
+
+        float alpha = max(majorTick * 0.92, digitAlpha);
+        res = vec4(linearColor(mix(ink, accent, sel)), alpha * uOpacity * fade);
+    }
+
+    if (res.a < 0.003) {
+        discard;
+    }
+    fragColor = res;
+}
+"""
+
     const val QUAD_VERT = """#version 300 es
 precision highp float;
 $COMMON_BLOCK
@@ -976,10 +1167,13 @@ void main() {
             vec3 frosted = texture(sceneColor, sceneUV(clamp(v_uv, vec2(0.001), vec2(0.999)))).rgb;
             frosted = outputColor(aces(frosted, mix(0.76, 0.98, theme)));
             float body = smoothstep(backend.y - transition * 0.35, backend.y + transition, v_uv.y);
-            vec3 tint = mix(vec3(0.933, 0.925, 0.894), vec3(0.075, 0.110, 0.094), theme);
+            float glassMode = normalParams.y;
+            vec3 darkTint = mix(vec3(0.075, 0.110, 0.094), vec3(0.055, 0.078, 0.125), glassMode);
+            vec3 tint = mix(vec3(0.933, 0.925, 0.894), darkTint, theme);
             float grain = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
             float maskFactor = clamp(normalParams.z * 2.0, 0.0, 1.35);
-            vec3 acrylic = mix(frosted, tint, mix(0.38, 0.8, body)) + grain * 0.004;
+            float acrylicBlend = mix(mix(0.38, 0.80, body), mix(0.22, 0.56, body), glassMode);
+            vec3 acrylic = mix(frosted, tint, acrylicBlend) + grain * 0.004;
             rgb = mix(rgb, acrylic, clamp(fade * maskFactor, 0.0, 1.0));
         }
     }

@@ -96,6 +96,12 @@ object LabelGlyphs {
         Weight.BOLD -> typefaceBold
     }
 
+    @Synchronized
+    internal fun boldTypeface(): Typeface = typefaceBold
+
+    @Synchronized
+    internal fun demiboldTypeface(): Typeface = typefaceDemibold
+
     /**
      * 按 Qt 的 `Glyphs::label()` 画一张标签位图（1024×440，ARGB_8888，全不透明）。
      */

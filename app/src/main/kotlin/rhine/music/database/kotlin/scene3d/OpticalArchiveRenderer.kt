@@ -55,6 +55,10 @@ class OpticalArchiveRenderer(
         private const val ACTIVE_LABEL_ID = -1
         /** TAA 输出锐化强度（RCAS con0 = 2^-stops，0.5 对应 FSR 50% 档）。 */
         private const val TAA_SHARPEN_CON0 = 0.5f
+
+        /** 透明（玻璃）主题背景与雾色（对齐上游 NativeSceneFrame.cpp:179-186 的 #0E1420 / #182132）。 */
+        private val GLASS_BG_LINEAR = BakedAssets.srgbHexToLinear(0x0E1420)
+        private val GLASS_FOG_LINEAR = BakedAssets.srgbHexToLinear(0x182132)
     }
 
     // ------------------------------------------------------------------
@@ -291,6 +295,31 @@ class OpticalArchiveRenderer(
     private var spineVao = 0
     private var spineVbo = 0
     private var spineVertCount = 0
+
+    // ---- 俯瞰态 3D 歌单标识（Archive_HUD）与 3D 全息索引标尺（Archive_Index）----
+
+    private class OverviewTileSlot(
+        var key: Overview3dGlyphs.LabelKey? = null,
+        var lastUsed: Long = 0L,
+    )
+
+    private var overviewHudProgram = 0
+    private var overviewHudOpacityLoc = -1
+    private var overviewHudGlassLoc = -1
+    private var overviewIndexProgram = 0
+    private var overviewIndexOpacityLoc = -1
+    private var overviewIndexGlassLoc = -1
+    private var overviewQuadVao = 0
+    private var overviewQuadVbo = 0
+    private var overviewInstanceVbo = 0
+    private var overviewHudAtlasTex = 0
+    private var overviewDigitAtlasTex = 0
+    private var overviewTileGen = 0L
+    private val overviewTiles = Array(Overview3dGlyphs.TILE_COUNT) { OverviewTileSlot() }
+    private var overviewInstanceBuf: FloatBuffer =
+        ByteBuffer.allocateDirect(48 * INSTANCE_STRIDE_BYTES).order(ByteOrder.nativeOrder()).asFloatBuffer()
+    private var overviewTileUploadBuf: ByteBuffer =
+        ByteBuffer.allocateDirect(Overview3dGlyphs.TILE_WIDTH * Overview3dGlyphs.TILE_HEIGHT)
 
     /** 封面键 → 封条曲名纹理。超过 64 条淘汰最久未用的并释放纹理。 */
     private val spineTexBySong = object : LinkedHashMap<Int, Int>(72, 0.75f, true) {
@@ -703,6 +732,44 @@ class OpticalArchiveRenderer(
         spineVertCount = 0
         spineTexBySong.clear()
         spineKeyBySong.clear()
+        // 俯瞰态 3D 歌单标识与全息标尺着色器（失败时静默降级，不阻断启动）。
+        overviewHudProgram = 0
+        overviewIndexProgram = 0
+        overviewHudOpacityLoc = -1
+        overviewHudGlassLoc = -1
+        overviewIndexOpacityLoc = -1
+        overviewIndexGlassLoc = -1
+        overviewQuadVao = 0
+        overviewQuadVbo = 0
+        overviewInstanceVbo = 0
+        overviewHudAtlasTex = 0
+        overviewDigitAtlasTex = 0
+        overviewTileGen = 0L
+        overviewTiles.forEach {
+            it.key = null
+            it.lastUsed = 0L
+        }
+        runCatching {
+            overviewHudProgram = createProgram(OpticalShaders.ARCHIVE_HUD_VERT, OpticalShaders.ARCHIVE_HUD_FRAG)
+            GLES30.glUseProgram(overviewHudProgram)
+            val hudGlobalIdx = GLES30.glGetUniformBlockIndex(overviewHudProgram, "GlobalBlock")
+            if (hudGlobalIdx >= 0) GLES30.glUniformBlockBinding(overviewHudProgram, hudGlobalIdx, 0)
+            GLES30.glUniform1i(GLES30.glGetUniformLocation(overviewHudProgram, "hudAtlas"), 4)
+            overviewHudOpacityLoc = GLES30.glGetUniformLocation(overviewHudProgram, "uOpacity")
+            overviewHudGlassLoc = GLES30.glGetUniformLocation(overviewHudProgram, "uGlassMode")
+
+            overviewIndexProgram = createProgram(OpticalShaders.ARCHIVE_HUD_VERT, OpticalShaders.ARCHIVE_INDEX_FRAG)
+            GLES30.glUseProgram(overviewIndexProgram)
+            val idxGlobalIdx = GLES30.glGetUniformBlockIndex(overviewIndexProgram, "GlobalBlock")
+            if (idxGlobalIdx >= 0) GLES30.glUniformBlockBinding(overviewIndexProgram, idxGlobalIdx, 0)
+            GLES30.glUniform1i(GLES30.glGetUniformLocation(overviewIndexProgram, "digitAtlas"), 4)
+            overviewIndexOpacityLoc = GLES30.glGetUniformLocation(overviewIndexProgram, "uOpacity")
+            overviewIndexGlassLoc = GLES30.glGetUniformLocation(overviewIndexProgram, "uGlassMode")
+        }.onFailure { error ->
+            Log.e(TAG, "俯瞰 3D 标签/标尺着色器创建失败", error)
+            overviewHudProgram = 0
+            overviewIndexProgram = 0
+        }
         // 机架精简着色器是可降级路径：个别驱动上编译失败时只让机架退回完整表面着色器，
         // 不能连带让整个应用起不来。
         rackProgram = 0
@@ -920,7 +987,12 @@ class OpticalArchiveRenderer(
         // 清屏色必须与雾色一致：远处背景架会淡入雾色，若清屏用更暗的 background，
         // 深色主题下架体轮廓会在天空上露出一圈锯齿状黑块（上游 Qt 的黑块同源）。
         // 透明主题的玻璃场景沿用原来的 background 清屏。
-        val clear = if (useGlass) snap.backgroundColor else snap.fogColor
+        // 透明主题使用专属深海蓝背景 #0E1420（对齐上游 NativeSceneFrame），不再沿用莱茵偏绿底色。
+        val clear = if (useGlass) {
+            Vec3(GLASS_BG_LINEAR.first, GLASS_BG_LINEAR.second, GLASS_BG_LINEAR.third)
+        } else {
+            snap.fogColor
+        }
         GLES30.glClearColor(clear.x, clear.y, clear.z, 1f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
 
@@ -957,6 +1029,8 @@ class OpticalArchiveRenderer(
             // 1c. 前景焦点列 CD 盒（保留完整细节 + 半透明磨砂玻璃 + 旋转封面圆盘）
             drawHeroActors(loaded, snap)
         }
+        // 1d. 俯瞰态贴列 3D 歌单文字（Archive_HUD）与 3D 全息索引标尺（Archive_Index）
+        snap.overview3d?.let { drawOverview3d(it, useGlass) }
         if (prof) tp = profileMark(3, tp)
 
         // 2. 后处理与呈现
@@ -1236,6 +1310,231 @@ class OpticalArchiveRenderer(
         activeLabelContent?.let { content ->
             pendingLabels.add(LabelRequest(ACTIVE_LABEL_ID, content.title, content.artist, content.kind, content.id))
         }
+    }
+
+    private fun ensureOverview3dResources(): Boolean {
+        if (overviewHudProgram == 0 || overviewIndexProgram == 0) return false
+        if (overviewQuadVao == 0) {
+            val l = -0.5f
+            val r = 0.5f
+            val verts = floatArrayOf(
+                l, l, 0f, 0f, 0f, 1f, 0f, 0f,
+                r, l, 0f, 0f, 0f, 1f, 1f, 0f,
+                r, r, 0f, 0f, 0f, 1f, 1f, 1f,
+                l, l, 0f, 0f, 0f, 1f, 0f, 0f,
+                r, r, 0f, 0f, 0f, 1f, 1f, 1f,
+                l, r, 0f, 0f, 0f, 1f, 0f, 1f,
+            )
+            val vaos = IntArray(1)
+            val vbos = IntArray(2)
+            GLES30.glGenVertexArrays(1, vaos, 0)
+            GLES30.glGenBuffers(2, vbos, 0)
+            overviewQuadVao = vaos[0]
+            overviewQuadVbo = vbos[0]
+            overviewInstanceVbo = vbos[1]
+
+            GLES30.glBindVertexArray(overviewQuadVao)
+            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, overviewQuadVbo)
+            val vBuf = ByteBuffer.allocateDirect(verts.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+            vBuf.put(verts).position(0)
+            GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, verts.size * 4, vBuf, GLES30.GL_STATIC_DRAW)
+            GLES30.glEnableVertexAttribArray(0)
+            GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, VERTEX_STRIDE_BYTES, 0)
+            GLES30.glEnableVertexAttribArray(1)
+            GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, VERTEX_STRIDE_BYTES, 12)
+            GLES30.glEnableVertexAttribArray(2)
+            GLES30.glVertexAttribPointer(2, 2, GLES30.GL_FLOAT, false, VERTEX_STRIDE_BYTES, 24)
+
+            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, overviewInstanceVbo)
+            for (c in 0 until 4) {
+                val loc = 3 + c
+                GLES30.glEnableVertexAttribArray(loc)
+                GLES30.glVertexAttribPointer(loc, 4, GLES30.GL_FLOAT, false, INSTANCE_STRIDE_BYTES, c * 16)
+                GLES30.glVertexAttribDivisor(loc, 1)
+            }
+            GLES30.glEnableVertexAttribArray(7)
+            GLES30.glVertexAttribPointer(7, 4, GLES30.GL_FLOAT, false, INSTANCE_STRIDE_BYTES, 64)
+            GLES30.glVertexAttribDivisor(7, 1)
+            GLES30.glBindVertexArray(0)
+        }
+        if (overviewDigitAtlasTex == 0) {
+            val bmp = Overview3dGlyphs.rasterizeDigits()
+            overviewDigitAtlasTex = uploadBitmapToGlTexture(0, bmp)
+            bmp.recycle()
+        }
+        if (overviewHudAtlasTex == 0) {
+            val tex = IntArray(1)
+            GLES30.glGenTextures(1, tex, 0)
+            overviewHudAtlasTex = tex[0]
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, overviewHudAtlasTex)
+            GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1)
+            val fullW = Overview3dGlyphs.TILE_WIDTH
+            val fullH = Overview3dGlyphs.TILE_HEIGHT * Overview3dGlyphs.TILE_COUNT
+            for (mip in 0..Overview3dGlyphs.MAX_MIP_LEVEL) {
+                val mw = max(1, fullW shr mip)
+                val mh = max(1, fullH shr mip)
+                GLES30.glTexImage2D(
+                    GLES30.GL_TEXTURE_2D,
+                    mip,
+                    GLES30.GL_R8,
+                    mw,
+                    mh,
+                    0,
+                    GLES30.GL_RED,
+                    GLES30.GL_UNSIGNED_BYTE,
+                    null,
+                )
+            }
+            GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 4)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_BASE_LEVEL, 0)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAX_LEVEL, Overview3dGlyphs.MAX_MIP_LEVEL)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR_MIPMAP_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+        }
+        return overviewQuadVao != 0 && overviewHudAtlasTex != 0 && overviewDigitAtlasTex != 0
+    }
+
+    private fun assignOverviewHudSlots(labels: List<OverviewHudLabelItem>): IntArray {
+        overviewTileGen++
+        val keys = Array(labels.size) { i ->
+            val l = labels[i]
+            Overview3dGlyphs.LabelKey(l.title, l.trackCount, l.number, l.isAlbum)
+        }
+        // 保护本帧可见的图块，避免被新标签淘汰。
+        for (slot in overviewTiles) {
+            val existing = slot.key ?: continue
+            if (keys.any { it == existing }) slot.lastUsed = overviewTileGen
+        }
+        val slots = IntArray(labels.size) { -1 }
+        var uploaded = false
+        for (i in labels.indices) {
+            val key = keys[i]
+            val cached = overviewTiles.indexOfFirst { it.key == key }
+            if (cached >= 0) {
+                overviewTiles[cached].lastUsed = overviewTileGen
+                slots[i] = cached
+                continue
+            }
+            var victim = 0
+            for (s in 1 until overviewTiles.size) {
+                if (overviewTiles[s].lastUsed < overviewTiles[victim].lastUsed) victim = s
+            }
+            if (overviewTiles[victim].lastUsed == overviewTileGen) continue
+            overviewTiles[victim].key = key
+            overviewTiles[victim].lastUsed = overviewTileGen
+            slots[i] = victim
+
+            val mips = Overview3dGlyphs.rasterizeLabelMips(key)
+            if (!uploaded) {
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, overviewHudAtlasTex)
+                GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1)
+                uploaded = true
+            }
+            for (mip in 0..Overview3dGlyphs.MAX_MIP_LEVEL) {
+                val data = mips.levels[mip]
+                val mw = max(1, Overview3dGlyphs.TILE_WIDTH shr mip)
+                val mh = max(1, Overview3dGlyphs.TILE_HEIGHT shr mip)
+                overviewTileUploadBuf.clear()
+                overviewTileUploadBuf.put(data, 0, data.size)
+                overviewTileUploadBuf.flip()
+                GLES30.glTexSubImage2D(
+                    GLES30.GL_TEXTURE_2D,
+                    mip,
+                    0,
+                    victim * mh,
+                    mw,
+                    mh,
+                    GLES30.GL_RED,
+                    GLES30.GL_UNSIGNED_BYTE,
+                    overviewTileUploadBuf,
+                )
+            }
+        }
+        if (uploaded) {
+            GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 4)
+        }
+        return slots
+    }
+
+    private fun uploadOverviewInstances(count: Int, fill: (FloatBuffer) -> Unit) {
+        val required = count * FLOATS_PER_INSTANCE
+        if (overviewInstanceBuf.capacity() < required) {
+            overviewInstanceBuf =
+                ByteBuffer.allocateDirect(max(required, count * 2) * 4)
+                    .order(ByteOrder.nativeOrder())
+                    .asFloatBuffer()
+        }
+        overviewInstanceBuf.clear()
+        fill(overviewInstanceBuf)
+        overviewInstanceBuf.flip()
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, overviewInstanceVbo)
+        GLES30.glBufferData(
+            GLES30.GL_ARRAY_BUFFER,
+            required * 4,
+            overviewInstanceBuf,
+            GLES30.GL_DYNAMIC_DRAW,
+        )
+    }
+
+    private fun drawOverview3d(data: Overview3dData, useGlass: Boolean) {
+        if (data.opacity <= 0.002f) return
+        if (!ensureOverview3dResources()) return
+
+        GLES30.glDisable(GLES30.GL_DEPTH_TEST)
+        GLES30.glDepthMask(false)
+        GLES30.glDisable(GLES30.GL_CULL_FACE)
+        GLES30.glEnable(GLES30.GL_BLEND)
+        GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+        GLES30.glBindBufferBase(GLES30.GL_UNIFORM_BUFFER, 0, globalUbo)
+        val glassFlag = if (useGlass) 1f else 0f
+
+        // 1. 全息索引标尺（order = 99）：轨道线 -> 随排滑动编号 -> 中心固定定位准星
+        if (data.indexItems.isNotEmpty()) {
+            uploadOverviewInstances(data.indexItems.size) { buf ->
+                for (item in data.indexItems) {
+                    buf.put(item.model.m, 0, 16)
+                    buf.put(item.code)
+                    buf.put(item.fade)
+                    buf.put(item.selection)
+                    buf.put(0f)
+                }
+            }
+            GLES30.glUseProgram(overviewIndexProgram)
+            if (overviewIndexOpacityLoc >= 0) GLES30.glUniform1f(overviewIndexOpacityLoc, data.opacity)
+            if (overviewIndexGlassLoc >= 0) GLES30.glUniform1f(overviewIndexGlassLoc, glassFlag)
+            bindTexture(GLES30.GL_TEXTURE4, GLES30.GL_TEXTURE_2D, overviewDigitAtlasTex)
+            GLES30.glBindVertexArray(overviewQuadVao)
+            GLES30.glDrawArraysInstanced(GLES30.GL_TRIANGLES, 0, 6, data.indexItems.size)
+        }
+
+        // 2. 贴合各列 CD 顶面的 3D 歌单文字（order = 100）
+        if (data.labels.isNotEmpty()) {
+            val slots = assignOverviewHudSlots(data.labels)
+            uploadOverviewInstances(data.labels.size) { buf ->
+                for (i in data.labels.indices) {
+                    val label = data.labels[i]
+                    val slot = slots[i]
+                    val stateA = if (slot < 0) -1f else slot.toFloat() + (if (label.selected) 8f else 0f)
+                    buf.put(label.model.m, 0, 16)
+                    buf.put(stateA)
+                    buf.put(label.fade)
+                    buf.put(0f)
+                    buf.put(0f)
+                }
+            }
+            GLES30.glUseProgram(overviewHudProgram)
+            if (overviewHudOpacityLoc >= 0) GLES30.glUniform1f(overviewHudOpacityLoc, data.opacity)
+            if (overviewHudGlassLoc >= 0) GLES30.glUniform1f(overviewHudGlassLoc, glassFlag)
+            bindTexture(GLES30.GL_TEXTURE4, GLES30.GL_TEXTURE_2D, overviewHudAtlasTex)
+            GLES30.glBindVertexArray(overviewQuadVao)
+            GLES30.glDrawArraysInstanced(GLES30.GL_TRIANGLES, 0, 6, data.labels.size)
+        }
+
+        GLES30.glBindVertexArray(0)
+        GLES30.glDisable(GLES30.GL_BLEND)
+        GLES30.glDepthMask(true)
     }
 
     private fun drawFloor(snap: SceneFrameSnapshot) {
@@ -1956,7 +2255,11 @@ class OpticalArchiveRenderer(
         putMat(snap.aoProjection)
         putMat(aoInv)
         putVec(snap.eye.x, snap.eye.y, snap.eye.z, 0f)
-        putVec(snap.fogColor.x, snap.fogColor.y, snap.fogColor.z, 0f)
+        if (glassActive) {
+            putVec(GLASS_FOG_LINEAR.first, GLASS_FOG_LINEAR.second, GLASS_FOG_LINEAR.third, 0f)
+        } else {
+            putVec(snap.fogColor.x, snap.fogColor.y, snap.fogColor.z, 0f)
+        }
         putVec(snap.fogNear, snap.fogFar, 0f, 0f)
         putVec(viewWidth.toFloat(), viewHeight.toFloat(), snap.theme, 0f)
         putVec(5f, 300f, snap.detail, 0f)
@@ -1976,9 +2279,8 @@ class OpticalArchiveRenderer(
             putVec(1f, 0.72f, 0.38f, 1f)
         }
         val atlasScale = (assets?.surfaceAtlasSize ?: 1024) / 1024f
-        // normalParams.y 原为 FINAL_FRAG 内嵌的简化 FXAA 开关；FXAA 已迁到独立后处理 pass，
-        // 这里恒写 0。
-        putVec(if (assets?.normalRgba8 == true) 1f else 0f, 0f, archiveMaskAlpha, atlasScale)
+        // normalParams.y：透明主题标志（1 = 玻璃深海蓝亚克力底色与透光混合，0 = 莱茵主题）。
+        putVec(if (assets?.normalRgba8 == true) 1f else 0f, if (glassActive) 1f else 0f, archiveMaskAlpha, atlasScale)
 
         globalBuffer.clear()
         globalBuffer.put(globalFloats)

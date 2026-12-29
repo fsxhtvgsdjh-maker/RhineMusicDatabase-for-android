@@ -38,6 +38,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -186,7 +187,7 @@ fun DiscoverScreen(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(if (wideModal != null && colors.isGlass) Color.Transparent else colors.paper),
+            .then(if (wideModal != null && colors.isGlass) Modifier else Modifier.glassBackdrop(colors)),
     ) {
         val m = DiscoverMetrics(maxWidth.value / 393f * LocalUiScale.current)
         val grid = selectedTab == "playlists" && entries.isNotEmpty() && !categoryPicker
@@ -279,7 +280,7 @@ private fun DiscoverTerminalHeader(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.paper)
+            .then(if (colors.isGlass) Modifier else Modifier.background(colors.paper))
             .statusBarsPadding()
             .padding(horizontal = m.dp(20f)),
     ) {
@@ -523,8 +524,15 @@ private fun DiscoverChip(
 ) {
     Box(
         modifier = modifier
-            .then(if (selected) Modifier.background(colors.raised) else Modifier)
-            .border(0.7.dp, if (selected) colors.muted else colors.line)
+            .then(
+                if (colors.isGlass) {
+                    Modifier.glassPill(colors, selected = selected)
+                } else {
+                    Modifier
+                        .then(if (selected) Modifier.background(colors.raised) else Modifier)
+                        .border(0.7.dp, if (selected) colors.muted else colors.line)
+                },
+            )
             .noRippleClickable(onClick = onClick),
     ) {
         Text(
@@ -559,7 +567,7 @@ private fun DiscoverHeroCard(
         modifier = Modifier
             .fillMaxWidth()
             .height(m.dp(116f))
-            .background(colors.surface)
+            .glassCard(colors, cornerRadius = m.dp(16f), opacity = 0.56f)
             .noRippleClickable { onOpen(entry) },
     ) {
         Box(
@@ -1052,8 +1060,7 @@ private fun DiscoverButton(
         modifier = Modifier
             .fillMaxWidth()
             .height(m.dp(44f))
-            .background(colors.surface)
-            .border(0.7.dp, colors.line)
+            .glassCard(colors, cornerRadius = m.dp(12f), opacity = 0.54f)
             .noRippleClickable(onClick = onClick),
     ) {
         Text(
@@ -1097,8 +1104,18 @@ private fun DiscoverCover(
     Box(
         modifier = Modifier
             .size(size)
-            .background(colors.raised)
-            .border(0.7.dp, colors.line),
+            .then(
+                if (colors.isGlass) {
+                    Modifier
+                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
+                        .background(colors.raised)
+                        .border(0.7.dp, Color.White.copy(alpha = 0.18f), androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
+                } else {
+                    Modifier
+                        .background(colors.raised)
+                        .border(0.7.dp, colors.line)
+                },
+            ),
     ) {
         val current = bitmap
         if (current != null && !current.isRecycled) {

@@ -68,7 +68,7 @@ fun CachedSongsPage(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.paper.copy(alpha = 0.96f))
+            .then(if (colors.isGlass) Modifier.glassBackdrop(colors) else Modifier.background(colors.paper.copy(alpha = 0.96f)))
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {

@@ -10,12 +10,22 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -38,6 +48,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
@@ -48,6 +59,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -274,7 +286,7 @@ fun WideArchiveHud(
     val colTextW = (colNextX - colTextX - 8f).coerceAtLeast(120f)
     val total = tracks.size
     val hasSelection = total > 0 && tracks.getOrNull(selectedIdx) != null
-    val maskAlpha = if (colors.isGlass) 0.72f else 0.88f
+    val maskAlpha = if (colors.isGlass) 0.62f else 0.88f
     fun stepTab(dir: Int) {
         if (tabTitles.isEmpty()) return
         val next = (activeTabIndex + dir + tabTitles.size) % tabTitles.size
@@ -469,6 +481,33 @@ fun WideArchiveHud(
 }
 
 /** 「歌单 / 专辑」筛选角标（原项目 cornerChoice）：右上角勾选三角。 */
+/** 上游 ArchiveHudLabel / archiveIndexColor 精确配色。 */
+private fun overviewInk(colors: RhineColors): Color = when {
+    colors.isGlass -> colors.ink
+    colors.isDark -> Color(0xFFF2F2E8)
+    else -> Color(0xFF202B29)
+}
+
+private fun overviewAccent(colors: RhineColors): Color = when {
+    colors.isGlass -> colors.amber
+    colors.isDark -> Color(0xFFFFCF6B)
+    else -> Color(0xFF805600)
+}
+
+/** 无框漂浮文字的柔和可读性阴影（不产生方框边界）。 */
+private fun overviewTextShadow(colors: RhineColors, alpha: Float, blur: Float = 8f): Shadow = Shadow(
+    color = if (colors.isGlass) {
+        Color(0xFF060A12).copy(alpha = (0.96f * alpha).coerceIn(0f, 1f))
+    } else if (colors.isDark) {
+        Color(0xFF070B12).copy(alpha = (0.88f * alpha).coerceIn(0f, 1f))
+    } else {
+        Color(0xFFF2F0EA).copy(alpha = (0.90f * alpha).coerceIn(0f, 1f))
+    },
+    offset = Offset.Zero,
+    blurRadius = if (colors.isGlass) blur + 3f else blur,
+)
+
+/** 上游 `NativeHud::cornerChoice`：直角细线框 + 右上角实心直角三角勾选（莱茵与透明主题保持同一几何语汇）。 */
 @Composable
 private fun WideOverviewChoice(
     label: String,
@@ -484,13 +523,16 @@ private fun WideOverviewChoice(
     onClick: () -> Unit,
 ) {
     val density = LocalDensity.current
-    val border = if (colors.isGlass) Color.White.copy(alpha = 0.28f) else colors.ink.copy(alpha = 0.8f)
+    val ink = overviewInk(colors)
+    val accent = overviewAccent(colors)
+    val lineCol = if (checked) (if (colors.isGlass) accent.copy(alpha = 0.85f) else ink) else ink.copy(alpha = 0.65f)
+    val bgAlpha = if (checked) (if (colors.isGlass) 0.42f else 0.56f) else (if (colors.isGlass) 0.24f else 0.30f)
     Box(
         modifier = Modifier
             .offset((x * u).dp, (y * u).dp)
             .size((w * u).dp, (h * u).dp)
-            .background(colors.paper.copy(alpha = if (checked) 0.72f else 0.44f))
-            .border((1.4f * u).dp, border)
+            .background(colors.paper.copy(alpha = bgAlpha))
+            .border((1.4f * u).dp, lineCol)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -500,7 +542,7 @@ private fun WideOverviewChoice(
     ) {
         Text(
             text = label,
-            color = colors.ink,
+            color = ink,
             fontFamily = fonts.demibold,
             fontSize = with(density) { (fontSize * u).dp.toSp() },
             maxLines = 1,
@@ -515,7 +557,7 @@ private fun WideOverviewChoice(
                     lineTo(size.width, vertical)
                     close()
                 }
-                drawPath(triangle, color = colors.ink)
+                drawPath(triangle, color = if (colors.isGlass) accent else ink)
                 val check = Path().apply {
                     moveTo(size.width - corner * 0.57f, vertical * 0.27f)
                     lineTo(size.width - corner * 0.40f, vertical * 0.45f)
@@ -531,7 +573,405 @@ private fun WideOverviewChoice(
     }
 }
 
-/** 横屏/竖屏统一「选择专辑」俯瞰 HUD（3D 歌单文字/编号标尺 + 安全区底栏）。 */
+/**
+ * 竖屏俯瞰标签防碰撞排布：
+ * 保持选中项尽量贴近 3D 投影 Y，其余项分别向上、向下推开保证最小间距，并在越界时压缩回安全区间。
+ */
+internal fun resolvePortraitOverviewLabelPositions(
+    rawYCenters: List<Float>,
+    selectedIndex: Int,
+    minY: Float,
+    maxY: Float,
+    selectedHalfHeight: Float,
+    otherHalfHeight: Float,
+    minGap: Float,
+): List<Float> {
+    if (rawYCenters.isEmpty()) return emptyList()
+    val n = rawYCenters.size
+    val halves = FloatArray(n) { i -> if (i == selectedIndex) selectedHalfHeight else otherHalfHeight }
+    val pos = FloatArray(n) { i -> rawYCenters[i] }
+    if (selectedIndex in 0 until n) {
+        val lo = minY + halves[selectedIndex]
+        val hi = (maxY - halves[selectedIndex]).coerceAtLeast(lo)
+        pos[selectedIndex] = pos[selectedIndex].coerceIn(lo, hi)
+        // 选中项向上推开
+        for (i in selectedIndex - 1 downTo 0) {
+            val maxAllowed = pos[i + 1] - halves[i + 1] - minGap - halves[i]
+            if (pos[i] > maxAllowed) pos[i] = maxAllowed
+        }
+        // 选中项向下推开
+        for (i in selectedIndex + 1 until n) {
+            val minAllowed = pos[i - 1] + halves[i - 1] + minGap + halves[i]
+            if (pos[i] < minAllowed) pos[i] = minAllowed
+        }
+    } else {
+        for (i in 1 until n) {
+            val minAllowed = pos[i - 1] + halves[i - 1] + minGap + halves[i]
+            if (pos[i] < minAllowed) pos[i] = minAllowed
+        }
+    }
+    // 顶部越界修正：从上往下压回
+    val topBound = minY + halves[0]
+    if (pos[0] < topBound) {
+        pos[0] = topBound
+        for (i in 1 until n) {
+            val minAllowed = pos[i - 1] + halves[i - 1] + minGap + halves[i]
+            if (pos[i] < minAllowed) pos[i] = minAllowed
+        }
+    }
+    // 底部越界修正：从下往上压回
+    val bottomBound = maxY - halves[n - 1]
+    if (pos[n - 1] > bottomBound) {
+        pos[n - 1] = bottomBound
+        for (i in n - 2 downTo 0) {
+            val maxAllowed = pos[i + 1] - halves[i + 1] - minGap - halves[i]
+            if (pos[i] > maxAllowed) pos[i] = maxAllowed
+        }
+    }
+    return pos.toList()
+}
+
+/**
+ * 竖屏「选择专辑」俯瞰 HUD（严格对齐上游 `upstream-v2.0.0` 全息索引标尺 + 无框漂浮建筑排版）：
+ * - 顶栏：`选择专辑` → `RHINE LAB / MUSIC DATABASE` → `← 返回`，右上直角 `歌单 / 专辑` 勾选角标；
+ * - 中区：贯穿左轨 + 菱形准星 + 四角定位框 + 引导条，无框漂浮歌单文字（经防碰撞解算零重叠）；
+ * - 底部：开放式极简 `↑ / ↓ / 03 / 04` 与右下无框高亮 `确认 →`。
+ */
+@Composable
+private fun PortraitOverviewHud(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    controller: OpticalSceneController,
+    onCancel: () -> Unit,
+    onConfirm: (String, Int) -> Unit,
+) {
+    var ui by remember { mutableStateOf<OverviewUiState?>(null) }
+    LaunchedEffect(controller) {
+        while (true) {
+            val next = controller.overviewUiState()
+            if (next != ui) ui = next
+            if (next == null || controller.needsFrame()) {
+                withFrameNanos { }
+            } else {
+                delay(80L)
+            }
+        }
+    }
+    val state = ui ?: return
+    val activePos = state.columns.indexOfFirst { it.selected }.let { if (it >= 0) it + 1 else 0 }
+    fun confirmSelection() {
+        val result = controller.confirmOverview()
+        if (result != null) onConfirm(result.columnKey, result.trackIndex) else onCancel()
+    }
+    val ink = overviewInk(colors)
+    val accent = overviewAccent(colors)
+    val glass = colors.isGlass
+
+    // 贴合各列 CD 顶面的 3D 歌单文字与全息索引标尺由 GLES3 场景直接绘制（Archive_HUD / Archive_Index）；
+    // 2D 层仅保留上游 NativeHud::archiveOverviewHeader 的极简页眉、筛选角标与底部操作，不遮挡 3D 视野与触控。
+    Box(modifier = Modifier.fillMaxSize()) {
+        // 顶部 / 底部极轻渐隐，确保页眉与底部无框文字清晰可读。
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(176.dp)
+                .background(
+                    Brush.verticalGradient(
+                        0f to colors.paper.copy(alpha = if (glass) 0.80f else 0.72f),
+                        0.66f to colors.paper.copy(alpha = if (glass) 0.36f else 0.26f),
+                        1f to Color.Transparent,
+                    ),
+                ),
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(118.dp)
+                .align(Alignment.BottomCenter)
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color.Transparent,
+                        0.56f to colors.paper.copy(alpha = if (glass) 0.48f else 0.36f),
+                        1f to colors.paper.copy(alpha = if (glass) 0.84f else 0.72f),
+                    ),
+                ),
+        )
+
+        // 筛选为空提示（上游极简无框风）
+        if (state.selectedKey == null) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(horizontal = 24.dp),
+            ) {
+                Text(
+                    text = "没有符合条件的收藏",
+                    style = TextStyle(
+                        color = ink,
+                        fontFamily = fonts.demibold,
+                        fontSize = 18.sp,
+                        shadow = overviewTextShadow(colors, 1f),
+                    ),
+                )
+                Spacer(Modifier.height(12.dp))
+                Box(
+                    modifier = Modifier
+                        .height(40.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { controller.setOverviewFilter(true, true) },
+                        ),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Column {
+                        Text(
+                            text = "重置筛选 →",
+                            style = TextStyle(
+                                color = accent,
+                                fontFamily = fonts.demibold,
+                                fontSize = 15.sp,
+                                shadow = overviewTextShadow(colors, 1f),
+                            ),
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Box(Modifier.width(72.dp).height(1.2.dp).background(accent))
+                    }
+                }
+            }
+        }
+
+        // 顶部安全栏：严格对齐上游 NativeHud::archiveOverviewHeader（选择专辑 → RHINE LAB → ← 返回；右上直角勾选角标）。
+        val hdrShadow = overviewTextShadow(colors, 1f, 6f)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "选择专辑",
+                    style = TextStyle(
+                        color = ink,
+                        fontFamily = fonts.bold,
+                        fontSize = 25.sp,
+                        shadow = hdrShadow,
+                    ),
+                    maxLines = 1,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 10.dp),
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PortraitOverviewFilterChip("歌单", state.playlists, colors, fonts) {
+                        if (!(state.playlists && !state.albums)) {
+                            controller.setOverviewFilter(!state.playlists, state.albums)
+                        }
+                    }
+                    PortraitOverviewFilterChip("专辑", state.albums, colors, fonts) {
+                        if (!(state.albums && !state.playlists)) {
+                            controller.setOverviewFilter(state.playlists, !state.albums)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "RHINE LAB / MUSIC DATABASE",
+                style = TextStyle(
+                    color = ink.copy(alpha = 0.84f),
+                    fontFamily = fonts.demibold,
+                    fontSize = 9.5.sp,
+                    letterSpacing = 0.8.sp,
+                    shadow = hdrShadow,
+                ),
+                maxLines = 1,
+            )
+            Spacer(Modifier.height(6.dp))
+            Box(
+                modifier = Modifier
+                    .height(38.dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onCancel,
+                    ),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Text(
+                    text = "← 返回",
+                    style = TextStyle(
+                        color = ink,
+                        fontFamily = fonts.demibold,
+                        fontSize = 15.sp,
+                        shadow = hdrShadow,
+                    ),
+                )
+            }
+        }
+
+        // 底部开放式极简操作行（对齐上游 NativeHud.cpp:1838 无框建筑风，不再堆厚重底栏坞）。
+        if (state.columns.isNotEmpty() || state.selectedKey != null) {
+            val ftrShadow = overviewTextShadow(colors, 1f, 6f)
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 14.dp)
+                    .height(48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (state.columns.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp, 44.dp)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = { controller.stepOverview(-1) },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("↑", style = TextStyle(color = ink, fontFamily = fonts.demibold, fontSize = 19.sp, shadow = ftrShadow))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .height(14.dp)
+                            .background(ink.copy(alpha = 0.28f)),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp, 44.dp)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = { controller.stepOverview(1) },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("↓", style = TextStyle(color = ink, fontFamily = fonts.demibold, fontSize = 19.sp, shadow = ftrShadow))
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = "%02d / %02d".format(activePos, state.columns.size),
+                        style = TextStyle(
+                            color = ink.copy(alpha = 0.84f),
+                            fontFamily = fonts.demibold,
+                            fontSize = 12.5.sp,
+                            letterSpacing = 0.8.sp,
+                            shadow = ftrShadow,
+                        ),
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                if (state.selectedKey != null) {
+                    Box(
+                        modifier = Modifier
+                            .height(44.dp)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = { confirmSelection() },
+                            )
+                            .padding(horizontal = 4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = "确认 →",
+                                style = TextStyle(
+                                    color = accent,
+                                    fontFamily = fonts.bold,
+                                    fontSize = 16.5.sp,
+                                    letterSpacing = 0.6.sp,
+                                    shadow = ftrShadow,
+                                ),
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Box(
+                                modifier = Modifier
+                                    .width(56.dp)
+                                    .height(1.6.dp)
+                                    .background(accent),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 竖屏上游 `cornerChoice` 勾选角标：直角细线框 + 右上角实心三角与勾号。 */
+@Composable
+private fun PortraitOverviewFilterChip(
+    label: String,
+    checked: Boolean,
+    colors: RhineColors,
+    fonts: RhineFonts,
+    onClick: () -> Unit,
+) {
+    val ink = overviewInk(colors)
+    val accent = overviewAccent(colors)
+    val glass = colors.isGlass
+    val lineCol = if (checked) (if (glass) accent.copy(alpha = 0.85f) else ink) else ink.copy(alpha = 0.62f)
+    val bgAlpha = if (checked) (if (glass) 0.44f else 0.56f) else (if (glass) 0.24f else 0.30f)
+    Box(
+        modifier = Modifier
+            .width(66.dp)
+            .height(34.dp)
+            .background(colors.paper.copy(alpha = bgAlpha))
+            .border(1.2.dp, lineCol)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = ink,
+            fontFamily = fonts.demibold,
+            fontSize = 12.5.sp,
+            maxLines = 1,
+        )
+        if (checked) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val c = size.height * 0.56f
+                val tri = Path().apply {
+                    moveTo(size.width - c, 0f)
+                    lineTo(size.width, 0f)
+                    lineTo(size.width, c)
+                    close()
+                }
+                drawPath(tri, color = if (glass) accent else ink)
+                val check = Path().apply {
+                    moveTo(size.width - c * 0.56f, c * 0.28f)
+                    lineTo(size.width - c * 0.38f, c * 0.46f)
+                    lineTo(size.width - c * 0.14f, c * 0.14f)
+                }
+                drawPath(
+                    check,
+                    color = colors.paper,
+                    style = Stroke(width = size.height * 0.055f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                )
+            }
+        }
+    }
+}
+
+/** 横屏/竖屏统一「选择专辑」俯瞰 HUD 入口。 */
 @Composable
 fun WideOverviewHud(
     colors: RhineColors,
@@ -540,11 +980,21 @@ fun WideOverviewHud(
     controller: OpticalSceneController,
     onCancel: () -> Unit,
     onConfirm: (String, Int) -> Unit,
-    /** 竖屏：字号与标签块收窄，只显示选中排上下各 2 排，其余版式与横屏一致。 */
+    /** 竖屏：委托给响应式零拥挤 [PortraitOverviewHud]。 */
     portrait: Boolean = false,
-    /** 竖屏底部安全区（设计单位），防止底部按钮被迷你播放条和导航栏遮挡。 */
-    bottomSafeUnits: Float = 0f,
+    /** 保留参数兼容旧调用签名；竖屏俯瞰已改用单一安全区底栏。 */
+    @Suppress("UNUSED_PARAMETER") bottomSafeUnits: Float = 0f,
 ) {
+    if (portrait) {
+        PortraitOverviewHud(
+            colors = colors,
+            fonts = fonts,
+            controller = controller,
+            onCancel = onCancel,
+            onConfirm = onConfirm,
+        )
+        return
+    }
     val u = stage.unit
     val W = stage.width
     var ui by remember { mutableStateOf<OverviewUiState?>(null) }
@@ -567,30 +1017,23 @@ fun WideOverviewHud(
     val chipH = if (portrait) 38f else 44f
     val chipGap = if (portrait) 10f else 12f
     val chipFontSize = if (portrait) 14f else 17f
-    val titleSize = if (portrait) 30f else 44f
-    val subtitleSize = if (portrait) 10.5f else 14f
-    val backSize = if (portrait) 16f else 20f
-    val confirmSize = if (portrait) 15f else 20f
-    val labelWidth = if (portrait) min(430f, W - 24f) else 660f
-    val bigSize = if (portrait) 26f else 44f
-    val bigWidth = if (portrait) 74f else 116f
-    val metaSize = if (portrait) 11f else 14f
-    val labelTitleSize = if (portrait) 19f else 28f
-    val countSize = if (portrait) 11f else 14f
-    val labelHeight = if (portrait) 78f else 110f
-    val blockX = bigWidth + (if (portrait) 8f else 12f)
+    val titleSize = 44f
+    val subtitleSize = 14f
+    val backSize = 20f
+    val confirmSize = 20f
     val titleMaxW = (right - chipW * 2f - chipGap - margin - 12f).coerceAtLeast(120f)
-    val actionH = if (portrait) 48f else 54f
-    val actionY = if (portrait) (1080f - bottomSafeUnits - 64f).coerceIn(660f, 873f) else 873f
-    val stepW = if (portrait) 48f else 54f
-    val confirmW = if (portrait) 128f else 148f
+    val actionH = 54f
+    val actionY = 873f
+    val stepW = 54f
+    val confirmW = 148f
     val activePos = state.columns.indexOfFirst { it.selected }.let { if (it >= 0) it + 1 else 0 }
     fun confirmSelection() {
         val result = controller.confirmOverview()
         if (result != null) onConfirm(result.columnKey, result.trackIndex) else onCancel()
     }
     Box(modifier = Modifier.fillMaxSize()) {
-        // 顶部 / 底部轻遮罩，保证标题与控制按钮在 3D 架位之上清晰可读。
+        // 顶部 / 底部轻遮罩，保证标题与控制按钮在 3D 架位之上清晰可读；
+        // 歌单名与全息标尺直接由 3D 场景贴合各列 CD 绘制（Archive_HUD / Archive_Index）。
         Box(
             modifier = Modifier
                 .offset(0.dp, 0.dp)
@@ -605,7 +1048,7 @@ fun WideOverviewHud(
         Box(
             modifier = Modifier
                 .offset(0.dp, ((actionY - 40f) * u).dp)
-                .size((W * u).dp, ((if (portrait) 120f else 150f) * u).dp)
+                .size((W * u).dp, (150f * u).dp)
                 .background(
                     Brush.verticalGradient(
                         0f to Color.Transparent,
@@ -613,136 +1056,8 @@ fun WideOverviewHud(
                     ),
                 ),
         )
-        // 3D 歌单文字（对齐上游 ArchiveHudLabel）：竖屏未选中排收为紧凑单行胶囊，选中排置顶加实底衬与琥珀边框。
-        val selectedLane = state.entries.firstOrNull { it.selected }?.lane ?: 0
-        for (entry in state.entries) {
-            if (portrait && abs(entry.lane - selectedLane) > 2) continue
-            val rawX = (entry.ndcX * 0.5f + 0.5f) * W
-            val maxEntryW = if (portrait) (W - margin * 2f).coerceAtLeast(160f) else labelWidth
-            val sx = if (portrait) rawX.coerceIn(margin, (W - maxEntryW - margin).coerceAtLeast(margin)) else rawX
-            val entryW = if (portrait) (W - sx - margin).coerceIn(180f, labelWidth) else labelWidth
-            val sy = (0.5f - entry.ndcY * 0.5f) * 1080f
-            val compactPortrait = portrait && !entry.selected
-            val bottomCutoff = if (compactPortrait) actionY - 52f else actionY - 68f
-            if (sx < -540f || sx > W + 60f || sy < -80f || sy > bottomCutoff) continue
-            val alpha = (entry.fade * if (entry.selected) 1f else 0.78f).coerceIn(0f, 1f)
-            if (alpha <= 0.02f) continue
-            val accent = colors.amber.copy(alpha = alpha)
-            val main = if (entry.selected) accent else colors.ink.copy(alpha = alpha)
-            val subInk = colors.ink.copy(alpha = alpha * 0.65f)
-            if (compactPortrait) {
-                Box(
-                    modifier = Modifier
-                        .offset((sx * u).dp, (sy * u).dp)
-                        .size((entryW * u).dp, (36f * u).dp)
-                        .zIndex(0f)
-                        .background(colors.paper.copy(alpha = 0.64f * alpha))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = { controller.selectOverviewColumn(entry.key) },
-                        ),
-                ) {
-                    WideText("%03d".format(entry.number), 10f, 9f, 15f, main, fonts, u, family = fonts.demibold, width = 46f)
-                    WideText(
-                        entry.title,
-                        60f,
-                        8f,
-                        16f,
-                        main,
-                        fonts,
-                        u,
-                        family = fonts.demibold,
-                        width = (entryW - 134f).coerceAtLeast(80f),
-                    )
-                    WideText(
-                        "${entry.trackCount} 首",
-                        entryW - 68f,
-                        10f,
-                        12f,
-                        subInk,
-                        fonts,
-                        u,
-                        width = 58f,
-                        align = TextAlign.End,
-                    )
-                }
-                continue
-            }
-            val bgColor = if (entry.selected) {
-                colors.paper.copy(alpha = (if (colors.isGlass) 0.86f else 0.92f) * alpha)
-            } else {
-                colors.paper.copy(alpha = 0.36f * alpha)
-            }
-            val cardH = if (portrait) 66f else labelHeight
-            Box(
-                modifier = Modifier
-                    .offset(((sx - 8f) * u).dp, ((sy - 6f) * u).dp)
-                    .size(((entryW + 8f) * u).dp, ((cardH + 10f) * u).dp)
-                    .zIndex(if (entry.selected) 2f else 0f)
-                    .background(bgColor)
-                    .then(
-                        if (entry.selected) Modifier.border((1.1f * u).dp, colors.amber.copy(alpha = 0.78f * alpha))
-                        else Modifier,
-                    )
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {
-                            if (entry.selected) confirmSelection() else controller.selectOverviewColumn(entry.key)
-                        },
-                    ),
-            ) {
-                Box(modifier = Modifier.offset((8f * u).dp, (6f * u).dp)) {
-                    WideText("%03d".format(entry.number), 0f, if (portrait) 6f else 8f, bigSize, main, fonts, u, family = fonts.demibold, width = bigWidth)
-                    Box(
-                        modifier = Modifier
-                            .offset((blockX * u).dp, (4f * u).dp)
-                            .size((3f * u).dp, ((if (portrait) 11f else 16f) * u).dp)
-                            .background(main),
-                    )
-                    WideText(
-                        "${if (entry.isAlbum) "AL" else "PL"} / %03d".format(entry.number),
-                        blockX + 10f,
-                        if (portrait) 0f else 2f,
-                        metaSize,
-                        main,
-                        fonts,
-                        u,
-                        family = fonts.demibold,
-                        tracking = 0.8f,
-                        width = 160f,
-                    )
-                    WideText(
-                        entry.title,
-                        blockX,
-                        if (portrait) 15f else 24f,
-                        labelTitleSize,
-                        main,
-                        fonts,
-                        u,
-                        family = fonts.bold,
-                        width = (entryW - blockX - 14f).coerceAtLeast(100f),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .offset((blockX * u).dp, ((if (portrait) 44f else 70f) * u).dp)
-                            .size(((if (portrait) 40f else 64f) * u).dp, (1f * u).dp)
-                            .background(main),
-                    )
-                    WideText(
-                        "${entry.trackCount} 首",
-                        blockX,
-                        if (portrait) 48f else 78f,
-                        countSize,
-                        subInk,
-                        fonts,
-                        u,
-                        width = 200f,
-                    )
-                }
-            }
-        }
+        val ink = overviewInk(colors)
+        val accentBase = overviewAccent(colors)
         // 左上标题与返回
         WideText("选择专辑", margin, top - (if (portrait) 4f else 10f), titleSize, colors.ink, fonts, u, family = fonts.bold, width = titleMaxW)
         WideText("RHINE LAB / MUSIC DATABASE", margin, top + (if (portrait) 44f else 57.5f), subtitleSize, colors.ink, fonts, u, family = fonts.demibold, tracking = 1f, width = titleMaxW)
@@ -782,40 +1097,26 @@ fun WideOverviewHud(
                 }
             },
         )
-        // 底部安全区操作条：左侧 ↑/↓ + 序号计数，右侧高对比确认按钮
+        // 底部开放式极简操作（对齐上游 NativeHud.cpp:1838 无框扁平控制）
         if (state.columns.isNotEmpty()) {
-            WideActionButton(
-                label = "↑",
-                x = margin,
-                y = actionY,
-                w = stepW,
-                h = actionH,
-                colors = colors,
-                fonts = fonts,
-                u = u,
-                size = if (portrait) 18f else 22f,
-                centered = true,
-                onClick = { controller.stepOverview(-1) },
+            WideFlatButton("↑", margin, actionY, stepW, actionH, 24f, colors, fonts, u, color = ink, centered = true) {
+                controller.stepOverview(-1)
+            }
+            Box(
+                modifier = Modifier
+                    .offset(((margin + stepW + 3f) * u).dp, ((actionY + 18f) * u).dp)
+                    .size((1f * u).dp, (18f * u).dp)
+                    .background(ink.copy(alpha = 0.30f)),
             )
-            WideActionButton(
-                label = "↓",
-                x = margin + stepW + 8f,
-                y = actionY,
-                w = stepW,
-                h = actionH,
-                colors = colors,
-                fonts = fonts,
-                u = u,
-                size = if (portrait) 18f else 22f,
-                centered = true,
-                onClick = { controller.stepOverview(1) },
-            )
+            WideFlatButton("↓", margin + stepW + 8f, actionY, stepW, actionH, 24f, colors, fonts, u, color = ink, centered = true) {
+                controller.stepOverview(1)
+            }
             WideText(
                 text = "%02d / %02d".format(activePos, state.columns.size),
                 x = margin + stepW * 2f + 22f,
-                y = actionY + (if (portrait) 14f else 17f),
-                size = if (portrait) 13f else 16f,
-                color = colors.ink,
+                y = actionY + 17f,
+                size = 16f,
+                color = ink.copy(alpha = 0.85f),
                 fonts = fonts,
                 u = u,
                 family = fonts.demibold,
@@ -823,34 +1124,41 @@ fun WideOverviewHud(
             )
         }
         if (state.selectedKey != null) {
-            WideActionButton(
+            WideFlatButton(
                 label = "确认 →",
                 x = right - confirmW,
                 y = actionY,
                 w = confirmW,
                 h = actionH,
+                size = confirmSize,
                 colors = colors,
                 fonts = fonts,
                 u = u,
-                primary = true,
-                size = confirmSize,
+                color = accentBase,
+                family = fonts.bold,
                 centered = true,
                 onClick = { confirmSelection() },
             )
+            Box(
+                modifier = Modifier
+                    .offset(((right - confirmW + 18f) * u).dp, ((actionY + actionH - 6f) * u).dp)
+                    .size(((confirmW - 36f) * u).dp, (2f * u).dp)
+                    .background(accentBase),
+            )
         } else {
-            WideText("没有符合条件的收藏", margin, 320f, if (portrait) 18f else 22f, colors.ink, fonts, u, family = fonts.demibold, width = W - margin * 2f)
-            WideActionButton(
-                label = "重置筛选",
+            WideText("没有符合条件的收藏", margin, 320f, 22f, ink, fonts, u, family = fonts.demibold, width = W - margin * 2f)
+            WideFlatButton(
+                label = "重置筛选 →",
                 x = margin,
                 y = 368f,
-                w = 132f,
+                w = 156f,
                 h = 46f,
+                size = 18f,
                 colors = colors,
                 fonts = fonts,
                 u = u,
-                primary = true,
-                size = 15f,
-                centered = true,
+                color = accentBase,
+                family = fonts.demibold,
                 onClick = { controller.setOverviewFilter(true, true) },
             )
         }
@@ -946,12 +1254,12 @@ fun WideDetailSheet(
                 onClick = {},
             )
         Box(modifier = panelModifier)
-        // 卡片抬头：顶线、01 序号、档案标签、ID
+        // 卡片抬头：顶线、01 序号、档案标签、ID（Glass 下用冰蓝细柔光顶线替代生硬黑横条）
         Box(
             modifier = Modifier
                 .offset(((x - 24f) * u).dp, (260f * u).dp)
-                .size(((usable + 48f) * u).dp, (3f * u).dp)
-                .background(colors.ink),
+                .size(((usable + 48f) * u).dp, ((if (colors.isGlass) 1.5f else 3f) * u).dp)
+                .background(if (colors.isGlass) colors.amber.copy(alpha = 0.55f) else colors.ink),
         )
         Box(
             modifier = Modifier

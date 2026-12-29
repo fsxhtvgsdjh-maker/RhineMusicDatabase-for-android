@@ -109,7 +109,14 @@ import rhine.music.database.kotlin.data.RhineHistoryStore
 import rhine.music.database.kotlin.data.RhineSessionStore
 import rhine.music.database.kotlin.data.RhineSettingsStore
 import rhine.music.database.kotlin.data.SessionTrack
+import rhine.music.database.kotlin.data.AppUpdateDownloader
+import rhine.music.database.kotlin.data.AppUpdatePhase
+import rhine.music.database.kotlin.data.AppUpdateUiState
+import rhine.music.database.kotlin.data.DownloadResult
+import rhine.music.database.kotlin.data.InstallLaunchResult
 import rhine.music.database.kotlin.data.UpdateChecker
+import java.io.File
+import kotlinx.coroutines.Job
 import rhine.music.database.kotlin.data.toMusicTrack
 import rhine.music.database.kotlin.data.toSessionTrack
 import rhine.music.database.kotlin.data.toTrack
@@ -190,6 +197,7 @@ import rhine.music.database.kotlin.ui.QueueOverlay
 import rhine.music.database.kotlin.ui.RhineColors
 import rhine.music.database.kotlin.ui.BootOverlay
 import rhine.music.database.kotlin.ui.LocalUiScale
+import rhine.music.database.kotlin.ui.glassBackdrop
 import rhine.music.database.kotlin.ui.LocalWideStage
 import rhine.music.database.kotlin.ui.WideModalInfo
 import rhine.music.database.kotlin.ui.WideStage
@@ -256,10 +264,14 @@ class MainActivity : ComponentActivity() {
     /** 界面整体缩放：由 RhineDatabaseApp 按设置写入，setContent 侧据此改 LocalDensity。 */
     private val uiScaleState = mutableFloatStateOf(1f)
 
+    /** 恢复前台回调：用于用户在系统设置中开启「安装未知应用」权限后返回 App 自动拉起安装。 */
+    internal var onActivityResumed: (() -> Unit)? = null
+
     override fun onResume() {
         super.onResume()
         uiResumed = true
         archiveGlView?.onResume()
+        onActivityResumed?.invoke()
     }
 
     override fun onPause() {
@@ -580,6 +592,9 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     var audioCacheBytes by remember { mutableLongStateOf(0L) }
     var updateStatus by remember { mutableStateOf("") }
     var projectUpdateStatus by remember { mutableStateOf("") }
+    var projectUpdateState by remember { mutableStateOf(AppUpdateUiState()) }
+    var updateDownloadJob by remember { mutableStateOf<Job?>(null) }
+    var pendingInstallApkPath by remember { mutableStateOf<String?>(null) }
     var playbackError by remember { mutableStateOf("") }
     var volume by remember { mutableFloatStateOf(settings.volume) }
 
@@ -2416,24 +2431,232 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         }
     }
 
-    /** 本项目（RMDKOTLIN）版本检查：对比 GitHub Release 标签与当前 versionName。 */
+    /** 拉起已下载并校验通过的 APK 系统覆盖安装；若缺少未知来源权限则引导授权并在返回后自动继续。 */
+    fun installDownloadedUpdate() {
+        val path = projectUpdateState.apkFilePath ?: return
+        val apkFile = File(path)
+        when (AppUpdateDownloader.launchApkInstall(context, apkFile)) {
+            InstallLaunchResult.LAUNCHED -> {
+                pendingInstallApkPath = null
+                settingsBanner = "已唤起系统安装器，确认后即可覆盖升级"
+            }
+            InstallLaunchResult.NEEDS_UNKNOWN_SOURCES_PERMISSION -> {
+                pendingInstallApkPath = path
+                val msg = "请在系统设置中允许本应用安装未知应用，开启后返回即可自动继续安装"
+                projectUpdateState = projectUpdateState.copy(statusText = msg)
+                settingsBanner = msg
+            }
+            InstallLaunchResult.FILE_MISSING -> {
+                pendingInstallApkPath = null
+                val msg = "安装包缓存已失效，请重新下载"
+                projectUpdateState = projectUpdateState.copy(
+                    phase = AppUpdatePhase.FAILED,
+                    apkFilePath = null,
+                    statusText = msg,
+                    errorMessage = msg,
+                )
+                settingsBanner = msg
+            }
+            InstallLaunchResult.FAILED -> {
+                pendingInstallApkPath = null
+                val msg = "无法拉起系统安装器，可尝试「前往 GitHub ↗」"
+                projectUpdateState = projectUpdateState.copy(statusText = msg, errorMessage = msg)
+                settingsBanner = msg
+            }
+        }
+    }
+
+    DisposableEffect(context) {
+        val activity = context as? MainActivity
+        val listener: () -> Unit = {
+            val pending = pendingInstallApkPath
+            if (pending != null &&
+                (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls())
+            ) {
+                pendingInstallApkPath = null
+                installDownloadedUpdate()
+            }
+        }
+        activity?.onActivityResumed = listener
+        onDispose {
+            if (activity?.onActivityResumed === listener) activity.onActivityResumed = null
+        }
+    }
+
+    /** 本项目（RMDKOTLIN）版本检查：优先请求 GitHub releases/latest JSON，获取 APK 直链与 SHA-256。 */
     fun checkForProjectUpdate(silent: Boolean) {
         scope.launch {
-            if (!silent) projectUpdateStatus = "正在检查本项目最新版本…"
+            val busy = projectUpdateState.phase == AppUpdatePhase.DOWNLOADING ||
+                projectUpdateState.phase == AppUpdatePhase.VERIFYING
+            if (!silent) {
+                projectUpdateStatus = "正在检查本项目最新版本…"
+                if (!busy) {
+                    projectUpdateState = projectUpdateState.copy(
+                        phase = AppUpdatePhase.CHECKING,
+                        statusText = "正在检查本项目最新版本…",
+                        errorMessage = null,
+                    )
+                }
+            }
             val release = runCatching {
-                UpdateChecker.fetchLatestRelease("fsxhtvgsdjh-maker/RhineMusicDatabase-for-android")
+                UpdateChecker.fetchLatestProjectRelease("fsxhtvgsdjh-maker/RhineMusicDatabase-for-android")
             }.getOrNull()
             val current = runCatching {
                 @Suppress("DEPRECATION")
                 context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
             }.getOrDefault("")
+            val hasNewer = release != null && isNewerVersion(release.tagName, current)
             projectUpdateStatus = when {
                 release == null -> "无法获取本项目版本信息"
-                isNewerVersion(release.tagName, current) ->
-                    "发现新版本 ${release.tagName} · ${release.publishedAt.take(10)}"
+                hasNewer -> "发现新版本 ${release.tagName} · ${release.publishedAt.take(10)}"
                 else -> "已是最新版本 $current"
             }
+            if (!busy) {
+                val keepReady = release != null &&
+                    projectUpdateState.latestRelease?.tagName == release.tagName &&
+                    projectUpdateState.phase == AppUpdatePhase.READY_TO_INSTALL &&
+                    projectUpdateState.apkFilePath?.let { File(it).isFile } == true
+                projectUpdateState = when {
+                    release == null -> projectUpdateState.copy(
+                        phase = AppUpdatePhase.IDLE,
+                        hasNewerVersion = false,
+                        statusText = "无法获取本项目版本信息，请检查网络后重试",
+                        errorMessage = "无法获取本项目版本信息",
+                    )
+                    keepReady -> projectUpdateState.copy(
+                        latestRelease = release,
+                        hasNewerVersion = hasNewer,
+                        statusText = projectUpdateState.statusText,
+                        errorMessage = null,
+                    )
+                    else -> AppUpdateUiState(
+                        phase = AppUpdatePhase.IDLE,
+                        latestRelease = release,
+                        hasNewerVersion = hasNewer,
+                        statusText = projectUpdateStatus,
+                        totalBytes = release.apkSizeBytes,
+                    )
+                }
+            }
         }
+    }
+
+    /** 应用内流式下载最新版本 APK，校验魔数 / SHA-256 / 包名后自动唤起系统覆盖安装。 */
+    fun startProjectUpdateDownload(forceRedownload: Boolean = false) {
+        if (projectUpdateState.phase == AppUpdatePhase.DOWNLOADING ||
+            projectUpdateState.phase == AppUpdatePhase.VERIFYING
+        ) {
+            return
+        }
+        updateDownloadJob?.cancel()
+        updateDownloadJob = scope.launch {
+            var release = projectUpdateState.latestRelease
+            if (release == null || release.apkDownloadUrl.isNullOrBlank()) {
+                projectUpdateState = projectUpdateState.copy(
+                    phase = AppUpdatePhase.CHECKING,
+                    statusText = "正在获取最新安装包信息…",
+                    errorMessage = null,
+                )
+                release = runCatching {
+                    UpdateChecker.fetchLatestProjectRelease("fsxhtvgsdjh-maker/RhineMusicDatabase-for-android")
+                }.getOrNull()
+            }
+            val url = release?.apkDownloadUrl
+            if (release == null || url.isNullOrBlank()) {
+                val msg = "未能获取 APK 下载地址，请稍后重试或点击「前往 GitHub ↗」"
+                projectUpdateState = projectUpdateState.copy(
+                    phase = AppUpdatePhase.FAILED,
+                    statusText = msg,
+                    errorMessage = msg,
+                )
+                settingsBanner = msg
+                return@launch
+            }
+            val fileName = release.apkAssetName ?: "RMDKOTLIN.${release.tagName}-android-arm64-v8a-signed.apk"
+            val candidates = UpdateChecker.buildDownloadCandidates(url, useMirrorFallback = true)
+            projectUpdateState = projectUpdateState.copy(
+                phase = AppUpdatePhase.DOWNLOADING,
+                latestRelease = release,
+                downloadedBytes = 0L,
+                totalBytes = release.apkSizeBytes,
+                speedBytesPerSec = 0L,
+                sourceLabel = candidates.firstOrNull()?.label.orEmpty(),
+                statusText = "正在连接下载节点…",
+                errorMessage = null,
+            )
+            val result = AppUpdateDownloader.downloadApk(
+                targetDir = AppUpdateDownloader.updatesDir(context),
+                fileName = fileName,
+                candidates = candidates,
+                expectedSizeBytes = release.apkSizeBytes,
+                expectedSha256 = release.expectedSha256,
+                forceRedownload = forceRedownload,
+                apkValidator = { f -> AppUpdateDownloader.validateAndroidApk(context, f) },
+                onProgress = { downloaded, total, speedBps, sourceLabel ->
+                    scope.launch {
+                        projectUpdateState = projectUpdateState.copy(
+                            phase = AppUpdatePhase.DOWNLOADING,
+                            downloadedBytes = downloaded,
+                            totalBytes = total,
+                            speedBytesPerSec = speedBps,
+                            sourceLabel = sourceLabel,
+                            statusText = "正在通过 $sourceLabel 下载…",
+                        )
+                    }
+                },
+                onVerifying = {
+                    scope.launch {
+                        projectUpdateState = projectUpdateState.copy(
+                            phase = AppUpdatePhase.VERIFYING,
+                            speedBytesPerSec = 0L,
+                            statusText = "正在校验 SHA-256 与安装包完整性…",
+                        )
+                    }
+                },
+            )
+            when (result) {
+                is DownloadResult.Success -> {
+                    val readyText = if (result.reusedCache) {
+                        "已复用本地已校验安装包（${release.tagName}）"
+                    } else {
+                        "下载并校验完成（${result.sourceLabel}）"
+                    }
+                    projectUpdateState = projectUpdateState.copy(
+                        phase = AppUpdatePhase.READY_TO_INSTALL,
+                        downloadedBytes = result.file.length(),
+                        totalBytes = result.file.length(),
+                        speedBytesPerSec = 0L,
+                        sourceLabel = result.sourceLabel,
+                        apkFilePath = result.file.absolutePath,
+                        statusText = readyText,
+                        errorMessage = null,
+                    )
+                    settingsBanner = readyText
+                    installDownloadedUpdate()
+                }
+                is DownloadResult.Failure -> {
+                    projectUpdateState = projectUpdateState.copy(
+                        phase = AppUpdatePhase.FAILED,
+                        speedBytesPerSec = 0L,
+                        statusText = "下载失败",
+                        errorMessage = result.message,
+                    )
+                    settingsBanner = "更新包下载失败：${result.message}"
+                }
+            }
+        }
+    }
+
+    fun cancelProjectUpdateDownload() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        projectUpdateState = projectUpdateState.copy(
+            phase = AppUpdatePhase.IDLE,
+            speedBytesPerSec = 0L,
+            statusText = "已取消下载",
+            errorMessage = null,
+        )
+        settingsBanner = "已取消下载更新包"
     }
 
     fun loadPlatformData(platform: MusicPlatform) {
@@ -3232,11 +3455,10 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     onConfirm = { key, idx -> confirmCollectionOverview(key, idx) },
                 )
             } else {
-                // 竖屏俯瞰与横屏同版式：3D 标签 + 歌单/专辑筛选 + 安全区底栏（避开底部播放条与导航）。
+                // 竖屏俯瞰：专注全屏选单页，移除底部叠压的播放条/导航，释放空间给 3D 机架与防碰撞标签。
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val unitDp = if (maxHeight.value > 0f) maxHeight.value / 1080f else 0f
                     val portraitStage = if (unitDp > 0f) WideStage(unitDp, maxWidth.value / unitDp) else null
-                    val bottomSafeUnits = if (unitDp > 0f) 170f / unitDp else 240f
                     if (portraitStage != null) {
                         WideOverviewHud(
                             colors = colors,
@@ -3260,35 +3482,6 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                                 }
                             },
                             portrait = true,
-                            bottomSafeUnits = bottomSafeUnits,
-                        )
-                    }
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        Spacer(Modifier.weight(1f))
-                        BottomPlayerHost(
-                            colors = colors, fonts = fonts, currentTrackTitle = currentTrackTitle, currentTrackSubtitle = currentTrackSubtitle, currentCoverBmp = currentCoverBmp,
-                            isPlaying = isPlaying, activeNavTab = activeNavTab,
-                            selectedIdx = selectedIdx, controller = controller, audioPlayer = audioPlayer, durationMs = durationMs,
-                            onDetailTargetPlaying = { value -> detailTargetPlaying = value },
-                            onAlignArchiveToPlaying = { alignArchiveToPlaying() },
-                            onIsDetail = { value ->
-                                if (value && (collectionOverview != null || archiveOverviewActive)) {
-                                    collectionOverview = null
-                                    archiveOverviewActive = false
-                                    controller.cancelOverview()
-                                }
-                                isDetail = value
-                            },
-                            onShowQueue = { showQueue = true },
-                            onActiveNavTab = { tab ->
-                                if (overview?.sourceTab != null) discoverStartTab = overview.sourceTab
-                                collectionOverview = null
-                                archiveOverviewActive = false
-                                controller.cancelOverview()
-                                activeNavTab = tab
-                            },
-                            onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) },
-                            onStepPlayback = { delta -> stepPlayback(delta) },
                         )
                     }
                 }
@@ -3301,7 +3494,17 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     .fillMaxSize()
                     .graphicsLayer { alpha = (1f - detailUiProgress).coerceIn(0f, 1f) },
             ) {
-                Column(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (colors.isGlass && !wideNow && activeNavTab != MainNavTab.ARCHIVE) {
+                                Modifier.glassBackdrop(colors)
+                            } else {
+                                Modifier
+                            },
+                        ),
+                ) {
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -3408,6 +3611,10 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                                     onStartQrFlow = { platform -> startQrFlow(platform) }, onStepVolumeAction = { delta -> stepVolume(delta) },
                                     onCheckUpdate = { silent -> checkForUpdate(silent) }, onRefreshCacheSummary = { refreshCacheSummary() },
                                     onCheckProjectUpdate = { silent -> checkForProjectUpdate(silent) }, projectUpdateStatusText = projectUpdateStatus,
+                                    projectUpdateState = projectUpdateState,
+                                    onDownloadProjectUpdate = { force -> startProjectUpdateDownload(force) },
+                                    onCancelProjectUpdateDownload = { cancelProjectUpdateDownload() },
+                                    onInstallProjectUpdate = { installDownloadedUpdate() },
                                     onRefreshUserPlaylists = { refreshUserPlaylists() },
                                     onSelectSongCacheLimit = { next ->
                                         updateSettings { it.copy(songCacheLimitMb = next) }
@@ -3438,7 +3645,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 if (!wideNow) BottomPlayerHost(
                     colors = colors, fonts = fonts, currentTrackTitle = currentTrackTitle, currentTrackSubtitle = currentTrackSubtitle, currentCoverBmp = currentCoverBmp,
                     isPlaying = isPlaying, activeNavTab = activeNavTab,
-                    selectedIdx = selectedIdx, controller = controller, audioPlayer = audioPlayer, durationMs = durationMs,
+                    selectedIdx = selectedIdx, controller = controller, audioPlayer = audioPlayer, positionMs = positionMs, durationMs = durationMs,
                     onDetailTargetPlaying = { value -> detailTargetPlaying = value }, onAlignArchiveToPlaying = { alignArchiveToPlaying() }, onIsDetail = { value -> isDetail = value }, onShowQueue = { showQueue = true },
                     onActiveNavTab = { tab -> activeNavTab = tab }, onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) },
                     onStepPlayback = { delta -> stepPlayback(delta) },
@@ -4473,6 +4680,10 @@ private fun SettingsTabHost(
     onCheckUpdate: (Boolean) -> Unit,
     onCheckProjectUpdate: (Boolean) -> Unit,
     projectUpdateStatusText: String,
+    projectUpdateState: AppUpdateUiState,
+    onDownloadProjectUpdate: (Boolean) -> Unit,
+    onCancelProjectUpdateDownload: () -> Unit,
+    onInstallProjectUpdate: () -> Unit,
     onRefreshCacheSummary: () -> Unit,
     onRefreshUserPlaylists: () -> Unit,
     onSelectSongCacheLimit: (Int) -> Unit,
@@ -4512,6 +4723,7 @@ private fun SettingsTabHost(
         songCacheSummaryText = songCacheSummaryText,
         updateStatusText = updateStatus,
         projectUpdateStatusText = projectUpdateStatusText,
+        projectUpdateState = projectUpdateState,
         searchHistoryCount = searchHistory.size,
         playHistoryCount = playHistory.size,
         playlistCount = myPlaylists.size,
@@ -4733,6 +4945,9 @@ private fun SettingsTabHost(
             },
             onCheckUpdateNow = { onCheckUpdate(false) },
             onCheckProjectUpdateNow = { onCheckProjectUpdate(false) },
+            onDownloadProjectUpdate = onDownloadProjectUpdate,
+            onCancelProjectUpdateDownload = onCancelProjectUpdateDownload,
+            onInstallProjectUpdate = onInstallProjectUpdate,
             onSelectPlaylistTrackOrder = { order ->
                 onUpdateSettings { it.copy(playlistTrackOrder = order) }
             },
@@ -4765,6 +4980,7 @@ private fun BottomPlayerHost(
     selectedIdx: Int,
     controller: OpticalSceneController,
     audioPlayer: RhineAudioPlayer,
+    positionMs: Long = 0L,
     durationMs: Long,
     onDetailTargetPlaying: (Boolean) -> Unit,
     onAlignArchiveToPlaying: () -> Unit,
@@ -4782,6 +4998,8 @@ private fun BottomPlayerHost(
         currentCover = currentCoverBmp,
         isPlaying = isPlaying,
         activeNavTab = activeNavTab,
+        positionMs = positionMs,
+        durationMs = durationMs,
         onOpenDetail = {
             onDetailTargetPlaying(true)
             // 对齐当前栏到正在播放的曲目；对不上就切回它的播放队列，避免序号 / 3D 唱片指向别的歌。

@@ -39,6 +39,32 @@ data class RackInstanceData(
     val instanceCount: Int,
 )
 
+data class OverviewHudLabelItem(
+    val key: String,
+    val title: String,
+    val trackCount: Int,
+    val number: Int,
+    val isAlbum: Boolean,
+    val selected: Boolean,
+    val lane: Int,
+    val model: Mat4,
+    val fade: Float,
+)
+
+data class OverviewIndexItem(
+    val model: Mat4,
+    /** -3f = 中心固定全息准星，-2f = 贯穿直轨道段，>= 1f = 随排滑动的三位索引编号。 */
+    val code: Float,
+    val fade: Float,
+    val selection: Float,
+)
+
+data class Overview3dData(
+    val opacity: Float,
+    val labels: List<OverviewHudLabelItem>,
+    val indexItems: List<OverviewIndexItem>,
+)
+
 data class SceneFrameSnapshot(
     val view: Mat4,
     val projection: Mat4,
@@ -60,6 +86,8 @@ data class SceneFrameSnapshot(
     val heroActors: List<CardActorState>,
     /** 可变分辨率低档：渲染器按输出尺寸 60% 绘制场景并交给最终合成放大。 */
     val motionRenderLow: Boolean = false,
+    /** 俯瞰态贴合各列 CD 顶面的 3D 歌单标识与全息索引标尺（非俯瞰态为 null）。 */
+    val overview3d: Overview3dData? = null,
 )
 
 /** 一栏对应一个歌单：key 稳定标识歌单，trackCount 为栏内曲目数；isAlbum 用于「选择专辑」俯瞰筛选。 */
@@ -922,6 +950,18 @@ class OpticalSceneController {
     private val drawnCells = ArrayList<CellCoord>()
     private val drawnMatrices = ArrayList<Mat4>()
 
+    private class OverviewHitQuad(
+        val model: Mat4,
+        val inverseModel: Mat4,
+        val lane: Int,
+        val minU: Float,
+        val maxU: Float,
+        val minV: Float,
+        val maxV: Float,
+    )
+
+    private val overviewHitQuads = ArrayList<OverviewHitQuad>()
+
     // 手势状态（NativeSceneInput）
     private var captured = false
     private var browsing = false
@@ -1438,10 +1478,11 @@ class OpticalSceneController {
                 if (fade <= 0.01f) continue
                 val baseY = -4.6f + fieldHeight(actorRow.toDouble(), lane.toDouble()).toFloat() +
                     (laneLifts[lane] ?: 0.0).toFloat()
+                val anchorZ = rowZ + (-5.8f + (OVERVIEW_RAIL_SHIFT_Z * overview).toFloat()) + 2.4f
                 val world = Vec3(
-                    ((lane - 2) * LANE_PITCH - trackX).toFloat() - 2.5f,
-                    baseY + overviewRackOffset(lane, cameraLane) - 2.0f,
-                    rowZ - 2.6f,
+                    ((lane - 2) * LANE_PITCH - trackX).toFloat() - 1.85f,
+                    baseY + overviewRackOffset(lane, cameraLane) + 3.7f + 0.92f,
+                    anchorZ,
                 )
                 val ndc = vp.transformPoint(world)
                 val canonical = overviewCanonicalKeys.indexOf(column.key).let { if (it < 0) 0 else it + 1 }
@@ -1662,12 +1703,12 @@ class OpticalSceneController {
                 moved = false
                 if (!cancelled && overviewOrder.isNotEmpty()) {
                     if (!overviewMoved) {
-                        val hit = pickLocked(x, y)
-                        if (hit != null) {
-                            if (hit.lane == actorLane) {
+                        val hitLane = pickOverviewQuadLocked(x, y) ?: pickLocked(x, y)?.lane
+                        if (hitLane != null) {
+                            if (hitLane == actorLane) {
                                 confirmOverviewTap = true
                             } else {
-                                previewOverviewIndexLocked(overviewIndex + (hit.lane - actorLane))
+                                previewOverviewIndexLocked(overviewIndex + (hitLane - actorLane))
                             }
                         }
                     } else if (!reducedMotion && overviewDragSamples.size >= 2 &&
@@ -2044,15 +2085,22 @@ class OpticalSceneController {
         detailAim += up * ((anchorY - 0.5).toFloat() * h / pixelScale)
         cameraAim = cameraAim.lerp(detailAim, detailF)
         if (overviewF > 0f) {
-            // 俯瞰构图：对准所选排抬起唱片的视觉锚点，并拉远视场容纳上下各 4 排架位。
+            // 俯瞰构图（对齐上游 NativeSceneCamera.cpp:95-102）：
+            // 对准所选列顶面 3D 歌单标识的视觉锚点；竖屏略向左移锚点并微调跨度，
+            // 让左侧全息标尺 + 突出 CD + 贴列 3D 歌单名全部落在竖屏视野内且清晰可读。
             val overviewAim = Vec3(
                 -1.85f,
-                (-4.6 + settlingWave(0.0) + LANE_LIFT + PREVIEW_LIFT + 1.85 + 0.92 - 2.1).toFloat(),
-                -2.17f,
+                (-4.6 + settlingWave(0.0) + LANE_LIFT + 3.7 + 0.92).toFloat(),
+                if (portrait) -5.8f else -2.17f,
             )
             cameraAim = cameraAim.lerp(overviewAim, overviewF)
-            viewSpan = lerp(viewSpan, viewSpan * 2.6, overviewF.toDouble()) +
-                2.0 * OVERVIEW_RACKS_PER_SIDE * OVERVIEW_RACK_STEP * up.y * overviewF
+            val overviewTargetSpan = if (portrait) {
+                (17.2 / aspect.toDouble()).coerceIn(33.0, 42.0) +
+                    2.0 * OVERVIEW_RACKS_PER_SIDE * OVERVIEW_RACK_STEP * up.y * 0.35
+            } else {
+                viewSpan * 2.6 + 2.0 * OVERVIEW_RACKS_PER_SIDE * OVERVIEW_RACK_STEP * up.y
+            }
+            viewSpan = lerp(viewSpan, overviewTargetSpan, overviewF.toDouble())
         }
 
         val prevEye = eye
@@ -2111,8 +2159,9 @@ class OpticalSceneController {
         projection.m[8] += 0.16f * archiveOffset
         projection.m[9] += 0.20f * archiveOffset
         if (overviewF > 0f) {
-            // 底部播放栏占 96/1080，把激活歌单的文字中心对齐到可见舞台正中。
-            projection.m[9] += (2f * 492f / 1080f - 1f) * overviewF
+            // 俯瞰对齐可见舞台中心：横屏避开底部 96/1080 播放栏，竖屏居中。
+            val visibleCenterY = if (portrait) 0.49f else 492f / 1080f
+            projection.m[9] += (2f * visibleCenterY - 1f) * overviewF
         }
         val aoProjection = Mat4(projection.m.copyOf())
         val view = Mat4.viewLookAt(eye, aim)
@@ -2135,6 +2184,8 @@ class OpticalSceneController {
         val heroActors = mutableListOf<CardActorState>()
         drawnCells.clear()
         drawnMatrices.clear()
+        overviewHitQuads.clear()
+        val overviewRackTransforms = if (overviewF > 0.01f && !overviewEmpty) HashMap<Int, Mat4>(12) else null
 
         val tilt = 0.024f * (1f - detailF)
         for (cell in cells) {
@@ -2185,6 +2236,9 @@ class OpticalSceneController {
             val model = Mat4.compose(position, rx = slope * tilt)
             drawnCells += cell
             drawnMatrices += model
+            if (overviewRackTransforms != null && cell.row == actorRow) {
+                overviewRackTransforms[cell.lane] = model
+            }
             val matOffset = rackCount * 16
             if (matOffset + 16 > rackMatricesScratch.size) {
                 rackMatricesScratch = rackMatricesScratch.copyOf(max(matOffset + 16, rackMatricesScratch.size * 2))
@@ -2225,6 +2279,9 @@ class OpticalSceneController {
         )
         lastActorPos = actorPosition
         lastActorModel = actorModel
+        if (overviewRackTransforms != null && !overviewEmpty) {
+            overviewRackTransforms[actorLane] = actorModel
+        }
         if (!overviewEmpty) {
             heroActors += CardActorState(
                 cell = actorCell,
@@ -2318,6 +2375,17 @@ class OpticalSceneController {
             floorLightB + (floorDarkB - floorLightB) * bgTheme.toFloat(),
         )
 
+        val overview3d = if (overviewF > 0.01f && !overviewEmpty && overviewOrder.isNotEmpty()) {
+            buildOverview3dLocked(
+                portrait = portrait,
+                cameraLane = cameraLane,
+                rackTransforms = overviewRackTransforms ?: emptyMap(),
+                coverage = coverage,
+            )
+        } else {
+            null
+        }
+
         return SceneFrameSnapshot(
             view = view,
             projection = projection,
@@ -2329,9 +2397,8 @@ class OpticalSceneController {
             fogFar = fogFar.toFloat(),
             theme = bgTheme.toFloat(),
             detail = detailF,
-            // 底部纸色衬底：资料库态从 58% 屏高开始，详情态收敛到面板顶边。
-            // 采样半径已在 FINAL_FRAG 压到轻微柔化级别，不会再复制出重影。
-            songPanelTop = lerp(0.58, panelTopRatio.toDouble(), detail).toFloat(),
+            // 底部纸色衬底：资料库态从 58% 屏高开始，详情态收敛到面板顶边；俯瞰态关闭（对齐上游 1.0 - overview）。
+            songPanelTop = lerp(lerp(0.58, panelTopRatio.toDouble(), detail), 1.2, overview).toFloat(),
             emitterWorld = actorModel,
             emitterInverse = actorModel.inverse(),
             lightPower = 1f,
@@ -2344,6 +2411,7 @@ class OpticalSceneController {
             ),
             heroActors = heroActors,
             motionRenderLow = motionResolution.low() && !bootActive,
+            overview3d = overview3d,
         )
     }
 
@@ -2753,6 +2821,238 @@ class OpticalSceneController {
             }
         }
         return result
+    }
+
+    /**
+     * 构造上游 `NativeScene::emitArchiveMetadata` 的 3D 歌单文字与全息索引标尺：
+     * 每条歌单文字平铺贴合在对应 CD 列的顶面（沿 +Z 展开、贴近 -X 唱片脊），
+     * 左侧贯通全息直轨道 + 随排滑动的三位编号 + 固定于中心焦点槽的菱形/四角定位准星。
+     */
+    private fun buildOverview3dLocked(
+        portrait: Boolean,
+        cameraLane: Double,
+        rackTransforms: Map<Int, Mat4>,
+        coverage: Frustum,
+    ): Overview3dData? {
+        val overviewFade = smooth((overview - 0.06) / 0.84).toFloat()
+        if (overviewFade <= 0.002f) return null
+        val topY = 3.7f
+        val bottomAlignX = -1.85f
+        val labelHeight = if (portrait) 3.45f else 2.9f
+        val labelWidth = labelHeight * Overview3dGlyphs.TILE_ASPECT
+        val anchorLeftZ = (if (portrait) -6.25f else -5.8f) + (OVERVIEW_RAIL_SHIFT_Z * overview).toFloat()
+        val localLabel = Mat4(
+            floatArrayOf(
+                0f, 0f, labelWidth, 0f,
+                labelHeight, 0f, 0f, 0f,
+                0f, 1f, 0f, 0f,
+                bottomAlignX, topY + 0.92f, anchorLeftZ + labelWidth * 0.5f, 1f,
+            ),
+        )
+        val indexWidth = if (portrait) 2.95f else 3.6f
+        val indexHeight = 2.2f
+        val indexLocalCenterZ = if (portrait) -2.65f else -3.27f
+        val indexRailU = 0.14f - 0.5f
+        val railY = (-4.6 + settlingWave(0.0) + LANE_LIFT + topY + 0.92).toFloat()
+        val rackBaseZ = rackTransforms[actorLane]?.m?.get(14)
+            ?: (((actorRow - 15.5) * ROW_PITCH + trackZ).toFloat())
+        val badgeCenterZ = rackBaseZ + indexLocalCenterZ
+        val railZ = badgeCenterZ + indexRailU * indexWidth
+
+        val cameraCenterLane = floor(cameraLane + 0.5).toInt()
+        val (boundMin, boundMax) = overviewLaneBoundsLocked()
+        val minLane = max(actorLane + boundMin, cameraCenterLane - 3)
+        val maxLane = min(actorLane + boundMax, cameraCenterLane + 3)
+
+        val labels = ArrayList<OverviewHudLabelItem>(8)
+        val badgeItems = ArrayList<OverviewIndexItem>(8)
+        val radius = hypot(labelWidth, labelHeight) * 0.5f
+
+        for (lane in minLane..maxLane) {
+            val column = overviewColumnAtLaneLocked(lane) ?: continue
+            val dist = abs(lane - cameraLane)
+            val t = ((dist - 2.35) / (3.50 - 2.35)).coerceIn(0.0, 1.0)
+            val fade = (1.0 - t * t * (3.0 - 2.0 * t)).toFloat()
+            if (fade <= 0.01f) continue
+
+            // 选中列只有单张抽出 CD 抬升了 actorLift；整列 CD 顶面仍在列基准高度，
+            // 去掉 actorLift 后歌单文字严丝合缝贴在自己这列 CD 顶面，并与左侧 [003] 准星完全齐平。
+            val rack = if (lane == actorLane) {
+                Mat4.compose(
+                    Vec3(
+                        lastActorPos.x,
+                        lastActorPos.y - actorLift.value.toFloat(),
+                        lastActorPos.z,
+                    ),
+                )
+            } else {
+                rackTransforms[lane] ?: Mat4.compose(
+                    Vec3(
+                        ((lane - 2) * LANE_PITCH - trackX).toFloat(),
+                        (-4.6 + fieldHeight(actorRow.toDouble(), lane.toDouble()) +
+                            overviewRackOffset(lane, cameraLane)).toFloat(),
+                        ((actorRow - 15.5) * ROW_PITCH + trackZ).toFloat(),
+                    ),
+                )
+            }
+            val labelModel = rack * localLabel
+            val center = labelModel.transformPoint(Vec3(0f, 0f, 0f))
+            if (!coverage.intersectsAabb(
+                    Vec3(center.x - radius, center.y - 1f, center.z - radius),
+                    Vec3(center.x + radius, center.y + 1f, center.z + radius),
+                )
+            ) {
+                continue
+            }
+            val canonical = overviewCanonicalKeys.indexOf(column.key).let { if (it < 0) 1 else it + 1 }
+            val selected = lane == actorLane
+            labels += OverviewHudLabelItem(
+                key = column.key,
+                title = column.title,
+                trackCount = column.count,
+                number = canonical,
+                isAlbum = column.isAlbum,
+                selected = selected,
+                lane = lane,
+                model = labelModel,
+                fade = fade,
+            )
+
+            val badgeX = ((lane - 2) * LANE_PITCH - trackX).toFloat() + bottomAlignX
+            val indexModel = Mat4(
+                floatArrayOf(
+                    0f, 0f, indexWidth, 0f,
+                    indexHeight, 0f, 0f, 0f,
+                    0f, 1f, 0f, 0f,
+                    badgeX, railY, badgeCenterZ, 1f,
+                ),
+            )
+            badgeItems += OverviewIndexItem(
+                model = indexModel,
+                code = canonical.toFloat(),
+                fade = fade,
+                selection = if (selected) 1f else 0f,
+            )
+
+            if (fade > 0.05f) {
+                overviewHitQuads += OverviewHitQuad(
+                    model = indexModel,
+                    inverseModel = indexModel.inverse(),
+                    lane = lane,
+                    minU = -0.54f,
+                    maxU = 0.54f,
+                    minV = -0.58f,
+                    maxV = 0.58f,
+                )
+                var logicalAdvance = 64f
+                for (ch in column.title.trim()) {
+                    logicalAdvance += if (ch.code > 0x7f) 94f else 54f
+                }
+                val spanFraction = (max(440f, logicalAdvance) / Overview3dGlyphs.TILE_WIDTH.toFloat())
+                    .coerceIn(0.18f, 1f)
+                overviewHitQuads += OverviewHitQuad(
+                    model = labelModel,
+                    inverseModel = labelModel.inverse(),
+                    lane = lane,
+                    minU = -0.52f,
+                    maxU = -0.5f + spanFraction,
+                    minV = -0.52f,
+                    maxV = 0.52f,
+                )
+            }
+        }
+
+        if (labels.isEmpty() && badgeItems.isEmpty()) return null
+
+        val indexItems = ArrayList<OverviewIndexItem>(badgeItems.size + 14)
+        val ribbonWidth = if (portrait) 0.78f else 0.90f
+        fun railFadeAt(lanePos: Int): Float {
+            val d = abs(lanePos - cameraLane)
+            val t = ((d - 2.35) / (4.15 - 2.35)).coerceIn(0.0, 1.0)
+            return (1.0 - t * t * (3.0 - 2.0 * t)).toFloat()
+        }
+        val railHalfSpan = OVERVIEW_RACKS_PER_SIDE + 1
+        for (segLane in (actorLane - railHalfSpan) until (actorLane + railHalfSpan)) {
+            val fade0 = railFadeAt(segLane)
+            val fade1 = railFadeAt(segLane + 1)
+            if (fade0 <= 0.002f && fade1 <= 0.002f) continue
+            val fromX = ((segLane - 2) * LANE_PITCH - trackX).toFloat() + bottomAlignX
+            val toX = ((segLane + 1 - 2) * LANE_PITCH - trackX).toFloat() + bottomAlignX
+            val segModel = Mat4(
+                floatArrayOf(
+                    0f, 0f, ribbonWidth, 0f,
+                    toX - fromX, 0f, 0f, 0f,
+                    0f, 1f, 0f, 0f,
+                    (fromX + toX) * 0.5f, railY, railZ, 1f,
+                ),
+            )
+            indexItems += OverviewIndexItem(
+                model = segModel,
+                code = -2f,
+                fade = fade0,
+                selection = fade1,
+            )
+        }
+        indexItems.addAll(badgeItems)
+        // 固定于中心焦点槽位的全息定位准星（菱形准星 + 四角定位框 + 引导条），滚动时编号平滑滑入框内。
+        val fixedReticle = Mat4(
+            floatArrayOf(
+                0f, 0f, indexWidth, 0f,
+                indexHeight, 0f, 0f, 0f,
+                0f, 1f, 0f, 0f,
+                bottomAlignX, railY, badgeCenterZ, 1f,
+            ),
+        )
+        indexItems += OverviewIndexItem(
+            model = fixedReticle,
+            code = -3f,
+            fade = 1f,
+            selection = 1f,
+        )
+
+        return Overview3dData(
+            opacity = overviewFade,
+            labels = labels,
+            indexItems = indexItems,
+        )
+    }
+
+    /** 上游 `NativeScene::archiveIndexPick`：三维射线与 3D 歌单名 / 编号标牌平面求交。 */
+    private fun pickOverviewQuadLocked(x: Float, y: Float): Int? {
+        if (!overviewTarget || overview <= 0.01 || overviewHitQuads.isEmpty()) return null
+        val inverse = (lastProjection * lastView).inverse()
+        val direction = (
+            inverse.transformPoint(
+                Vec3(
+                    x / lastWidth * 2f - 1f,
+                    -(y / lastHeight * 2f - 1f),
+                    0.5f,
+                ),
+            ) - lastEye
+            ).normalized()
+        var nearest = Float.MAX_VALUE
+        var hitLane: Int? = null
+        for (entry in overviewHitQuads) {
+            val localOrigin = entry.inverseModel.transformPoint(lastEye)
+            val localDir = Vec3(
+                entry.inverseModel.m[0] * direction.x + entry.inverseModel.m[4] * direction.y + entry.inverseModel.m[8] * direction.z,
+                entry.inverseModel.m[1] * direction.x + entry.inverseModel.m[5] * direction.y + entry.inverseModel.m[9] * direction.z,
+                entry.inverseModel.m[2] * direction.x + entry.inverseModel.m[6] * direction.y + entry.inverseModel.m[10] * direction.z,
+            )
+            if (abs(localDir.z) < 1e-7f) continue
+            val t = -localOrigin.z / localDir.z
+            if (t <= 0f) continue
+            val u = localOrigin.x + localDir.x * t
+            val v = localOrigin.y + localDir.y * t
+            if (u < entry.minU || u > entry.maxU || v < entry.minV || v > entry.maxV) continue
+            val worldHit = entry.model.transformPoint(Vec3(u, v, 0f))
+            val distance = (worldHit - lastEye).length()
+            if (distance in 5f..300f && distance < nearest) {
+                nearest = distance
+                hitLane = entry.lane
+            }
+        }
+        return hitLane
     }
 
     /** 屏幕点拾取：反投影射线与可见实例 + 主体 + 归位卡片的包围盒求最近交点。 */
