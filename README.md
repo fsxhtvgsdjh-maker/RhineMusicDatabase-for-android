@@ -52,7 +52,7 @@ Android 实机截图（竖屏）：
 
 ## 下载与安装
 
-前往 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载最新的 `RMDKOTLIN.V4.5-android-arm64-v8a-signed.apk` 侧载安装。
+前往 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载最新的 `RMDKOTLIN.V4.6-android-arm64-v8a-signed.apk` 侧载安装。
 
 - **系统要求**：Android 9.0（API 28）及以上、`arm64-v8a`、OpenGL ES 3.0+。
 - **音频后端**：Media3 / ExoPlayer 1.5.1；`RhineMediaService` 前台媒体服务维护通知栏、锁屏元数据与音频焦点调度。
@@ -170,7 +170,20 @@ Qt 实现收在 `legacy-qt/`，**当前布局下无法直接构建**：`CMakeLis
 
 完整逐版记录见 [HANDOVER.md](HANDOVER.md)。近期：
 
-### `V4.5`（当前发布版）
+### `V4.6`（当前发布版）
+
+- **优化点赞 / 歌单操作弹窗与提示条 UI**：
+  - 重构 `LikeToast`（覆盖喜欢 / 取消喜欢 / 加入歌单 / 移出歌单 4 类状态），改为圆角卡片 / 液态玻璃（`0.94` 不透明度）、左侧强调光带、弹跳图标徽章与外圈脉冲环、终端标签（`LIKED` / `REMOVED` / `ARCHIVE+` / `ARCHIVE−`）及渐变倒计时进度条，并适配 `safeDrawing` 顶部安全区。
+  - 升级 `CenterNoticeHost` 与 `BannerHost`（以及设置页状态条）为圆角卡片 / 胶囊样式；新增 `LikeToastEvents.visible` 在弹窗期间隐藏 `BannerHost`，消除透明主题下的重叠透出。
+- **竖屏详情页混排调优（保留 V4.2 主控与底栏，其余对齐上游 iOS）**：
+  - 保留 V4.2 风格的 `TRANSPORT / 播放控制`、`PLAYING/PAUSED / 音频输出正常`、细双环实心播放圆（`透明` 主题保持透明 `Stroke` 双环防黑斑）、`17pt` 切歌键、`VOL` 音量滑块，以及底部 `歌词 / 评论 / 顺序 / 队列 / 更多` 5 栏柔和图标+小字工具条。
+  - 对照上游 `ResponsiveHudPages.cpp` 与 `ResponsiveHudLayout.cpp` 对齐其余元素：顶栏 `26×14` 收起箭头与 `10pt` 文案；移除心形与歌单键背后的圆形底胶囊，改为裸图标并对齐首行标题中心；歌手 / 专辑字号行距对齐（`12pt` / `9pt`）；状态行去掉 `/` 斜杠、`STEREO` 改用柔和色并在非本地已缓存音轨后追加 `· 本地`；时间行改 `13pt demibold` 且右侧显示总时长，进度轨道/刻度对比度与 `44pt` 热区对齐上游。
+- **修复离开详情页后底部小进度条不同步**：
+  - 移除 `MainActivity` 轮询循环中仅在 `isDetail || showLyricsPage || wideNow` 才更新 `positionMs` 的限制，在前台持续同步 `positionMs`（未变化时 Compose 不重组），确保资料库等页面下的迷你播放条实时前进。
+- 单元测试 29 个套件 / 220 项全部通过；MuMu 12（Android 12）实机验证 `莱茵` 与 `透明` 双主题下的弹窗、单/两行标题详情页，以及退出详情页后底部进度条与 `media_session` 播放位置的同步（零崩溃 / 零 GL 错误）。
+- 兼容 V4.5 的全部内容（见下）。
+
+### `V4.5`
 
 - **修复 Rhine DSP 误显 / 卡在「待机（未启用效果）」**：
   - 修复 `RhineMediaService` 切换输出格式重建播放器时，共享单例 `dspProcessor` 被 `old.release()` 清空以及读取异步未落盘 `SharedPreferences` 的竞态问题；改为先释放旧播放器并优先使用内存态最新 DSP 开关与配置。

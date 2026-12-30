@@ -38,12 +38,22 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
@@ -205,6 +215,7 @@ import rhine.music.database.kotlin.ui.RhineColors
 import rhine.music.database.kotlin.ui.BootOverlay
 import rhine.music.database.kotlin.ui.LocalUiScale
 import rhine.music.database.kotlin.ui.glassBackdrop
+import rhine.music.database.kotlin.ui.liquidGlass
 import rhine.music.database.kotlin.ui.LocalWideStage
 import rhine.music.database.kotlin.ui.WideModalInfo
 import rhine.music.database.kotlin.ui.WideStage
@@ -2137,6 +2148,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 .onSuccess {
                     playlistFailStreak = 0
                     PlaylistCatalog.bump()
+                    LikeToastEvents.emitPlaylistAdded(track.title, playlist.title)
                 }
                 .onFailure { err -> playlistWriteFailed("加入歌单失败：${err.message ?: "未知错误"}") }
             playlistBusy = false
@@ -2289,6 +2301,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     customPlaylistTracks = tracks
                     PlaylistCatalog.setCurrentKeys(tracks.map { it.cacheKey }.toSet())
                     PlaylistCatalog.bump()
+                    LikeToastEvents.emitPlaylistRemoved(track.title, source.title)
                     // 删掉的正是正在播的那首时，顺着列表往下播一首。
                     if (currentPlayingTrack?.cacheKey == track.cacheKey && tracks.isNotEmpty()) {
                         val next = selectedIdx.coerceIn(0, tracks.size - 1)
@@ -3150,7 +3163,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         }
     }
 
-    LaunchedEffect(isPlaying, isDetail, settings.showPerformanceHud) {
+    LaunchedEffect(isPlaying, isDetail, showLyricsPage, settings.showPerformanceHud) {
         val activity = context as? MainActivity
         while (true) {
             // 后台不再轮询渲染器与播放进度，省掉无意义的唤醒。
@@ -3165,13 +3178,13 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     heroCdCount = renderer?.lastHeroCount ?: 1
                     rackCdCount = renderer?.lastRackCount ?: 0
                 }
-                // 进度只有详情页 / 歌词页显示；迷你播放条只用 durationMs。
-                if (isDetail || showLyricsPage || wideNow) positionMs = audioPlayer.currentPositionMs
+                // 底部迷你播放条也会显示播放进度，前台始终同步 positionMs（未变化时 Compose 不会重组）。
+                positionMs = audioPlayer.currentPositionMs
                 durationMs = audioPlayer.durationMs
                 // GL 上下文重建后封面纹理全部失效：让预取 effect 重跑一遍。
                 if (renderer?.consumeCoverTexturesLost() == true) coverGeneration++
             }
-            delay(if (isPlaying || isDetail || settings.showPerformanceHud) 250L else 1000L)
+            delay(if (isPlaying || isDetail || showLyricsPage || settings.showPerformanceHud) 250L else 1000L)
         }
     }
 
@@ -3801,8 +3814,9 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             )
         }
 
+        val likeToastVisible by LikeToastEvents.visible.collectAsState()
         val bannerText = playbackError.ifBlank {
-            if (activeNavTab == MainNavTab.SETTINGS) "" else settingsBanner
+            if (activeNavTab == MainNavTab.SETTINGS || likeToastVisible) "" else settingsBanner
         }
         if (bannerText.isNotBlank()) {
             BannerHost(
@@ -5789,19 +5803,37 @@ private fun BannerHost(
     playbackError: String,
     modifier: Modifier,
 ) {
-    Box(
+    val isError = playbackError.isNotBlank()
+    val accent = if (isError) colors.amber else colors.ink.copy(alpha = 0.72f)
+    val shape = if (colors.isGlass) RoundedCornerShape(50) else RoundedCornerShape(12.dp)
+    val bgModifier = if (colors.isGlass) {
+        Modifier
+            .liquidGlass(shape, base = colors.surface, opacity = 0.92f, borderAlpha = if (isError) 0.50f else 0.34f, accentBorder = isError)
+    } else {
+        Modifier
+            .background(colors.surface.copy(alpha = 0.96f), shape)
+            .border(0.8.dp, if (isError) colors.amber.copy(alpha = 0.55f) else colors.line, shape)
+    }
+    Row(
         modifier = modifier
-            .statusBarsPadding()
-            .padding(horizontal = 20.dp, vertical = 8.dp)
-            .background(colors.surface)
-            .border(0.8.dp, if (playbackError.isNotBlank()) colors.amber else colors.line)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+            .padding(horizontal = 20.dp, vertical = 10.dp)
+            .then(bgModifier)
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .background(accent, CircleShape),
+        )
+        Spacer(Modifier.width(8.dp))
         Text(
             text = bannerText,
             color = colors.ink,
             fontFamily = fonts.regular,
-            fontSize = 11.sp,
+            fontSize = 11.5.sp,
+            maxLines = 2,
         )
     }
 }

@@ -1885,18 +1885,29 @@ fun SettingsScreen(
                 // 横幅在所有设置分区通用：存储清理、缓存上限等操作都靠它给出反馈。
                 if (statusBanner.isNotBlank()) {
                     Spacer(Modifier.height(10.dp))
-                    Box(
+                    val bannerShape = RoundedCornerShape(if (colors.isGlass) 14.dp else 10.dp)
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(colors.amber.copy(alpha = 0.12f))
-                            .border(0.6.dp, colors.amber)
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .clip(bannerShape)
+                            .background(colors.amber.copy(alpha = if (colors.isGlass) 0.16f else 0.11f))
+                            .border(0.8.dp, colors.amber.copy(alpha = 0.45f), bannerShape)
+                            .padding(horizontal = 13.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(androidx.compose.foundation.shape.CircleShape)
+                                .background(colors.amber),
+                        )
+                        Spacer(Modifier.width(9.dp))
                         Text(
                             text = statusBanner,
                             color = colors.amber,
-                            fontFamily = fonts.regular,
-                            fontSize = 11.sp,
+                            fontFamily = fonts.demibold,
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
                         )
                     }
                 }
