@@ -3,20 +3,21 @@ package rhine.music.database.kotlin.ui
 import android.graphics.Bitmap
 import android.util.LruCache
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.keyframes
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,9 +28,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -39,11 +46,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
@@ -56,6 +63,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
+import rhine.music.database.kotlin.data.ScrollMemoryStore
 import rhine.music.database.kotlin.protocol.MusicAlbum
 import rhine.music.database.kotlin.protocol.MusicPlaylistSummary
 import rhine.music.database.kotlin.protocol.MusicTrack
@@ -180,99 +188,140 @@ fun DiscoverScreen(
     onSelectTool: (DiscoverTool) -> Unit,
     onSelectCategory: (DiscoverCategory) -> Unit,
     onLoadMore: () -> Unit,
+    badgeSubtitle: String = "DISCOVER / 音乐观察",
+    scrollMemoryKey: String = "discover:$selectedTab",
     wideModal: WideModalInfo? = null,
     modifier: Modifier = Modifier,
 ) {
     WideModalBox(wideModal, colors, fonts) {
-    BoxWithConstraints(
-        modifier = modifier
-            .fillMaxSize()
-            .then(if (wideModal != null && colors.isGlass) Modifier else Modifier.glassBackdrop(colors)),
-    ) {
-        val m = DiscoverMetrics(maxWidth.value / 393f * LocalUiScale.current)
-        val grid = selectedTab == "playlists" && entries.isNotEmpty() && !categoryPicker
-        // 工具 chip 的选中态按工具 id 推导：分类选择器打开时「分类」chip 保持按下。
-        val selectedToolIds = tools.filter { it.id == "categories" && categoryPicker }.map { it.id }.toSet()
+        BoxWithConstraints(
+            modifier = modifier
+                .fillMaxSize()
+                .then(if (wideModal != null && colors.isGlass) Modifier else Modifier.glassBackdrop(colors)),
+        ) {
+            val m = DiscoverMetrics(maxWidth.value / 393f * LocalUiScale.current)
+            val heroGrid = selectedTab == "playlists" && entries.isNotEmpty() && !categoryPicker
+            val plainGrid = selectedTab in setOf("charts", "albums", "categories") && entries.isNotEmpty() && !categoryPicker
+            val selectedToolIds = tools.filter { it.id == "categories" && categoryPicker }.map { it.id }.toSet()
 
-        Column(modifier = Modifier.fillMaxSize()) {
-            // 页眉固定，不随内容滚动（上游 terminal 页的固定页眉）。横屏弹层里由弹层页眉取代。
-            if (wideModal == null) DiscoverTerminalHeader(title, colors, fonts, m)
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .padding(horizontal = m.dp(20f)),
-            ) {
-                // 标签行随内容一起滚动（上游不吸顶）。
-                item {
-                    DiscoverTabs(tabs, selectedTab, colors, fonts, m, onSelectTab)
-                    Spacer(Modifier.height(m.dp(12f)))
+            val restoredScroll = remember(scrollMemoryKey) { ScrollMemoryStore.restore(scrollMemoryKey) }
+            val listState = rememberLazyListState(
+                initialFirstVisibleItemIndex = restoredScroll.first,
+                initialFirstVisibleItemScrollOffset = restoredScroll.second,
+            )
+            DisposableEffect(scrollMemoryKey) {
+                onDispose {
+                    ScrollMemoryStore.save(
+                        scrollMemoryKey,
+                        listState.firstVisibleItemIndex,
+                        listState.firstVisibleItemScrollOffset,
+                    )
                 }
+            }
 
-                when {
-                    categoryPicker -> item {
-                        if (tools.isNotEmpty()) {
-                            DiscoverToolChips(tools, selectedToolIds, colors, fonts, m, onSelectTool)
-                            Spacer(Modifier.height(m.dp(12f)))
-                        }
-                        DiscoverCategoryPicker(categories, colors, fonts, m, onSelectCategory)
-                    }
-
-                    grid -> {
-                        item {
-                            DiscoverHeroCard(entries.first(), colors, fonts, coverCache, loadCover, m, onOpenEntry, onPlayEntry, favorite)
-                            Spacer(Modifier.height(m.dp(16f)))
-                            DiscoverSectionHeader("01", tabs.firstOrNull { it.id == selectedTab }?.label ?: "音乐档案", "SELECTED / ${entries.size}", colors, fonts, m)
-                            Spacer(Modifier.height(m.dp(7f)))
-                        }
-                        items(entries.drop(1).chunked(2)) { pair ->
-                            DiscoverTileRow(pair, colors, fonts, coverCache, loadCover, m, onOpenEntry, onPlayEntry, favorite)
-                        }
-                    }
-
-                    else -> {
-                        if (tools.isNotEmpty()) {
-                            item {
+            Column(modifier = Modifier.fillMaxSize()) {
+                if (wideModal == null) DiscoverTerminalHeader(title, badgeSubtitle, colors, fonts, m)
+                DiscoverTabs(tabs, selectedTab, colors, fonts, m, onSelectTab)
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
+                ) {
+                    when {
+                        categoryPicker -> item {
+                            if (tools.isNotEmpty()) {
                                 DiscoverToolChips(tools, selectedToolIds, colors, fonts, m, onSelectTool)
-                                Spacer(Modifier.height(m.dp(12f)))
+                                Spacer(Modifier.height(10.dp))
+                            }
+                            DiscoverCategoryPicker(categories, colors, fonts, m, onSelectCategory)
+                        }
+
+                        heroGrid -> {
+                            item(key = "hero:${entries.first().key}") {
+                                DiscoverHeroCard(entries.first(), colors, fonts, coverCache, loadCover, m, onOpenEntry, onPlayEntry, favorite)
+                                Spacer(Modifier.height(18.dp))
+                                DiscoverSectionHeader(
+                                    number = "01",
+                                    title = tabs.firstOrNull { it.id == selectedTab }?.label ?: "音乐档案",
+                                    caption = "SELECTED / ${entries.size}",
+                                    colors = colors,
+                                    fonts = fonts,
+                                    m = m,
+                                )
+                                Spacer(Modifier.height(10.dp))
+                            }
+                            items(entries.drop(1).chunked(2), key = { pair -> "hg:${pair.joinToString(",") { it.key }}" }) { pair ->
+                                DiscoverTileRow(pair, colors, fonts, coverCache, loadCover, m, onOpenEntry, onPlayEntry, favorite)
                             }
                         }
-                        items(entries) { entry ->
-                            DiscoverRow(entry, colors, fonts, m, onOpenEntry, onPlayEntry, favorite)
+
+                        plainGrid -> {
+                            if (tools.isNotEmpty()) {
+                                item {
+                                    DiscoverToolChips(tools, selectedToolIds, colors, fonts, m, onSelectTool)
+                                    Spacer(Modifier.height(10.dp))
+                                }
+                            }
+                            item(key = "pg-header:$selectedTab") {
+                                DiscoverSectionHeader(
+                                    number = "01",
+                                    title = tabs.firstOrNull { it.id == selectedTab }?.label ?: title,
+                                    caption = "INDEX / ${entries.size}",
+                                    colors = colors,
+                                    fonts = fonts,
+                                    m = m,
+                                )
+                                Spacer(Modifier.height(10.dp))
+                            }
+                            items(entries.chunked(2), key = { pair -> "pg:${pair.joinToString(",") { it.key }}" }) { pair ->
+                                DiscoverTileRow(pair, colors, fonts, coverCache, loadCover, m, onOpenEntry, onPlayEntry, favorite)
+                            }
+                        }
+
+                        else -> {
+                            if (tools.isNotEmpty()) {
+                                item {
+                                    DiscoverToolChips(tools, selectedToolIds, colors, fonts, m, onSelectTool)
+                                    Spacer(Modifier.height(10.dp))
+                                }
+                            }
+                            items(entries, key = { it.key }) { entry ->
+                                DiscoverRow(entry, colors, fonts, coverCache, loadCover, m, onOpenEntry, onPlayEntry, favorite)
+                            }
                         }
                     }
-                }
 
-                item {
-                    // 状态行常驻：歌单曲目取不到时在这里说明原因，而不是点了没反应。
-                    if (status.isNotBlank() && !categoryPicker) {
-                        Spacer(Modifier.height(m.dp(15f)))
-                        Text(
-                            text = status,
-                            color = colors.muted,
-                            fontFamily = fonts.regular,
-                            fontSize = m.sp(14f),
-                        )
+                    item(key = "footer") {
+                        if (status.isNotBlank() && !categoryPicker && (!loading || entries.isEmpty())) {
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                text = status,
+                                color = colors.muted,
+                                fontFamily = fonts.regular,
+                                fontSize = 11.sp,
+                            )
+                        }
+                        if (more) {
+                            Spacer(Modifier.height(12.dp))
+                            DiscoverButton(if (loading) "载入中…" else "加载更多 ↓", colors, fonts, m, onLoadMore)
+                        }
+                        Spacer(Modifier.height(20.dp))
                     }
-                    if (more) {
-                        Spacer(Modifier.height(m.dp(12f)))
-                        DiscoverButton(if (loading) "载入中…" else "加载更多 ↓", colors, fonts, m, onLoadMore)
-                    }
-                    Spacer(Modifier.height(m.dp(20f)))
                 }
             }
         }
     }
-    }
 }
 
 /**
- * 固定页眉（对齐上游 terminal 页分支）：
- * 左上品牌两行、右上编号、大标题、琥珀编号块与通栏细线。
+ * 固定页眉（对齐 `MineHeader` 与 terminal 页统一节奏）。
  */
 @Composable
 private fun DiscoverTerminalHeader(
     title: String,
+    badgeSubtitle: String,
     colors: RhineColors,
     fonts: RhineFonts,
     m: DiscoverMetrics,
@@ -281,28 +330,28 @@ private fun DiscoverTerminalHeader(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (colors.isGlass) Modifier else Modifier.background(colors.paper))
-            .statusBarsPadding()
-            .padding(horizontal = m.dp(20f)),
+            .rhineStatusBarsPadding()
+            .padding(horizontal = 20.dp),
     ) {
-        Spacer(Modifier.height(m.dp(14f)))
+        Spacer(Modifier.height(12.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Top,
         ) {
-            Column(modifier = Modifier.padding(start = m.dp(3f))) {
+            Column {
                 Text(
                     text = "RHINE LAB",
                     color = colors.ink,
                     fontFamily = fonts.bold,
-                    fontSize = m.sp(17f),
+                    fontSize = 17.sp,
                     maxLines = 1,
                 )
-                Spacer(Modifier.height(m.dp(3f)))
+                Spacer(Modifier.height(2.dp))
                 Text(
                     text = "AUDIO TERMINAL",
                     color = colors.muted,
                     fontFamily = fonts.regular,
-                    fontSize = m.sp(7f),
+                    fontSize = 7.5.sp,
                     maxLines = 1,
                 )
             }
@@ -311,59 +360,58 @@ private fun DiscoverTerminalHeader(
                 text = "RL–004",
                 color = colors.muted,
                 fontFamily = fonts.regular,
-                fontSize = m.sp(7f),
+                fontSize = 7.5.sp,
                 maxLines = 1,
-                modifier = Modifier.padding(top = m.dp(6f), end = m.dp(3f)),
+                modifier = Modifier.padding(top = 4.dp),
             )
         }
-        Spacer(Modifier.height(m.dp(13f)))
+        Spacer(Modifier.height(10.dp))
         Text(
             text = title,
             color = colors.ink,
             fontFamily = fonts.demibold,
-            fontSize = m.sp(23f),
+            fontSize = 24.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.width(m.dp(290f)),
         )
-        Spacer(Modifier.height(m.dp(11f)))
+        Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 modifier = Modifier
-                    .width(m.dp(25f))
-                    .height(m.dp(14f))
-                    .background(colors.amber),
+                    .width(26.dp)
+                    .height(15.dp)
+                    .background(colors.amber, RoundedCornerShape(3.dp)),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = "01",
-                    color = colors.ink,
+                    text = "02",
+                    color = if (colors.isGlass) colors.paper else colors.ink,
                     fontFamily = fonts.demibold,
-                    fontSize = m.sp(8f),
+                    fontSize = 8.5.sp,
                     maxLines = 1,
                 )
             }
-            Spacer(Modifier.width(m.dp(8f)))
+            Spacer(Modifier.width(8.dp))
             Text(
-                text = "DISCOVER / 音乐观察",
+                text = badgeSubtitle,
                 color = colors.muted,
                 fontFamily = fonts.regular,
-                fontSize = m.sp(7f),
+                fontSize = 8.sp,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
-        Spacer(Modifier.height(m.dp(6f)))
+        Spacer(Modifier.height(8.dp))
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(0.6.dp)
+                .height(0.8.dp)
                 .background(colors.ink),
         )
-        Spacer(Modifier.height(m.dp(10f)))
     }
 }
 
-/** 标签页：4 列等宽，选中项下方是琥珀色指示条（位置带 0.24s 缓动）。 */
+/** 单行横向可滚动标签栏，选中项带琥珀色底指示条（玻璃主题下使用胶囊选中态）并自动滚入视野。 */
 @Composable
 private fun DiscoverTabs(
     tabs: List<DiscoverTab>,
@@ -374,60 +422,72 @@ private fun DiscoverTabs(
     onSelect: (String) -> Unit,
 ) {
     val selectedIndex = tabs.indexOfFirst { it.id == selectedTab }.coerceAtLeast(0)
-    val rows = (tabs.size + 3) / 4
-    val indicatorX by animateDpAsState(m.dp((selectedIndex % 4) * 90f), tween(240), label = "discover-tab-x")
-    val indicatorY by animateDpAsState(m.dp((selectedIndex / 4) * 44f + 39f), tween(240), label = "discover-tab-y")
-
-    Box(
+    val rowState = rememberLazyListState()
+    LaunchedEffect(selectedIndex, tabs.size) {
+        if (tabs.isNotEmpty()) {
+            rowState.animateScrollToItem(selectedIndex)
+        }
+    }
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(m.dp(rows * 44f)),
+            .then(if (colors.isGlass) Modifier else Modifier.background(colors.paper)),
     ) {
-        Column {
-            for (row in 0 until rows) {
-                Row {
-                    for (column in 0 until 4) {
-                        val tab = tabs.getOrNull(row * 4 + column)
+        LazyRow(
+            state = rowState,
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (colors.isGlass) 8.dp else 18.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            itemsIndexed(tabs, key = { _, tab -> tab.id }) { _, tab ->
+                val active = tab.id == selectedTab
+                if (colors.isGlass) {
+                    Box(
+                        modifier = Modifier
+                            .glassPill(colors, selected = active)
+                            .noRippleClickable { onSelect(tab.id) }
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = tab.label,
+                            color = if (active) colors.ink else colors.muted,
+                            fontFamily = if (active) fonts.demibold else fonts.regular,
+                            fontSize = 12.5.sp,
+                            maxLines = 1,
+                        )
+                    }
+                } else {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .noRippleClickable { onSelect(tab.id) }
+                            .padding(top = 4.dp),
+                    ) {
+                        Text(
+                            text = tab.label,
+                            color = if (active) colors.ink else colors.muted,
+                            fontFamily = if (active) fonts.bold else fonts.regular,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                        )
+                        Spacer(Modifier.height(6.dp))
                         Box(
                             modifier = Modifier
-                                .width(m.dp(83f))
-                                .height(m.dp(44f))
-                                .then(
-                                    if (tab != null) Modifier.noRippleClickable { onSelect(tab.id) } else Modifier,
-                                ),
-                        ) {
-                            if (tab != null) {
-                                Text(
-                                    text = tab.label,
-                                    color = if (tab.id == selectedTab) colors.ink else colors.muted,
-                                    fontFamily = if (tab.id == selectedTab) fonts.demibold else fonts.regular,
-                                    fontSize = m.sp(11f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .padding(start = m.dp(7f), top = m.dp(12f))
-                                        .width(m.dp(69f)),
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomStart)
-                                    .width(m.dp(76f))
-                                    .height(0.6.dp)
-                                    .background(colors.line),
-                            )
-                        }
-                        if (column < 3) Spacer(Modifier.width(m.dp(7f)))
+                                .width(if (active) 24.dp else 0.dp)
+                                .height(2.5.dp)
+                                .background(colors.amber, RoundedCornerShape(2.dp)),
+                        )
                     }
                 }
             }
         }
         Box(
             modifier = Modifier
-                .offset(x = indicatorX, y = indicatorY)
-                .width(m.dp(76f))
-                .height(m.dp(2f))
-                .background(colors.amber),
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .height(0.6.dp)
+                .background(colors.line),
         )
     }
 }
@@ -528,9 +588,11 @@ private fun DiscoverChip(
                 if (colors.isGlass) {
                     Modifier.glassPill(colors, selected = selected)
                 } else {
+                    val chipShape = RoundedCornerShape(10.dp)
                     Modifier
-                        .then(if (selected) Modifier.background(colors.raised) else Modifier)
-                        .border(0.7.dp, if (selected) colors.muted else colors.line)
+                        .clip(chipShape)
+                        .then(if (selected) Modifier.background(colors.raised, chipShape) else Modifier)
+                        .border(0.7.dp, if (selected) colors.muted else colors.line, chipShape)
                 },
             )
             .noRippleClickable(onClick = onClick),
@@ -548,8 +610,7 @@ private fun DiscoverChip(
 }
 
 /**
- * 精选卡（上游 FEATURED）：353×116，左侧 2pt 琥珀竖条；
- * 文字在左、封面 80×80 靠右（x = 卡左 + 259），「▶ 全部」是纯墨字（无底色）。
+ * 精选卡（今日精选）：左侧 3.dp 琥珀强调条 + 文本与操作按钮；右侧 96.dp 圆角封面。
  */
 @Composable
 private fun DiscoverHeroCard(
@@ -563,81 +624,116 @@ private fun DiscoverHeroCard(
     onPlay: (DiscoverEntry) -> Unit,
     favorite: DiscoverFavoriteState,
 ) {
-    Box(
+    val cardShape = RoundedCornerShape(14.dp)
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(m.dp(116f))
-            .glassCard(colors, cornerRadius = m.dp(16f), opacity = 0.56f)
-            .noRippleClickable { onOpen(entry) },
+            .clip(cardShape)
+            .then(
+                if (colors.isGlass) {
+                    Modifier.glassCard(colors, cornerRadius = 14.dp, opacity = 0.56f)
+                } else {
+                    Modifier
+                        .background(colors.surface, cardShape)
+                        .border(0.7.dp, colors.line, cardShape)
+                },
+            )
+            .noRippleClickable { onOpen(entry) }
+            .height(126.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             modifier = Modifier
-                .width(m.dp(2f))
+                .width(3.dp)
                 .fillMaxHeight()
                 .background(colors.amber),
         )
-        Text(
-            text = "FEATURED / 今日档案",
-            color = colors.muted,
-            fontFamily = fonts.regular,
-            fontSize = m.sp(8f),
-            maxLines = 1,
+        Column(
             modifier = Modifier
-                .offset(x = m.dp(13f), y = m.dp(12f))
-                .width(m.dp(225f)),
-        )
-        Text(
-            text = entry.title,
-            color = colors.ink,
-            fontFamily = fonts.demibold,
-            fontSize = m.sp(18f),
-            lineHeight = m.sp(22.5f),
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .offset(x = m.dp(13f), y = m.dp(34f))
-                .width(m.dp(162f)),
-        )
-        Text(
-            text = entry.artist.ifBlank { entry.kind.fallback },
-            color = colors.muted,
-            fontFamily = fonts.regular,
-            fontSize = m.sp(10f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .offset(x = m.dp(13f), y = m.dp(92f))
-                .width(m.dp(225f)),
-        )
-        Box(modifier = Modifier.offset(x = m.dp(259f), y = m.dp(16f))) {
-            DiscoverCover(entry.coverUrl, m.dp(80f), colors, coverCache, loadCover)
-            if (entry.kind == DiscoverEntryKind.PLAYLIST && favorite.enabled) {
-                DiscoverFavoriteButton(
-                    favorited = favorite.isFavorited(entry),
-                    failEvents = favorite.failEvents,
-                    entryKey = entry.key,
-                    colors = colors,
-                    m = m,
-                    onToggle = { favorite.onToggle(entry) },
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .size(m.dp(24f)),
+                .weight(1f)
+                .fillMaxHeight()
+                .padding(start = 14.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column {
+                Text(
+                    text = "FEATURED / 今日精选",
+                    color = colors.muted,
+                    fontFamily = fonts.regular,
+                    fontSize = 8.5.sp,
+                    maxLines = 1,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = entry.title,
+                    color = colors.ink,
+                    fontFamily = fonts.demibold,
+                    fontSize = 15.5.sp,
+                    lineHeight = 20.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = entry.artist.ifBlank { entry.kind.fallback },
+                    color = colors.muted,
+                    fontFamily = fonts.regular,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (entry.kind == DiscoverEntryKind.PLAYLIST) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.amber)
+                            .noRippleClickable { onPlay(entry) }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = "▶ 播放全部",
+                            color = if (colors.isGlass) colors.paper else Color.White,
+                            fontFamily = fonts.demibold,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                        )
+                    }
+                    if (favorite.enabled) {
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(colors.raised.copy(alpha = 0.85f))
+                                .border(0.6.dp, colors.line, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            DiscoverFavoriteButton(
+                                favorited = favorite.isFavorited(entry),
+                                failEvents = favorite.failEvents,
+                                entryKey = entry.key,
+                                colors = colors,
+                                m = m,
+                                onToggle = { favorite.onToggle(entry) },
+                                modifier = Modifier.size(26.dp),
+                            )
+                        }
+                    }
+                }
+            }
         }
-        if (entry.kind == DiscoverEntryKind.PLAYLIST) {
-            DiscoverPlayLink(
+        Box(modifier = Modifier.padding(end = 14.dp)) {
+            DiscoverCover(
+                url = entry.coverUrl,
+                size = 96.dp,
                 colors = colors,
-                fonts = fonts,
-                m = m,
-                fontSize = 10f,
-                textX = 185f,
-                textY = 45f,
-                hitX = 179f,
-                hitY = 30f,
-                hitWidth = 70f,
-                hitHeight = 44f,
-                onPlay = { onPlay(entry) },
+                coverCache = coverCache,
+                loadCover = loadCover,
+                cornerRadius = 10.dp,
             )
         }
     }
@@ -653,49 +749,48 @@ private fun DiscoverSectionHeader(
     fonts: RhineFonts,
     m: DiscoverMetrics,
 ) {
-    Box(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(m.dp(18f)),
+            .height(20.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             modifier = Modifier
-                .width(m.dp(23f))
-                .height(m.dp(18f))
-                .background(colors.ink),
+                .width(24.dp)
+                .height(17.dp)
+                .background(colors.ink, RoundedCornerShape(3.dp)),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = number,
                 color = colors.paper,
                 fontFamily = fonts.regular,
-                fontSize = m.sp(8f),
+                fontSize = 8.5.sp,
                 maxLines = 1,
             )
         }
+        Spacer(Modifier.width(8.dp))
         Text(
             text = title,
             color = colors.ink,
             fontFamily = fonts.demibold,
-            fontSize = m.sp(13f),
+            fontSize = 13.5.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.offset(x = m.dp(31f), y = m.dp(2f)),
+            modifier = Modifier.weight(1f),
         )
         Text(
             text = caption,
             color = colors.muted,
             fontFamily = fonts.regular,
-            fontSize = m.sp(7f),
+            fontSize = 8.sp,
             maxLines = 1,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .offset(y = m.dp(5f)),
         )
     }
 }
 
-/** 双列封面网格的一行（列步距 184 = 169 + 15，行步距 196 = 186 + 10）。 */
+/** 双列封面卡片网格的一行（等宽铺满，奇数列补空位）。 */
 @Composable
 private fun DiscoverTileRow(
     pair: List<DiscoverEntry>,
@@ -709,19 +804,45 @@ private fun DiscoverTileRow(
     favorite: DiscoverFavoriteState,
 ) {
     Column {
-        Row {
-            pair.forEachIndexed { column, entry ->
-                if (column > 0) Spacer(Modifier.width(m.dp(15f)))
-                DiscoverTile(entry, colors, fonts, coverCache, loadCover, m, onOpen, onPlay, favorite)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            DiscoverTile(
+                entry = pair[0],
+                colors = colors,
+                fonts = fonts,
+                coverCache = coverCache,
+                loadCover = loadCover,
+                m = m,
+                onOpen = onOpen,
+                onPlay = onPlay,
+                favorite = favorite,
+                modifier = Modifier.weight(1f),
+            )
+            if (pair.size > 1) {
+                DiscoverTile(
+                    entry = pair[1],
+                    colors = colors,
+                    fonts = fonts,
+                    coverCache = coverCache,
+                    loadCover = loadCover,
+                    m = m,
+                    onOpen = onOpen,
+                    onPlay = onPlay,
+                    favorite = favorite,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                Spacer(Modifier.weight(1f))
             }
         }
-        Spacer(Modifier.height(m.dp(10f)))
+        Spacer(Modifier.height(12.dp))
     }
 }
 
 /**
- * 网格条目（上游窄屏）：卡宽 169、封面只有 144×144 且左对齐，
- * 序号落在封面右侧的空白条里，标题与艺术家在封面下方。
+ * 网格封面卡片：全宽 1:1 封面 + 左上角半透明序号角标 + 右下角高对比度收藏/播放圆钮 + 双行标题。
  */
 @Composable
 private fun DiscoverTile(
@@ -734,75 +855,115 @@ private fun DiscoverTile(
     onOpen: (DiscoverEntry) -> Unit,
     onPlay: (DiscoverEntry) -> Unit,
     favorite: DiscoverFavoriteState,
+    modifier: Modifier = Modifier,
 ) {
-    Box(
-        modifier = Modifier
-            .width(m.dp(169f))
-            .height(m.dp(186f))
+    val cardShape = RoundedCornerShape(12.dp)
+    Column(
+        modifier = modifier
+            .clip(cardShape)
+            .then(
+                if (colors.isGlass) {
+                    Modifier.glassCard(colors, cornerRadius = 12.dp, opacity = 0.50f)
+                } else {
+                    Modifier
+                        .background(colors.surface, cardShape)
+                        .border(0.7.dp, colors.line, cardShape)
+                },
+            )
             .noRippleClickable { onOpen(entry) },
     ) {
-        Box(modifier = Modifier.size(m.dp(144f))) {
-            DiscoverCover(entry.coverUrl, m.dp(144f), colors, coverCache, loadCover)
-            if (entry.kind == DiscoverEntryKind.PLAYLIST && favorite.enabled) {
-                DiscoverFavoriteButton(
-                    favorited = favorite.isFavorited(entry),
-                    failEvents = favorite.failEvents,
-                    entryKey = entry.key,
-                    colors = colors,
-                    m = m,
-                    onToggle = { favorite.onToggle(entry) },
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .size(m.dp(24f)),
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)),
+        ) {
+            DiscoverCoverFill(entry.coverUrl, colors, coverCache, loadCover)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(7.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color.Black.copy(alpha = 0.52f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = "%02d".format(entry.index + 1),
+                    color = Color.White,
+                    fontFamily = fonts.demibold,
+                    fontSize = 9.sp,
+                    maxLines = 1,
                 )
             }
+            if (entry.kind == DiscoverEntryKind.PLAYLIST) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (favorite.enabled) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.48f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            DiscoverFavoriteButton(
+                                favorited = favorite.isFavorited(entry),
+                                failEvents = favorite.failEvents,
+                                entryKey = entry.key,
+                                colors = colors.copy(muted = Color.White.copy(alpha = 0.92f)),
+                                m = m,
+                                onToggle = { favorite.onToggle(entry) },
+                                modifier = Modifier.size(28.dp),
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(colors.amber)
+                            .noRippleClickable { onPlay(entry) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "▶",
+                            color = if (colors.isGlass) colors.paper else Color.White,
+                            fontFamily = fonts.bold,
+                            fontSize = 11.sp,
+                            modifier = Modifier.offset(x = 1.dp),
+                        )
+                    }
+                }
+            }
         }
-        // 序号：封面右侧空白条（x + 150），不是压在封面上的角标。
-        Text(
-            text = "%02d".format(entry.index + 1),
-            color = colors.muted,
-            fontFamily = fonts.regular,
-            fontSize = m.sp(8f),
-            maxLines = 1,
+        Column(
             modifier = Modifier
-                .offset(x = m.dp(150f), y = m.dp(8f))
-                .width(m.dp(19f)),
-        )
-        Text(
-            text = entry.title,
-            color = colors.ink,
-            fontFamily = fonts.demibold,
-            fontSize = m.sp(12f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .offset(y = m.dp(153f))
-                .width(m.dp(104f)),
-        )
-        Text(
-            text = entry.artist.ifBlank { entry.kind.fallback },
-            color = colors.muted,
-            fontFamily = fonts.regular,
-            fontSize = m.sp(9f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .offset(y = m.dp(173f))
-                .width(m.dp(169f)),
-        )
-        if (entry.kind == DiscoverEntryKind.PLAYLIST) {
-            DiscoverPlayLink(
-                colors = colors,
-                fonts = fonts,
-                m = m,
-                fontSize = 9f,
-                textX = 114f,
-                textY = 154f,
-                hitX = 110f,
-                hitY = 144f,
-                hitWidth = 59f,
-                hitHeight = 42f,
-                onPlay = { onPlay(entry) },
+                .fillMaxWidth()
+                .padding(10.dp),
+        ) {
+            Text(
+                text = entry.title,
+                color = colors.ink,
+                fontFamily = fonts.demibold,
+                fontSize = 12.5.sp,
+                lineHeight = 16.5.sp,
+                minLines = 2,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = entry.artist.ifBlank { entry.kind.fallback },
+                color = colors.muted,
+                fontFamily = fonts.regular,
+                fontSize = 10.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -958,89 +1119,100 @@ private fun DiscoverPlayLink(
     }
 }
 
-/** 列表行：序号 + 标题 + 副标题，歌单带「▶ 全部」与收藏心形。 */
+/** 列表行：序号 + 48.dp 圆角封面缩略图 + 标题/副标题，歌单带高对比度收藏与播放键。 */
 @Composable
 private fun DiscoverRow(
     entry: DiscoverEntry,
     colors: RhineColors,
     fonts: RhineFonts,
+    coverCache: LruCache<String, Bitmap>,
+    loadCover: suspend (String) -> Bitmap?,
     m: DiscoverMetrics,
     onOpen: (DiscoverEntry) -> Unit,
     onPlay: (DiscoverEntry) -> Unit,
     favorite: DiscoverFavoriteState,
 ) {
     val playable = entry.kind == DiscoverEntryKind.PLAYLIST
-    // 标题/副标题 34..232；心形命中区 252..296（图标 266.5..281.5）；
-    // 「▶ 全部」沿用上游：文字 x=309、命中区 302..373。三者互不重叠。
-    val titleWidth = if (playable) 198f else 271f
-    val subtitleWidth = if (playable) 198f else 279f
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(m.dp(68f))
             .noRippleClickable { onOpen(entry) },
     ) {
-        Text(
-            text = "%02d".format(entry.index + 1),
-            color = colors.muted,
-            fontFamily = fonts.regular,
-            fontSize = m.sp(11f),
-            maxLines = 1,
+        Row(
             modifier = Modifier
-                .offset(x = m.dp(5f), y = m.dp(24f))
-                .width(m.dp(26f)),
-        )
-        Text(
-            text = entry.title,
-            color = colors.ink,
-            fontFamily = fonts.demibold,
-            fontSize = m.sp(14f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .offset(x = m.dp(34f), y = m.dp(12f))
-                .width(m.dp(titleWidth)),
-        )
-        Text(
-            text = entry.artist.ifBlank { entry.kind.fallback },
-            color = colors.muted,
-            fontFamily = fonts.regular,
-            fontSize = m.sp(11f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .offset(x = m.dp(34f), y = m.dp(36f))
-                .width(m.dp(subtitleWidth)),
-        )
-        if (playable) {
-            DiscoverFavoriteButton(
-                favorited = favorite.isFavorited(entry),
-                failEvents = favorite.failEvents,
-                entryKey = entry.key,
-                colors = colors,
-                m = m,
-                onToggle = { favorite.onToggle(entry) },
-                modifier = Modifier
-                    .offset(x = m.dp(252f), y = m.dp(12f))
-                    .size(m.dp(44f)),
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "%02d".format(entry.index + 1),
+                color = colors.muted,
+                fontFamily = fonts.regular,
+                fontSize = 11.sp,
+                maxLines = 1,
+                modifier = Modifier.width(24.dp),
             )
-            DiscoverPlayLink(
+            DiscoverCover(
+                url = entry.coverUrl,
+                size = 48.dp,
                 colors = colors,
-                fonts = fonts,
-                m = m,
-                fontSize = 10f,
-                textX = 309f,
-                textY = 24f,
-                hitX = 302f,
-                hitY = 12f,
-                hitWidth = 71f,
-                hitHeight = 44f,
-                onPlay = { onPlay(entry) },
+                coverCache = coverCache,
+                loadCover = loadCover,
+                cornerRadius = 8.dp,
             )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = entry.title,
+                    color = colors.ink,
+                    fontFamily = fonts.demibold,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = entry.artist.ifBlank { entry.kind.fallback },
+                    color = colors.muted,
+                    fontFamily = fonts.regular,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (playable) {
+                Spacer(Modifier.width(6.dp))
+                if (favorite.enabled) {
+                    DiscoverFavoriteButton(
+                        favorited = favorite.isFavorited(entry),
+                        failEvents = favorite.failEvents,
+                        entryKey = entry.key,
+                        colors = colors,
+                        m = m,
+                        onToggle = { favorite.onToggle(entry) },
+                        modifier = Modifier.size(34.dp),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(colors.raised.copy(alpha = 0.8f))
+                        .noRippleClickable { onPlay(entry) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "▶",
+                        color = colors.ink,
+                        fontFamily = fonts.bold,
+                        fontSize = 11.sp,
+                        modifier = Modifier.offset(x = 1.dp),
+                    )
+                }
+            }
         }
         Box(
             modifier = Modifier
-                .align(Alignment.BottomStart)
                 .fillMaxWidth()
                 .height(0.6.dp)
                 .background(colors.line),
@@ -1059,27 +1231,77 @@ private fun DiscoverButton(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(m.dp(44f))
-            .glassCard(colors, cornerRadius = m.dp(12f), opacity = 0.54f)
+            .height(44.dp)
+            .glassCard(colors, cornerRadius = 12.dp, opacity = 0.54f)
             .noRippleClickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
             color = colors.ink,
             fontFamily = fonts.regular,
-            fontSize = m.sp(13f),
+            fontSize = 13.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.offset(x = m.dp(12f), y = m.dp(14f)),
         )
     }
 }
 
-/** 封面：先填 raised 再画图，最后描边（与 Qt `cover()` 一致）。 */
+/** 封面（固定尺寸）：圆角裁切 + raised 占位 + 轻描边。 */
 @Composable
 private fun DiscoverCover(
     url: String,
     size: Dp,
+    colors: RhineColors,
+    coverCache: LruCache<String, Bitmap>,
+    loadCover: suspend (String) -> Bitmap?,
+    cornerRadius: Dp = 10.dp,
+) {
+    val shape = RoundedCornerShape(cornerRadius)
+    var bitmap by remember(url) { mutableStateOf(coverCache.get(url)) }
+    LaunchedEffect(url) {
+        if (url.isBlank()) {
+            bitmap = null
+            return@LaunchedEffect
+        }
+        val cached = coverCache.get(url)
+        if (cached != null && !cached.isRecycled) {
+            bitmap = cached
+            return@LaunchedEffect
+        }
+        val loaded = runCatching { loadCover(url) }.getOrNull()
+        if (loaded != null) {
+            coverCache.put(url, loaded)
+            bitmap = loaded
+        }
+    }
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(shape)
+            .background(colors.raised)
+            .border(
+                0.7.dp,
+                if (colors.isGlass) Color.White.copy(alpha = 0.18f) else colors.line,
+                shape,
+            ),
+    ) {
+        val current = bitmap
+        if (current != null && !current.isRecycled) {
+            Image(
+                bitmap = current.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
+
+/** 封面（填满父容器，用于卡片网格 1:1 封面）。 */
+@Composable
+private fun DiscoverCoverFill(
+    url: String,
     colors: RhineColors,
     coverCache: LruCache<String, Bitmap>,
     loadCover: suspend (String) -> Bitmap?,
@@ -1103,19 +1325,8 @@ private fun DiscoverCover(
     }
     Box(
         modifier = Modifier
-            .size(size)
-            .then(
-                if (colors.isGlass) {
-                    Modifier
-                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
-                        .background(colors.raised)
-                        .border(0.7.dp, Color.White.copy(alpha = 0.18f), androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
-                } else {
-                    Modifier
-                        .background(colors.raised)
-                        .border(0.7.dp, colors.line)
-                },
-            ),
+            .fillMaxSize()
+            .background(colors.raised),
     ) {
         val current = bitmap
         if (current != null && !current.isRecycled) {

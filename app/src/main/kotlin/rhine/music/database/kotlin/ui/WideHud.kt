@@ -221,12 +221,14 @@ fun WideActionButton(
         return
     }
     val fg = if (primary) colors.paper else colors.ink
+    val shape = RoundedCornerShape((10f * u).dp)
     Box(
         modifier = Modifier
             .offset((x * u).dp, (y * u).dp)
             .size((w * u).dp, (h * u).dp)
-            .background(if (primary) colors.ink else colors.surface)
-            .then(if (primary) Modifier else Modifier.border((0.8f * u).dp, colors.line))
+            .clip(shape)
+            .background(if (primary) colors.ink else colors.surface, shape)
+            .then(if (primary) Modifier else Modifier.border((0.8f * u).dp, colors.line, shape))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -420,9 +422,10 @@ fun WideArchiveHud(
             align = TextAlign.End,
         )
         // 右上导航
-        WideFlatButton("发现音乐 ↗", x, 118f, 184f, 54f, 20f, colors, fonts, u) { onOpenNavTab(MainNavTab.DISCOVER) }
-        WideFlatButton("音乐检索 /", x + 210f, 118f, 184f, 54f, 20f, colors, fonts, u) { onOpenNavTab(MainNavTab.SEARCH) }
-        WideFlatButton("设置", x + 420f, 118f, 120f, 54f, 20f, colors, fonts, u) { onOpenNavTab(MainNavTab.SETTINGS) }
+        WideFlatButton("我的", x, 118f, 92f, 54f, 18f, colors, fonts, u) { onOpenNavTab(MainNavTab.MINE) }
+        WideFlatButton("发现音乐 ↗", x + 106f, 118f, 166f, 54f, 18f, colors, fonts, u) { onOpenNavTab(MainNavTab.DISCOVER) }
+        WideFlatButton("音乐检索 /", x + 286f, 118f, 158f, 54f, 18f, colors, fonts, u) { onOpenNavTab(MainNavTab.SEARCH) }
+        WideFlatButton("设置", x + 458f, 118f, 96f, 54f, 18f, colors, fonts, u) { onOpenNavTab(MainNavTab.SETTINGS) }
         // 右栏内容：当前曲目标题 / 信息 / 详情入口（歌词页只保留品牌 / 导航 / 页脚）
         if (!chromeOnly) {
         WideText("MUSIC DATABASE / $activeTabTitle", x, 471f, 12f, colors.muted, fonts, u, width = W - x - 59f, tracking = 0.6f)
@@ -528,12 +531,14 @@ private fun WideOverviewChoice(
     val accent = overviewAccent(colors)
     val lineCol = if (checked) (if (colors.isGlass) accent.copy(alpha = 0.85f) else ink) else ink.copy(alpha = 0.65f)
     val bgAlpha = if (checked) (if (colors.isGlass) 0.42f else 0.56f) else (if (colors.isGlass) 0.24f else 0.30f)
+    val chipShape = RoundedCornerShape((8f * u).dp)
     Box(
         modifier = Modifier
             .offset((x * u).dp, (y * u).dp)
             .size((w * u).dp, (h * u).dp)
-            .background(colors.paper.copy(alpha = bgAlpha))
-            .border((1.4f * u).dp, lineCol)
+            .clip(chipShape)
+            .background(colors.paper.copy(alpha = bgAlpha), chipShape)
+            .border((1.4f * u).dp, lineCol, chipShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -747,7 +752,7 @@ private fun PortraitOverviewHud(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
+                .rhineStatusBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 14.dp),
         ) {
             Row(
@@ -927,12 +932,14 @@ private fun PortraitOverviewFilterChip(
     val glass = colors.isGlass
     val lineCol = if (checked) (if (glass) accent.copy(alpha = 0.85f) else ink) else ink.copy(alpha = 0.62f)
     val bgAlpha = if (checked) (if (glass) 0.44f else 0.56f) else (if (glass) 0.24f else 0.30f)
+    val chipShape = RoundedCornerShape(8.dp)
     Box(
         modifier = Modifier
             .width(66.dp)
             .height(34.dp)
-            .background(colors.paper.copy(alpha = bgAlpha))
-            .border(1.2.dp, lineCol)
+            .clip(chipShape)
+            .background(colors.paper.copy(alpha = bgAlpha), chipShape)
+            .border(1.2.dp, lineCol, chipShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -1722,7 +1729,11 @@ fun WideModalBox(
                         borderWidth = (1.2f * u).dp,
                     )
                 } else {
-                    Modifier.background(colors.surface).border((0.8f * u).dp, colors.line)
+                    val modalShape = RoundedCornerShape((16f * u).dp)
+                    Modifier
+                        .clip(modalShape)
+                        .background(colors.surface, modalShape)
+                        .border((0.8f * u).dp, colors.line, modalShape)
                 },
             )
             .clickable(

@@ -11,8 +11,12 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
@@ -42,6 +46,15 @@ import kotlin.math.sin
 
 /** 喜欢失败时心形图标闪烁用的红色。 */
 val RhineLikeFailRed = Color(0xFFE5484D)
+
+/**
+ * 始终保留物理状态栏高度（即使沉浸式退出动画或系统栏短暂隐藏期间也不归零），
+ * 避免 Android 12–15 从歌词/详情沉浸态返回时顶栏与状态栏重叠。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun Modifier.rhineStatusBarsPadding(): Modifier =
+    this.windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)
 
 /** 界面整体缩放倍率：dp 尺寸走 LocalDensity，393 设计稿的 unit 再乘这个值。 */
 val LocalUiScale = staticCompositionLocalOf { 1f }
@@ -179,6 +192,7 @@ fun buildArchiveTabs(settings: RhineAppSettings, revealCurrentPlaylist: Boolean 
 
 enum class MainNavTab(val zh: String, val en: String) {
     ARCHIVE("资料库", "ARCHIVE"),
+    MINE("我的", "MINE"),
     DISCOVER("发现", "DISCOVER"),
     SEARCH("搜索", "SEARCH"),
     SETTINGS("设置", "SETTINGS"),

@@ -84,6 +84,39 @@ class UpdateCheckerTest {
     }
 
     @Test
+    fun `parseGitHubReleaseJson accepts shortened release apk filename`() {
+        val digestHex = "9212c75c536784b0118e46fc2785bfc47e355e9c05b0552292db97857b304731"
+        val json = """
+            {
+              "tag_name": "V4.7",
+              "name": "RMDKOTLIN V4.7",
+              "draft": false,
+              "published_at": "2026-12-30T12:15:00Z",
+              "html_url": "https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases/tag/V4.7",
+              "body": "精简安装包文件名",
+              "assets": [
+                {
+                  "name": "RMDKOTLIN-V4.7.apk",
+                  "size": 30854161,
+                  "digest": "sha256:$digestHex",
+                  "browser_download_url": "https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases/download/V4.7/RMDKOTLIN-V4.7.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+        val info = UpdateChecker.parseGitHubReleaseJson(json)
+        assertNotNull(info)
+        assertEquals("V4.7", info!!.tagName)
+        assertEquals("RMDKOTLIN-V4.7.apk", info.apkAssetName)
+        assertEquals(30854161L, info.apkSizeBytes)
+        assertEquals(digestHex, info.expectedSha256)
+        assertEquals(
+            "https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases/download/V4.7/RMDKOTLIN-V4.7.apk",
+            info.apkDownloadUrl,
+        )
+    }
+
+    @Test
     fun `buildDownloadCandidates adds mirrors only for github urls when enabled`() {
         val gh = "https://github.com/owner/repo/releases/download/V4.2/app.apk"
         val withMirrors = UpdateChecker.buildDownloadCandidates(gh, useMirrorFallback = true)

@@ -5,8 +5,15 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import rhine.music.database.kotlin.protocol.KugouApiClient
 import rhine.music.database.kotlin.protocol.LyricDocument
+import rhine.music.database.kotlin.protocol.LyricLine
 import rhine.music.database.kotlin.protocol.LyricsParser
+import rhine.music.database.kotlin.ui.charHighlightFraction
+import rhine.music.database.kotlin.ui.synthesizeFallbackWords
+import java.io.ByteArrayOutputStream
+import java.util.Base64
+import java.util.zip.Deflater
 
 /**
  * 歌词解析器单元测试（不触网）。
@@ -174,5 +181,77 @@ class LyricsParserTest {
         assertEquals(0, LyricDocument.EMPTY.lines.size)
         assertFalse(LyricDocument.EMPTY.hasTranslation)
         assertFalse(LyricDocument.EMPTY.hasWordTiming)
+    }
+
+    @Test
+    fun parseKrcConvertsRelativeWordOffsetsToAbsoluteMs() {
+        val raw = "[36160,2986]<0,406,0>童<406,507,0>年<913,406,0>的<1319,861,0>荡"
+        val lines = LyricsParser.parseKrc(raw)
+        assertEquals(1, lines.size)
+        assertEquals(36_160L, lines[0].timeMs)
+        assertEquals("童年的荡", lines[0].text)
+        assertEquals(4, lines[0].words.size)
+        assertEquals(36_160L, lines[0].words[0].startMs)
+        assertEquals(36_566L, lines[0].words[0].endMs)
+        assertEquals(36_566L, lines[0].words[1].startMs)
+        assertEquals(37_073L, lines[0].words[1].endMs)
+        assertEquals(37_479L, lines[0].words[3].startMs)
+        assertEquals(38_340L, lines[0].words[3].endMs)
+    }
+
+    @Test
+    fun parseYrcTrimsLineAndWordsConsistently() {
+        val raw = "[1000,2000](1000,200,0)  你(1200,300,0)好  "
+        val lines = LyricsParser.parseYrc(raw)
+        assertEquals(1, lines.size)
+        assertEquals("你好", lines[0].text)
+        assertEquals(lines[0].text, lines[0].words.joinToString("") { it.text })
+    }
+
+    @Test
+    fun decodeKrcPayloadDecryptsKrc1XorAndZlib() {
+        val key = intArrayOf(64, 71, 97, 119, 94, 50, 116, 71, 81, 54, 49, 45, 206, 210, 110, 105)
+        val plain = "[1000,1200]<0,400,0>你<400,800,0>好\n".toByteArray(Charsets.UTF_8)
+        val deflater = Deflater()
+        deflater.setInput(plain)
+        deflater.finish()
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(256)
+        while (!deflater.finished()) {
+            val n = deflater.deflate(buf)
+            if (n == 0) break
+            out.write(buf, 0, n)
+        }
+        deflater.end()
+        val compressed = out.toByteArray()
+        val payload = ByteArray(4 + compressed.size)
+        payload[0] = 'k'.code.toByte()
+        payload[1] = 'r'.code.toByte()
+        payload[2] = 'c'.code.toByte()
+        payload[3] = '1'.code.toByte()
+        for (i in compressed.indices) {
+            payload[4 + i] = (compressed[i].toInt() xor key[i % key.size]).toByte()
+        }
+        val decoded = KugouApiClient.decodeKrcPayload(Base64.getEncoder().encodeToString(payload))
+        assertTrue(decoded.contains("<0,400,0>你"))
+        val parsed = LyricsParser.parseKrc(decoded)
+        assertEquals(1, parsed.size)
+        assertEquals(1000L, parsed[0].words[0].startMs)
+        assertEquals(1400L, parsed[0].words[1].startMs)
+    }
+
+    @Test
+    fun synthesizeFallbackWordsAndCharFractionProduceSmoothSweep() {
+        val line = LyricLine(timeMs = 10_000L, text = "你好 Hello", endMs = 14_000L)
+        val words = synthesizeFallbackWords(line)
+        assertTrue(words.isNotEmpty())
+        assertEquals(line.text, words.joinToString("") { it.text })
+        assertEquals(10_000L, words.first().startMs)
+        assertTrue(words.last().endMs <= 14_000L)
+        assertEquals(0f, charHighlightFraction(9_900L, 10_000L, 10_400L, 0, 2), 0.001f)
+        assertEquals(0.5f, charHighlightFraction(10_100L, 10_000L, 10_400L, 0, 2), 0.001f)
+        assertEquals(1f, charHighlightFraction(10_250L, 10_000L, 10_400L, 0, 2), 0.001f)
+        assertEquals(0.25f, charHighlightFraction(10_250L, 10_000L, 10_400L, 1, 2), 0.001f)
+        assertEquals(1f, charHighlightFraction(10_000L, 10_000L, 10_000L, 0, 1), 0.001f)
     }
 }

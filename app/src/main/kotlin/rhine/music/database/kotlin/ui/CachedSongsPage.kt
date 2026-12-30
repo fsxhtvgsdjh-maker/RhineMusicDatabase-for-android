@@ -1,7 +1,6 @@
 package rhine.music.database.kotlin.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -69,7 +68,7 @@ fun CachedSongsPage(
         modifier = modifier
             .fillMaxSize()
             .then(if (colors.isGlass) Modifier.glassBackdrop(colors) else Modifier.background(colors.paper.copy(alpha = 0.96f)))
-            .statusBarsPadding()
+            .rhineStatusBarsPadding()
             .navigationBarsPadding(),
     ) {
         Row(
@@ -113,8 +112,7 @@ fun CachedSongsPage(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .background(colors.surface)
-                    .border(0.7.dp, colors.line)
+                    .glassCard(colors, cornerRadius = 10.dp, opacity = 0.54f)
                     .clickable(enabled = doneCount > 0, onClick = onPlayAll)
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -131,8 +129,7 @@ fun CachedSongsPage(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .background(colors.surface)
-                    .border(0.7.dp, colors.line)
+                    .glassCard(colors, cornerRadius = 10.dp, opacity = 0.54f)
                     .clickable(enabled = doneCount > 0 && !exporting, onClick = onExportAll)
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -147,8 +144,7 @@ fun CachedSongsPage(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .background(colors.surface)
-                    .border(0.7.dp, colors.line)
+                    .glassCard(colors, cornerRadius = 10.dp, opacity = 0.54f)
                     .clickable(enabled = doneCount > 0, onClick = onClearAll)
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,

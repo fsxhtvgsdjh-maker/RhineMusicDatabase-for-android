@@ -62,7 +62,7 @@ fun ArtistOverlay(
         modifier = modifier
             .fillMaxSize()
             .then(if (colors.isGlass) Modifier.glassBackdrop(colors) else Modifier.background(colors.paper.copy(alpha = 0.96f)))
-            .statusBarsPadding()
+            .rhineStatusBarsPadding()
             .navigationBarsPadding(),
     ) {
         Row(
@@ -227,7 +227,7 @@ fun AlbumOverlay(
         modifier = modifier
             .fillMaxSize()
             .then(if (colors.isGlass) Modifier.glassBackdrop(colors) else Modifier.background(colors.paper.copy(alpha = 0.96f)))
-            .statusBarsPadding()
+            .rhineStatusBarsPadding()
             .navigationBarsPadding(),
     ) {
         Row(

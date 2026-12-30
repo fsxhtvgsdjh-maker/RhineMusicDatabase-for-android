@@ -89,7 +89,7 @@ object UpdateChecker {
         if (fromApi != null) return@withContext fromApi
 
         val atom = fetchLatestRelease(repo) ?: return@withContext null
-        val assetName = "RMDKOTLIN.${atom.tagName}-android-arm64-v8a-signed.apk"
+        val assetName = "RMDKOTLIN-${atom.tagName}.apk"
         atom.copy(
             apkAssetName = assetName,
             apkDownloadUrl = "https://github.com/$repo/releases/download/${atom.tagName}/$assetName",

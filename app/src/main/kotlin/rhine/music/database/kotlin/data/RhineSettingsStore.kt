@@ -71,15 +71,16 @@ data class RhineAppSettings(
     val showAlbumsTab: Boolean = true,
     /** 搜索栏内容：搜索结果 / 当前歌单 / 隐藏。 */
     val searchSlotMode: ArchiveSearchSlotMode = ArchiveSearchSlotMode.SEARCH,
-    /** 进入歌单/专辑目录时自动打开「选择专辑」俯瞰（关闭则停留在目录列表）。 */
-    val autoCollectionOverview: Boolean = true,
-    val themeMode: ThemeMode = ThemeMode.DARK,
+    /** 进入歌单/专辑目录时自动打开「选择专辑」俯瞰（默认关闭，避免发现页切换标签时意外跳出 3D 俯瞰）。 */
+    val autoCollectionOverview: Boolean = false,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
     /** 归档 3D 场景主题（莱茵 / 透明）；与 themeMode 相互独立。 */
     val archiveTheme: ArchiveTheme = ArchiveTheme.RHINE,
     /** 透明主题 CD 盒透明度（百分比）：数值越高盒体越通透，60 为默认观感。 */
     val glassBoxTransparencyPercent: Int = 60,
-    val isDark: Boolean = true,
-    val archiveMaskPercent: Int = 50,
+    val isDark: Boolean = false,
+    /** 右侧画面遮罩（对齐上游默认 0 · 关闭，不压暗 3D 资料库右侧画面）。 */
+    val archiveMaskPercent: Int = 0,
     val startupAnimation: Boolean = true,
     /** 开屏动画版本：默认完整版（约 22 秒，对齐上游 v2.3.25），可选简短版（约 3 秒）。 */
     val bootAnimationStyle: BootAnimationStyle = BootAnimationStyle.FULL,
@@ -98,7 +99,7 @@ data class RhineAppSettings(
     val cdDetailScope: CdDetailScope = CdDetailScope.EXTENDED,
     val motionMode: MotionMode = MotionMode.FULL,
     val animationSpeed: AnimationSpeed = AnimationSpeed.FASTEST,
-    val cdRotationSpeed: AnimationSpeed = AnimationSpeed.HALF,
+    val cdRotationSpeed: AnimationSpeed = AnimationSpeed.NORMAL,
     val discRotation: Boolean = true,
     val showPerformanceHud: Boolean = false,
     /** 渲染剖析：每段绘制后 glFinish 计时并输出到 logcat（会拖慢帧率，仅测量用）。 */
@@ -111,6 +112,8 @@ data class RhineAppSettings(
     val volume: Float = 1f,
     val lyricsTranslation: Boolean = true,
     val lyricsWordHighlight: Boolean = true,
+    /** 在 3D 资料库中隐藏的歌单/专辑 key（格式：`平台:pl|album:id`）。 */
+    val hiddenArchiveCollections: Set<String> = emptySet(),
 ) {
     fun credentialFor(platform: MusicPlatform): String = when (platform) {
         MusicPlatform.NETEASE -> neteaseCookie
@@ -146,6 +149,8 @@ data class RhineAppSettings(
         bodianCookie = bodianCookie,
         songCacheLimitMb = songCacheLimitMb,
         checkUpdateOnStartup = checkUpdateOnStartup,
+        volume = volume,
+        hiddenArchiveCollections = hiddenArchiveCollections,
         // 恢复默认只重置画面设置，不重新触发「首次启动自动检测」。
         autoPerformanceTuned = true,
     )
@@ -165,12 +170,12 @@ class RhineSettingsStore(context: Context) {
         val nick = prefs.getString(KEY_NICKNAME, "").orEmpty()
         val avatar = prefs.getString(KEY_AVATAR, "").orEmpty()
         val account = if (uid > 0L) NeteaseAccount(uid, nick, avatar) else null
-        val legacyDark = prefs.getBoolean(KEY_DARK, true)
         val storedThemeMode = prefs.getString(KEY_THEME_MODE, null)
-        val themeMode = if (storedThemeMode != null) {
-            ThemeMode.fromId(storedThemeMode)
-        } else {
-            if (legacyDark) ThemeMode.DARK else ThemeMode.LIGHT
+        val legacyDark = prefs.getBoolean(KEY_DARK, false)
+        val themeMode = when {
+            storedThemeMode != null -> ThemeMode.fromId(storedThemeMode)
+            prefs.contains(KEY_DARK) -> if (legacyDark) ThemeMode.DARK else ThemeMode.LIGHT
+            else -> ThemeMode.SYSTEM
         }
 
         return RhineAppSettings(
@@ -202,7 +207,7 @@ class RhineSettingsStore(context: Context) {
             lane2Mode = ArchiveLane2Mode.fromId(prefs.getString(KEY_LANE2, ArchiveLane2Mode.DAILY.id)),
             lane3Mode = ArchiveLane3Mode.fromId(prefs.getString(KEY_LANE3, ArchiveLane3Mode.RADAR.id)),
             showAlbumsTab = prefs.getBoolean(KEY_SHOW_ALBUMS, true),
-            autoCollectionOverview = prefs.getBoolean(KEY_AUTO_COLLECTION_OVERVIEW, true),
+            autoCollectionOverview = prefs.getBoolean(KEY_AUTO_COLLECTION_OVERVIEW, false),
             // 旧版只存了「显示 / 隐藏」布尔值，首次读取时迁移到三态。
             searchSlotMode = prefs.getString(KEY_SEARCH_SLOT_MODE, null)?.let { ArchiveSearchSlotMode.fromId(it) }
                 ?: if (prefs.getBoolean(KEY_SHOW_SEARCH, true)) {
@@ -214,7 +219,7 @@ class RhineSettingsStore(context: Context) {
             archiveTheme = ArchiveTheme.fromId(prefs.getString(KEY_ARCHIVE_THEME, ArchiveTheme.RHINE.id)),
             glassBoxTransparencyPercent = prefs.getInt(KEY_GLASS_BOX_TRANSPARENCY, 60).coerceIn(0, 100),
             isDark = legacyDark,
-            archiveMaskPercent = prefs.getInt(KEY_ARCHIVE_MASK, 50).coerceIn(0, 100),
+            archiveMaskPercent = prefs.getInt(KEY_ARCHIVE_MASK, 0).coerceIn(0, 100),
             startupAnimation = prefs.getBoolean(KEY_STARTUP_ANIMATION, true),
             bootAnimationStyle = BootAnimationStyle.fromId(
                 prefs.getString(KEY_BOOT_ANIMATION_STYLE, BootAnimationStyle.FULL.id),
@@ -230,7 +235,7 @@ class RhineSettingsStore(context: Context) {
             cdDetailScope = CdDetailScope.fromId(prefs.getString(KEY_CD_DETAIL_SCOPE, CdDetailScope.EXTENDED.id)),
             motionMode = MotionMode.fromId(prefs.getString(KEY_MOTION_MODE, MotionMode.FULL.id)),
             animationSpeed = AnimationSpeed.fromId(prefs.getString(KEY_ANIMATION_SPEED, AnimationSpeed.FASTEST.id)),
-            cdRotationSpeed = AnimationSpeed.fromId(prefs.getString(KEY_CD_ROTATION_SPEED, AnimationSpeed.HALF.id)),
+            cdRotationSpeed = AnimationSpeed.fromId(prefs.getString(KEY_CD_ROTATION_SPEED, AnimationSpeed.NORMAL.id)),
             discRotation = prefs.getBoolean(KEY_DISC_ROTATION, true),
             showPerformanceHud = prefs.getBoolean(KEY_PERFORMANCE_HUD, false),
             renderProfiling = prefs.getBoolean(KEY_RENDER_PROFILING, false),
@@ -243,6 +248,9 @@ class RhineSettingsStore(context: Context) {
             volume = prefs.getFloat(KEY_VOLUME, 1f).coerceIn(0f, 1f),
             lyricsTranslation = prefs.getBoolean(KEY_LYRICS_TRANSLATION, true),
             lyricsWordHighlight = prefs.getBoolean(KEY_LYRICS_WORD_HIGHLIGHT, true),
+            hiddenArchiveCollections = prefs.getStringSet(KEY_HIDDEN_ARCHIVE_COLLECTIONS, emptySet())
+                ?.toSet()
+                .orEmpty(),
         )
     }
 
@@ -341,6 +349,7 @@ class RhineSettingsStore(context: Context) {
             .putFloat(KEY_VOLUME, settings.volume)
             .putBoolean(KEY_LYRICS_TRANSLATION, settings.lyricsTranslation)
             .putBoolean(KEY_LYRICS_WORD_HIGHLIGHT, settings.lyricsWordHighlight)
+            .putStringSet(KEY_HIDDEN_ARCHIVE_COLLECTIONS, settings.hiddenArchiveCollections.toSet())
             .apply()
     }
 
@@ -440,6 +449,7 @@ class RhineSettingsStore(context: Context) {
         private const val KEY_VOLUME = "volume"
         private const val KEY_LYRICS_TRANSLATION = "lyrics_translation"
         private const val KEY_LYRICS_WORD_HIGHLIGHT = "lyrics_word_highlight"
+        private const val KEY_HIDDEN_ARCHIVE_COLLECTIONS = "hidden_archive_collections"
 
         fun loadAutoRotate(context: Context): Boolean =
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -480,16 +490,16 @@ class RhineSettingsStore(context: Context) {
                 roomSize = prefs.getFloat(KEY_DSP_ROOM_SIZE, 0.55f).coerceIn(0f, 1f),
                 feedback = prefs.getFloat(KEY_DSP_FEEDBACK, 0.35f).coerceIn(0f, 0.95f),
                 compressor = prefs.getBoolean(KEY_DSP_COMPRESSOR, false),
-                thresholdDb = prefs.getFloat(KEY_DSP_THRESHOLD, -18f).coerceIn(-36f, 0f),
-                ratio = prefs.getFloat(KEY_DSP_RATIO, 3f).coerceIn(1f, 12f),
+                thresholdDb = prefs.getFloat(KEY_DSP_THRESHOLD, -18f).coerceIn(-48f, 0f),
+                ratio = prefs.getFloat(KEY_DSP_RATIO, 3f).coerceIn(1f, 20f),
                 attackMs = prefs.getFloat(KEY_DSP_ATTACK, 12f).coerceIn(1f, 100f),
                 releaseMs = prefs.getFloat(KEY_DSP_RELEASE, 140f).coerceIn(20f, 500f),
-                makeupDb = prefs.getFloat(KEY_DSP_MAKEUP, 0f).coerceIn(-20f, 20f),
+                makeupDb = prefs.getFloat(KEY_DSP_MAKEUP, 0f).coerceIn(-20f, 24f),
                 limiter = prefs.getBoolean(KEY_DSP_LIMITER, false),
                 antiClipping = prefs.getBoolean(KEY_DSP_ANTI_CLIP, false),
                 inputDb = prefs.getFloat(KEY_DSP_INPUT_DB, 0f).coerceIn(0f, 12f),
-                ceilingDb = prefs.getFloat(KEY_DSP_CEILING_DB, -0.8f).coerceIn(-12f, -0.1f),
-                recoveryMs = prefs.getFloat(KEY_DSP_RECOVERY_MS, 80f).coerceIn(20f, 300f),
+                ceilingDb = prefs.getFloat(KEY_DSP_CEILING_DB, -0.8f).coerceIn(-12f, 0f),
+                recoveryMs = prefs.getFloat(KEY_DSP_RECOVERY_MS, 80f).coerceIn(5f, 500f),
                 boostPercent = prefs.getInt(KEY_DSP_BOOST, 100).coerceIn(100, 200),
                 tuning432 = prefs.getBoolean(KEY_DSP_432, false),
                 fadeDurationMs = prefs.getInt(KEY_DSP_FADE_MS, 240).coerceIn(0, 1000),

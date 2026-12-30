@@ -108,7 +108,7 @@ fun ArchiveScreen(
                     Modifier
                 },
             )
-            .statusBarsPadding(),
+            .rhineStatusBarsPadding(),
     ) {
         Column(
             modifier = Modifier

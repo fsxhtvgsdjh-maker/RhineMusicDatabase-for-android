@@ -21,7 +21,20 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.zIndex
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -51,7 +64,9 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
+import rhine.music.database.kotlin.data.ScrollMemoryStore
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -302,7 +317,7 @@ fun BottomPlayerAndNav(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp)
+                                .padding(horizontal = 8.dp)
                                 .height(2.5.dp)
                                 .background(colors.amber)
                                 .align(Alignment.TopCenter),
@@ -316,15 +331,17 @@ fun BottomPlayerAndNav(
                             text = tab.zh,
                             color = if (selected) colors.ink else colors.muted,
                             fontFamily = if (selected) fonts.bold else fonts.regular,
-                            fontSize = 13.5.sp,
+                            fontSize = 12.sp,
+                            maxLines = 1,
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
                             text = tab.en,
                             color = colors.muted,
                             fontFamily = fonts.regular,
-                            fontSize = 8.sp,
-                            letterSpacing = 0.5.sp,
+                            fontSize = 7.2.sp,
+                            letterSpacing = 0.3.sp,
+                            maxLines = 1,
                         )
                     }
                 }
@@ -531,13 +548,13 @@ private fun GlassBottomPlayerAndNav(
                     contentAlignment = Alignment.Center,
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        GlassTabIcon(tab = tab, color = fg, iconSize = 20.dp)
-                        Spacer(Modifier.height(3.dp))
+                        GlassTabIcon(tab = tab, color = fg, iconSize = 19.dp)
+                        Spacer(Modifier.height(2.dp))
                         Text(
                             text = tab.zh,
                             color = fg,
                             fontFamily = if (selected) fonts.demibold else fonts.regular,
-                            fontSize = 10.5.sp,
+                            fontSize = 9.8.sp,
                             maxLines = 1,
                         )
                     }
@@ -560,7 +577,7 @@ private fun TerminalPageHeader(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (colors.isGlass) Modifier else Modifier.background(colors.paper))
-            .statusBarsPadding()
+            .rhineStatusBarsPadding()
             .padding(horizontal = 20.dp),
     ) {
         Spacer(Modifier.height(10.dp))
@@ -605,7 +622,7 @@ private fun TerminalPageHeader(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 modifier = Modifier
-                    .then(if (colors.isGlass) Modifier.clip(RoundedCornerShape(6.dp)) else Modifier)
+                    .clip(RoundedCornerShape(if (colors.isGlass) 6.dp else 4.dp))
                     .background(colors.amber)
                     .padding(horizontal = 10.dp, vertical = 2.dp),
             ) {
@@ -657,7 +674,7 @@ private fun TerminalSectionHeader(
                         if (colors.isGlass) {
                             Modifier.clip(RoundedCornerShape(6.dp)).background(colors.amber.copy(alpha = 0.22f))
                         } else {
-                            Modifier.background(colors.ink)
+                            Modifier.clip(RoundedCornerShape(4.dp)).background(colors.ink)
                         },
                     )
                     .padding(horizontal = 8.dp, vertical = 2.dp),
@@ -1096,8 +1113,7 @@ private fun SettingLinkRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp)
-            .background(colors.surface)
-            .border(0.6.dp, colors.line)
+            .glassCard(colors, cornerRadius = 10.dp, opacity = 0.52f)
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1189,6 +1205,31 @@ data class SettingsCallbacks(
     val onInstallProjectUpdate: () -> Unit = {},
 )
 
+/**
+ * 竖屏搜索浏览分类卡片模型（对齐上游 78182d0 / aa2b0cc）。
+ */
+data class SearchBrowseCategory(
+    val id: String,
+    val name: String,
+    val subtitle: String,
+    val accentHex: Long,
+    val coverUrl: String = "",
+    val isPodcast: Boolean = false,
+)
+
+/** 分类配图去重：保证两张分类卡不显示相同的封面 URL，重复项置空改用配色占位。 */
+fun deduplicateCategoryCovers(categories: List<SearchBrowseCategory>): List<SearchBrowseCategory> {
+    val seen = HashSet<String>()
+    return categories.map { cat ->
+        val clean = cat.coverUrl.trim()
+        if (clean.isEmpty() || seen.add(clean)) {
+            cat
+        } else {
+            cat.copy(coverUrl = "")
+        }
+    }
+}
+
 @Composable
 fun SearchScreen(
     colors: RhineColors,
@@ -1223,6 +1264,15 @@ fun SearchScreen(
     /** 已手动缓存的曲目身份键（platform:id）。 */
     cachedKeys: Set<String> = emptySet(),
     onCacheTrack: (MusicTrack) -> Unit = {},
+    /** 搜索空态浏览：唱片榜单、双列分类索引、歌单与播客分段（#4）。 */
+    browseCharts: List<DiscoverEntry> = emptyList(),
+    browseCategories: List<SearchBrowseCategory> = emptyList(),
+    activeBrowseCategory: SearchBrowseCategory? = null,
+    browseCategoryPlaylists: List<DiscoverEntry> = emptyList(),
+    browseCategoryPodcasts: List<DiscoverEntry> = emptyList(),
+    browseLoading: Boolean = false,
+    onSelectBrowseCategory: (SearchBrowseCategory?) -> Unit = {},
+    scrollMemoryKey: String = "",
     wideModal: WideModalInfo? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -1249,7 +1299,7 @@ fun SearchScreen(
             colors = colors,
             fonts = fonts,
             pageTitle = "搜索",
-            badgeIndex = "02",
+            badgeIndex = "03",
             badgeSubtitle = "SEARCH / ${platform.displayName}",
         )
 
@@ -1352,7 +1402,26 @@ fun SearchScreen(
         suggestions = runCatching { suggest(query) }.getOrDefault(emptyList())
     }
 
+    val listMemKey = if (scrollMemoryKey.isNotBlank()) "$scrollMemoryKey:${searchType.name}:${query.trim()}" else ""
+    val restoredPos = remember(listMemKey) { ScrollMemoryStore.restore(listMemKey) }
+    val searchListState = rememberLazyListState(
+        initialFirstVisibleItemIndex = restoredPos.first,
+        initialFirstVisibleItemScrollOffset = restoredPos.second,
+    )
+    DisposableEffect(listMemKey) {
+        onDispose {
+            if (listMemKey.isNotBlank()) {
+                ScrollMemoryStore.save(
+                    listMemKey,
+                    searchListState.firstVisibleItemIndex,
+                    searchListState.firstVisibleItemScrollOffset,
+                )
+            }
+        }
+    }
+
         LazyColumn(
+            state = searchListState,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
@@ -1450,24 +1519,245 @@ fun SearchScreen(
                         }
                     }
                 }
-                item {
-                    TerminalSectionHeader(
-                        colors = colors,
-                        fonts = fonts,
-                        num = "01",
-                        zhTitle = if (multiType) "当前曲库" else "${platform.displayName} 全部档案",
-                        enTitle = "CATALOG / ${fallbackTracks.size}",
-                    )
-                }
-                itemsIndexed(fallbackTracks.take(40)) { index, track ->
-                    SearchResultRow(
-                        colors = colors,
-                        fonts = fonts,
-                        index = index + 1,
-                        title = track.title,
-                        subtitle = "${track.artist} · ${track.album.ifBlank { platform.displayName }}",
-                        onClick = { onPlayTrack(track) },
-                    )
+                if (activeBrowseCategory != null) {
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "← 返回分类索引",
+                                color = colors.amber,
+                                fontFamily = fonts.demibold,
+                                fontSize = 11.5.sp,
+                                modifier = Modifier
+                                    .clickable { onSelectBrowseCategory(null) }
+                                    .padding(vertical = 4.dp),
+                            )
+                            Text(
+                                text = activeBrowseCategory.name,
+                                color = colors.ink,
+                                fontFamily = fonts.bold,
+                                fontSize = 13.sp,
+                            )
+                        }
+                    }
+                    if (browseLoading) {
+                        item {
+                            Text(
+                                text = "正在载入分类内容…",
+                                color = colors.amber,
+                                fontFamily = fonts.regular,
+                                fontSize = 10.5.sp,
+                                modifier = Modifier.padding(vertical = 10.dp),
+                            )
+                        }
+                    }
+                    if (browseCategoryPlaylists.isNotEmpty()) {
+                        item {
+                            TerminalSectionHeader(
+                                colors = colors,
+                                fonts = fonts,
+                                num = "01",
+                                zhTitle = "精选歌单",
+                                enTitle = "PLAYLISTS / ${browseCategoryPlaylists.size}",
+                            )
+                        }
+                        itemsIndexed(browseCategoryPlaylists, key = { idx, e -> "bcp:$idx:${e.key}" }) { index, entry ->
+                            SearchResultRow(
+                                colors = colors,
+                                fonts = fonts,
+                                index = index + 1,
+                                title = entry.title,
+                                subtitle = entry.artist,
+                                onClick = { entry.playlist?.let(onOpenPlaylist) },
+                            )
+                        }
+                    }
+                    if (browseCategoryPodcasts.isNotEmpty()) {
+                        item {
+                            TerminalSectionHeader(
+                                colors = colors,
+                                fonts = fonts,
+                                num = "02",
+                                zhTitle = "播客与电台",
+                                enTitle = "PODCASTS / ${browseCategoryPodcasts.size}",
+                            )
+                        }
+                        itemsIndexed(browseCategoryPodcasts, key = { idx, e -> "bcpod:$idx:${e.key}" }) { index, entry ->
+                            SearchResultRow(
+                                colors = colors,
+                                fonts = fonts,
+                                index = index + 1,
+                                title = entry.title,
+                                subtitle = entry.artist,
+                                onClick = { entry.playlist?.let(onOpenPlaylist) },
+                            )
+                        }
+                    }
+                    if (!browseLoading && browseCategoryPlaylists.isEmpty() && browseCategoryPodcasts.isEmpty()) {
+                        item {
+                            Text(
+                                text = "该分类暂无内容，试试直接搜索关键词",
+                                color = colors.muted,
+                                fontFamily = fonts.regular,
+                                fontSize = 11.5.sp,
+                                modifier = Modifier.padding(vertical = 16.dp),
+                            )
+                        }
+                    }
+                } else {
+                    if (browseCharts.isNotEmpty()) {
+                        item {
+                            TerminalSectionHeader(
+                                colors = colors,
+                                fonts = fonts,
+                                num = "01",
+                                zhTitle = "唱片榜单",
+                                enTitle = "CHARTS / ${browseCharts.size}",
+                            )
+                        }
+                        item {
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(bottom = 8.dp),
+                            ) {
+                                items(browseCharts.take(12), key = { "chart:${it.key}" }) { entry ->
+                                    Column(
+                                        modifier = Modifier
+                                            .width(106.dp)
+                                            .clickable { entry.playlist?.let(onOpenPlaylist) },
+                                    ) {
+                                        CollectionCoverThumb(
+                                            url = entry.coverUrl,
+                                            colors = colors,
+                                            modifier = Modifier.size(106.dp),
+                                        )
+                                        Spacer(Modifier.height(5.dp))
+                                        Text(
+                                            text = entry.title,
+                                            color = colors.ink,
+                                            fontFamily = fonts.demibold,
+                                            fontSize = 11.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (entry.artist.isNotBlank()) {
+                                            Text(
+                                                text = entry.artist,
+                                                color = colors.muted,
+                                                fontFamily = fonts.regular,
+                                                fontSize = 9.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val dedupedCategories = deduplicateCategoryCovers(browseCategories)
+                    if (dedupedCategories.isNotEmpty()) {
+                        item {
+                            TerminalSectionHeader(
+                                colors = colors,
+                                fonts = fonts,
+                                num = if (browseCharts.isNotEmpty()) "02" else "01",
+                                zhTitle = "分类索引",
+                                enTitle = "CATEGORIES / ${dedupedCategories.size}",
+                            )
+                        }
+                        val rows = dedupedCategories.chunked(2)
+                        itemsIndexed(rows, key = { idx, _ -> "catrow:$idx" }) { _, pair ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                pair.forEach { cat ->
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(64.dp)
+                                            .glassCard(colors, cornerRadius = 12.dp, opacity = 0.56f)
+                                            .clickable { onSelectBrowseCategory(cat) },
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(4.dp)
+                                                .fillMaxHeight()
+                                                .background(Color(cat.accentHex)),
+                                        )
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(horizontal = 10.dp),
+                                        ) {
+                                            Text(
+                                                text = cat.name,
+                                                color = colors.ink,
+                                                fontFamily = fonts.demibold,
+                                                fontSize = 12.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = if (cat.isPodcast) "播客 · ${cat.subtitle}" else cat.subtitle,
+                                                color = colors.muted,
+                                                fontFamily = fonts.regular,
+                                                fontSize = 9.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        if (cat.coverUrl.isNotBlank()) {
+                                            CollectionCoverThumb(
+                                                url = cat.coverUrl,
+                                                colors = colors,
+                                                modifier = Modifier
+                                                    .padding(end = 6.dp)
+                                                    .size(44.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                if (pair.size == 1) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        TerminalSectionHeader(
+                            colors = colors,
+                            fonts = fonts,
+                            num = when {
+                                browseCharts.isNotEmpty() && dedupedCategories.isNotEmpty() -> "03"
+                                browseCharts.isNotEmpty() || dedupedCategories.isNotEmpty() -> "02"
+                                else -> "01"
+                            },
+                            zhTitle = if (multiType) "当前曲库" else "${platform.displayName} 全部档案",
+                            enTitle = "CATALOG / ${fallbackTracks.size}",
+                        )
+                    }
+                    itemsIndexed(fallbackTracks.take(40)) { index, track ->
+                        SearchResultRow(
+                            colors = colors,
+                            fonts = fonts,
+                            index = index + 1,
+                            title = track.title,
+                            subtitle = "${track.artist} · ${track.album.ifBlank { platform.displayName }}",
+                            onClick = { onPlayTrack(track) },
+                        )
+                    }
                 }
             } else if (current == null || current.itemCount == 0) {
                 item {
@@ -1770,6 +2060,7 @@ private fun SettingsCategoryRow(
             Box(
                 modifier = Modifier
                     .size(30.dp, 22.dp)
+                    .clip(RoundedCornerShape(6.dp))
                     .background(colors.surface),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1854,7 +2145,7 @@ fun SettingsScreen(
             colors = colors,
             fonts = fonts,
             pageTitle = "设置",
-            badgeIndex = "03",
+            badgeIndex = "04",
             badgeSubtitle = "SETTINGS / 终端配置",
         )
 
@@ -2661,7 +2952,7 @@ fun SettingsScreen(
                         colors = colors,
                         fonts = fonts,
                         title = "逐字高亮",
-                        subtitle = "音源返回逐字时间轴（YRC / KRC / QRC）时按字高亮",
+                        subtitle = "优先按逐字时间轴（YRC / KRC / QRC）逐字推进，普通 LRC 按句内节奏平滑高亮",
                         valueLabel = if (settings.lyricsWordHighlight) "开启" else "关闭",
                         options = listOf("开启", "关闭"),
                         selectedIndex = if (settings.lyricsWordHighlight) 0 else 1,
@@ -3247,14 +3538,18 @@ fun PerformanceHudCard(
 ) {
     Column(
         modifier = modifier
-            .statusBarsPadding()
+            .rhineStatusBarsPadding()
             .padding(top = 56.dp, end = 12.dp)
             .width(196.dp)
             .then(
                 if (colors.isGlass) {
                     Modifier.liquidGlass(RoundedCornerShape(14.dp), base = colors.paper, opacity = 0.72f, borderAlpha = 0.45f, accentBorder = true)
                 } else {
-                    Modifier.background(colors.paper.copy(alpha = 0.88f)).border(0.8.dp, colors.amber.copy(alpha = 0.7f))
+                    val hudShape = RoundedCornerShape(10.dp)
+                    Modifier
+                        .clip(hudShape)
+                        .background(colors.paper.copy(alpha = 0.88f), hudShape)
+                        .border(0.8.dp, colors.amber.copy(alpha = 0.7f), hudShape)
                 },
             )
             .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -3367,12 +3662,14 @@ fun PlatformPickerOverlay(
                         MusicPlatform.SIREN -> "Monster Siren 官网曲库直连（免费全量音轨）"
                         MusicPlatform.LOCAL -> "Android MediaStore 扫描 + 导入本地音频与内嵌封面"
                     }
+                    val rowShape = RoundedCornerShape(12.dp)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 4.dp)
-                            .background(if (selected) colors.amber.copy(alpha = 0.16f) else colors.raised)
-                            .border(0.7.dp, if (selected) colors.amber else colors.line)
+                            .clip(rowShape)
+                            .background(if (selected) colors.amber.copy(alpha = 0.16f) else colors.raised, rowShape)
+                            .border(0.7.dp, if (selected) colors.amber else colors.line, rowShape)
                             .clickable { onSelectPlatform(p) }
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -3428,11 +3725,13 @@ private fun LoginField(
     onValueChange: (String) -> Unit,
     mask: Boolean = false,
 ) {
+    val fieldShape = RoundedCornerShape(10.dp)
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.paper)
-            .border(0.7.dp, colors.line)
+            .clip(fieldShape)
+            .background(colors.paper, fieldShape)
+            .border(0.7.dp, colors.line, fieldShape)
             .padding(horizontal = 10.dp, vertical = 10.dp),
     ) {
         if (value.isEmpty()) {
@@ -3468,9 +3767,11 @@ private fun LoginActionButton(
     fonts: RhineFonts,
     onClick: () -> Unit,
 ) {
+    val btnShape = RoundedCornerShape(10.dp)
     Box(
         modifier = Modifier
-            .background(if (enabled) colors.amber else colors.line)
+            .clip(btnShape)
+            .background(if (enabled) colors.amber else colors.line, btnShape)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 10.dp),
     ) {
@@ -3539,8 +3840,7 @@ fun PlatformLoginOverlay(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 24.dp)
-                .background(colors.surface)
-                .border(0.8.dp, colors.line)
+                .glassCard(colors, cornerRadius = 18.dp, opacity = 0.84f)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -3584,11 +3884,13 @@ fun PlatformLoginOverlay(
                 Row(modifier = Modifier.fillMaxWidth()) {
                     modes.forEach { item ->
                         val selected = item == mode
+                        val modeShape = RoundedCornerShape(10.dp)
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .background(if (selected) colors.raised else colors.surface)
-                                .border(0.7.dp, if (selected) colors.amber else colors.line)
+                                .clip(modeShape)
+                                .background(if (selected) colors.raised else colors.surface, modeShape)
+                                .border(0.7.dp, if (selected) colors.amber else colors.line, modeShape)
                                 .clickable { mode = item }
                                 .padding(vertical = 9.dp),
                             contentAlignment = Alignment.Center,
@@ -3608,11 +3910,13 @@ fun PlatformLoginOverlay(
 
             when (mode) {
                 LoginMode.QR -> {
+                    val qrShape = RoundedCornerShape(12.dp)
                     Box(
                         modifier = Modifier
                             .size(188.dp)
-                            .background(colors.raised)
-                            .border(1.dp, colors.line)
+                            .clip(qrShape)
+                            .background(colors.raised, qrShape)
+                            .border(1.dp, colors.line, qrShape)
                             .clickable(onClick = onRefreshQr),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -3665,11 +3969,13 @@ fun PlatformLoginOverlay(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        val cookieShape = RoundedCornerShape(10.dp)
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .background(colors.paper)
-                                .border(0.7.dp, colors.line)
+                                .clip(cookieShape)
+                                .background(colors.paper, cookieShape)
+                                .border(0.7.dp, colors.line, cookieShape)
                                 .padding(horizontal = 10.dp, vertical = 10.dp),
                         ) {
                             if (cookieInput.isEmpty()) {
@@ -3788,6 +4094,7 @@ fun QueueOverlay(
     onCycleMode: () -> Unit,
     onJumpToTrack: (Int) -> Unit,
     onRemoveTrack: (Int) -> Unit,
+    onMoveTrack: (Int, Int) -> Unit = { _, _ -> },
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -3796,7 +4103,7 @@ fun QueueOverlay(
             .fillMaxSize()
             // 队列是全屏模态：莱茵用实底纸色，透明主题用深海蓝微光底幕（保持 3D 遮挡 0 FPS）。
             .glassBackdrop(colors)
-            .statusBarsPadding()
+            .rhineStatusBarsPadding()
             .navigationBarsPadding(),
     ) {
         Row(
@@ -3868,8 +4175,7 @@ fun QueueOverlay(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(colors.surface)
-                    .border(0.7.dp, colors.line)
+                    .glassCard(colors, cornerRadius = 12.dp, opacity = 0.56f)
                     .padding(14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
@@ -3892,9 +4198,11 @@ fun QueueOverlay(
                     )
                 }
                 Spacer(Modifier.width(10.dp))
+                val modeShape = RoundedCornerShape(8.dp)
                 Box(
                     modifier = Modifier
-                        .background(colors.raised)
+                        .clip(modeShape)
+                        .background(colors.raised, modeShape)
                         .clickable(onClick = onCycleMode)
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                 ) {
@@ -3910,24 +4218,138 @@ fun QueueOverlay(
 
         Spacer(Modifier.height(10.dp))
 
-        LazyColumn(
+        QueueListBody(
+            colors = colors,
+            fonts = fonts,
+            tracks = tracks,
+            selectedIdx = selectedIdx,
+            onJumpToTrack = onJumpToTrack,
+            onMoveTrack = onMoveTrack,
+            onRemoveTrack = onRemoveTrack,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp),
-        ) {
-            itemsIndexed(tracks) { index, track ->
-                val current = index == selectedIdx
+        )
+    }
+}
+
+/**
+ * 可复用的播放队列列表：支持真实行号高亮、右侧手柄拖动排序（含边缘自动滚动）以及左滑移除。
+ */
+@Composable
+fun QueueListBody(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    tracks: List<MusicTrack>,
+    selectedIdx: Int,
+    onJumpToTrack: (Int) -> Unit,
+    onMoveTrack: (Int, Int) -> Unit = { _, _ -> },
+    onRemoveTrack: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = (selectedIdx - 1).coerceAtLeast(0),
+    )
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val swipeRemoveThresholdPx = with(density) { 80.dp.toPx() }
+    val rowHeightEstimatePx = with(density) { 58.dp.toPx() }
+    val autoScrollEdgePx = with(density) { 56.dp.toPx() }
+
+    var draggingIdx by remember { mutableIntStateOf(-1) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    var viewportHeightPx by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(draggingIdx, dragOffsetY) {
+        if (draggingIdx < 0 || viewportHeightPx <= 0) return@LaunchedEffect
+        val itemInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == draggingIdx } ?: return@LaunchedEffect
+        val itemCenter = itemInfo.offset + itemInfo.size / 2f + dragOffsetY
+        val edgeSpeed = when {
+            itemCenter < autoScrollEdgePx -> -10f
+            itemCenter > viewportHeightPx - autoScrollEdgePx -> 10f
+            else -> 0f
+        }
+        if (edgeSpeed != 0f) {
+            listState.scrollBy(edgeSpeed)
+        }
+    }
+
+    LazyColumn(
+        state = listState,
+        modifier = modifier.onSizeChanged { viewportHeightPx = it.height },
+    ) {
+        itemsIndexed(tracks, key = { index, track -> "qrow:$index:${track.cacheKey}" }) { index, track ->
+            val current = index == selectedIdx
+            val isDragging = index == draggingIdx
+            var swipeOffsetX by remember(index, track.cacheKey) { mutableFloatStateOf(0f) }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .zIndex(if (isDragging) 2f else 0f)
+                    .graphicsLayer {
+                        translationY = if (isDragging) dragOffsetY else 0f
+                        shadowElevation = if (isDragging) 8f else 0f
+                    },
+            ) {
+                if (!current && swipeOffsetX < -2f) {
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(Color(0xFFB33A2B).copy(alpha = ((-swipeOffsetX) / swipeRemoveThresholdPx).coerceIn(0.25f, 0.9f))),
+                        contentAlignment = Alignment.CenterEnd,
+                    ) {
+                        Text(
+                            text = if (swipeOffsetX <= -swipeRemoveThresholdPx) "松手移除" else "左滑移除",
+                            color = Color.White,
+                            fontFamily = fonts.demibold,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(end = 16.dp),
+                        )
+                    }
+                }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(if (current) colors.amber.copy(alpha = 0.12f) else colors.paper)
+                        .graphicsLayer { translationX = if (current) 0f else swipeOffsetX }
+                        .background(
+                            when {
+                                isDragging -> colors.raised
+                                current -> colors.amber.copy(alpha = 0.14f)
+                                else -> Color.Transparent
+                            },
+                        )
+                        .then(
+                            if (!current) {
+                                Modifier.pointerInput(index, track.cacheKey, tracks.size) {
+                                    detectHorizontalDragGestures(
+                                        onDragEnd = {
+                                            if (swipeOffsetX <= -swipeRemoveThresholdPx) {
+                                                onRemoveTrack(index)
+                                            }
+                                            swipeOffsetX = 0f
+                                        },
+                                        onDragCancel = { swipeOffsetX = 0f },
+                                        onHorizontalDrag = { change, dragAmount ->
+                                            val next = (swipeOffsetX + dragAmount).coerceAtMost(0f)
+                                            if (next < -4f || swipeOffsetX < 0f) {
+                                                change.consume()
+                                                swipeOffsetX = next.coerceAtLeast(-swipeRemoveThresholdPx * 1.4f)
+                                            }
+                                        },
+                                    )
+                                }
+                            } else {
+                                Modifier
+                            },
+                        )
                         .clickable { onJumpToTrack(index) },
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 12.dp),
+                            .padding(horizontal = 8.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
@@ -3935,14 +4357,14 @@ fun QueueOverlay(
                             color = if (current) colors.amber else colors.muted,
                             fontFamily = fonts.regular,
                             fontSize = 11.sp,
-                            modifier = Modifier.width(30.dp),
+                            modifier = Modifier.width(28.dp),
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = track.title,
                                 color = colors.ink,
-                                fontFamily = if (current) fonts.bold else fonts.regular,
-                                fontSize = 14.sp,
+                                fontFamily = if (current) fonts.demibold else fonts.regular,
+                                fontSize = 13.5.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -3950,32 +4372,84 @@ fun QueueOverlay(
                                 text = track.artist,
                                 color = colors.muted,
                                 fontFamily = fonts.regular,
-                                fontSize = 10.5.sp,
+                                fontSize = 10.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
                         if (!current) {
                             Text(
-                                text = "移除",
+                                text = "×",
                                 color = colors.muted,
                                 fontFamily = fonts.regular,
-                                fontSize = 10.5.sp,
+                                fontSize = 16.sp,
                                 modifier = Modifier
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null,
                                         onClick = { onRemoveTrack(index) },
                                     )
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
                             )
                         }
+                        // 右侧拖动排序手柄（支持实时换位与边缘自动滚动）
+                        Text(
+                            text = "≡",
+                            color = if (isDragging) colors.amber else colors.muted.copy(alpha = 0.7f),
+                            fontFamily = fonts.bold,
+                            fontSize = 16.sp,
+                            modifier = Modifier
+                                .pointerInput(tracks.size, index) {
+                                    detectVerticalDragGestures(
+                                        onDragStart = {
+                                            draggingIdx = index
+                                            dragOffsetY = 0f
+                                        },
+                                        onDragEnd = {
+                                            draggingIdx = -1
+                                            dragOffsetY = 0f
+                                        },
+                                        onDragCancel = {
+                                            draggingIdx = -1
+                                            dragOffsetY = 0f
+                                        },
+                                        onVerticalDrag = { change, dragAmount ->
+                                            change.consume()
+                                            if (draggingIdx < 0) return@detectVerticalDragGestures
+                                            dragOffsetY += dragAmount
+                                            val steps = (dragOffsetY / rowHeightEstimatePx).toInt()
+                                            if (steps != 0) {
+                                                val target = (draggingIdx + steps).coerceIn(0, tracks.lastIndex)
+                                                if (target != draggingIdx) {
+                                                    onMoveTrack(draggingIdx, target)
+                                                    val movedDist = (target - draggingIdx) * rowHeightEstimatePx
+                                                    draggingIdx = target
+                                                    dragOffsetY -= movedDist
+                                                }
+                                            }
+                                            // 接近列表边缘时自动滚屏
+                                            if (viewportHeightPx > 0) {
+                                                val cur = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == draggingIdx }
+                                                if (cur != null) {
+                                                    val center = cur.offset + cur.size / 2f + dragOffsetY
+                                                    if (center < autoScrollEdgePx) {
+                                                        scope.launch { listState.scrollBy(-14f) }
+                                                    } else if (center > viewportHeightPx - autoScrollEdgePx) {
+                                                        scope.launch { listState.scrollBy(14f) }
+                                                    }
+                                                }
+                                            }
+                                        },
+                                    )
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
                     }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(0.6.dp)
-                            .background(colors.line),
+                            .background(colors.line.copy(alpha = 0.7f)),
                     )
                 }
             }

@@ -1778,9 +1778,10 @@ class KugouApiClient(
                 resolvedCover = fetchSongCoverIfMissing(hash).ifBlank { track.coverUrl }
             }
 
-            val lrc = runCatching { fetchLyrics(hash, track.title, track.durationMs) }.getOrDefault("")
+            val lyricKeyword = if (track.artist.isNotBlank()) "${track.artist} - ${track.title}" else track.title
+            val lrc = runCatching { fetchLyrics(hash, lyricKeyword, track.durationMs) }.getOrDefault("")
             val karaoke = runCatching {
-                fetchKaraokeLyric(hash, track.title, track.durationMs)
+                fetchKaraokeLyric(hash, lyricKeyword, track.durationMs)
             }.getOrDefault("")
             val document = LyricsParser.parse(raw = lrc, karaokeRaw = karaoke)
             ResolvedPlaybackSource(
@@ -1906,44 +1907,6 @@ class KugouApiClient(
             if (content.isBlank()) return@withContext ""
             decodeKrcPayload(content)
         }
-
-    /**
-     * 解码 KRC 内容：优先按纯文本处理，其次尝试解压 "krc18" 二进制容器。
-     */
-    private fun decodeKrcPayload(content: String): String {
-        val bytes = runCatching {
-            Base64.getDecoder().decode(content.replace("\r", "").replace("\n", "").trim())
-        }.getOrNull() ?: return ""
-        if (bytes.isEmpty()) return ""
-        val text = String(bytes, Charsets.UTF_8)
-        if (!text.startsWith("krc")) {
-            return if (text.contains('[')) text else ""
-        }
-        return inflateKrc(bytes)
-    }
-
-    private fun inflateKrc(bytes: ByteArray): String {
-        val maxOffset = minOf(12, bytes.size - 1)
-        for (offset in 5..maxOffset) {
-            for (nowrap in listOf(false, true)) {
-                val text = runCatching {
-                    val inflater = Inflater(nowrap)
-                    inflater.setInput(bytes, offset, bytes.size - offset)
-                    val out = ByteArrayOutputStream()
-                    val buffer = ByteArray(4096)
-                    while (!inflater.finished()) {
-                        val n = inflater.inflate(buffer)
-                        if (n == 0) break
-                        out.write(buffer, 0, n)
-                    }
-                    inflater.end()
-                    String(out.toByteArray(), Charsets.UTF_8)
-                }.getOrNull() ?: continue
-                if (text.contains('[')) return text
-            }
-        }
-        return ""
-    }
 
     /**
      * 刷新登录 token（`/v5/login_by_token`，对标插件 login_token）。
@@ -2607,6 +2570,73 @@ class KugouApiClient(
         }
 
         private fun urlEnc(s: String): String = URLEncoder.encode(s, "UTF-8")
+
+        /** 酷狗 KRC1 容器标准 16 字节异或密钥。 */
+        private val KRC_XOR_KEY = intArrayOf(
+            64, 71, 97, 119, 94, 50, 116, 71, 81, 54, 49, 45, 206, 210, 110, 105,
+        )
+
+        /**
+         * 解码酷狗 KRC 响应载荷（Base64）：
+         *  - 若以 `krc1` 开头，则跳过 4 字节头后按 [KRC_XOR_KEY] 逐字节异或并 zlib 解压；
+         *  - 否则兼容纯文本或旧版无异或容器尝试解压。
+         */
+        internal fun decodeKrcPayload(content: String): String {
+            val bytes = runCatching {
+                Base64.getDecoder().decode(content.replace("\r", "").replace("\n", "").trim())
+            }.getOrNull() ?: return ""
+            if (bytes.isEmpty()) return ""
+            if (bytes.size > 4 &&
+                bytes[0] == 'k'.code.toByte() &&
+                bytes[1] == 'r'.code.toByte() &&
+                bytes[2] == 'c'.code.toByte() &&
+                bytes[3] == '1'.code.toByte()
+            ) {
+                val xored = ByteArray(bytes.size - 4) { i ->
+                    (bytes[i + 4].toInt() xor KRC_XOR_KEY[i % KRC_XOR_KEY.size]).toByte()
+                }
+                val decoded = inflateBytes(xored, 0)
+                if (decoded.isNotEmpty()) return decoded
+            }
+            val text = String(bytes, Charsets.UTF_8).removePrefix("\uFEFF")
+            if (!text.startsWith("krc")) {
+                return if (text.contains('[')) text else ""
+            }
+            return inflateKrcFallback(bytes)
+        }
+
+        private fun inflateBytes(bytes: ByteArray, offset: Int): String {
+            if (offset >= bytes.size) return ""
+            for (nowrap in listOf(false, true)) {
+                val text = runCatching {
+                    val inflater = Inflater(nowrap)
+                    try {
+                        inflater.setInput(bytes, offset, bytes.size - offset)
+                        val out = ByteArrayOutputStream()
+                        val buffer = ByteArray(4096)
+                        while (!inflater.finished()) {
+                            val n = inflater.inflate(buffer)
+                            if (n == 0) break
+                            out.write(buffer, 0, n)
+                        }
+                        String(out.toByteArray(), Charsets.UTF_8).removePrefix("\uFEFF")
+                    } finally {
+                        inflater.end()
+                    }
+                }.getOrNull() ?: continue
+                if (text.contains('[')) return text
+            }
+            return ""
+        }
+
+        private fun inflateKrcFallback(bytes: ByteArray): String {
+            val maxOffset = minOf(12, bytes.size - 1)
+            for (offset in 5..maxOffset) {
+                val text = inflateBytes(bytes, offset)
+                if (text.isNotEmpty()) return text
+            }
+            return ""
+        }
     }
 }
 

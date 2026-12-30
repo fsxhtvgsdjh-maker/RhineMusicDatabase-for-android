@@ -1,7 +1,6 @@
 package rhine.music.database.kotlin.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +18,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -28,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
@@ -54,7 +55,7 @@ fun PlaylistPickerOverlay(
         modifier = modifier
             .fillMaxSize()
             .then(if (colors.isGlass) Modifier.glassBackdrop(colors) else Modifier.background(colors.paper.copy(alpha = 0.96f)))
-            .statusBarsPadding()
+            .rhineStatusBarsPadding()
             .navigationBarsPadding(),
     ) {
         Row(
@@ -172,7 +173,7 @@ fun PlaylistManagerOverlay(
         modifier = modifier
             .fillMaxSize()
             .then(if (colors.isGlass) Modifier.glassBackdrop(colors) else Modifier.background(colors.paper.copy(alpha = 0.96f)))
-            .statusBarsPadding()
+            .rhineStatusBarsPadding()
             .navigationBarsPadding(),
     ) {
         Row(
@@ -305,8 +306,7 @@ private fun PlaylistCreateRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.surface)
-            .border(0.8.dp, colors.line)
+            .glassCard(colors, cornerRadius = 12.dp, opacity = 0.56f)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -333,9 +333,11 @@ private fun PlaylistCreateRow(
             )
         }
         Spacer(Modifier.width(10.dp))
+        val createShape = RoundedCornerShape(8.dp)
         Box(
             modifier = Modifier
-                .background(if (canCreate) colors.amber else colors.raised)
+                .clip(createShape)
+                .background(if (canCreate) colors.amber else colors.raised, createShape)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -437,6 +439,7 @@ private fun PlaylistManageRow(
             .padding(vertical = 12.dp),
     ) {
         if (isEditing) {
+            val renameShape = RoundedCornerShape(8.dp)
             BasicTextField(
                 value = renameText,
                 onValueChange = onRenameTextChange,
@@ -449,7 +452,8 @@ private fun PlaylistManageRow(
                 cursorBrush = SolidColor(colors.amber),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(colors.raised)
+                    .clip(renameShape)
+                    .background(colors.raised, renameShape)
                     .padding(horizontal = 10.dp, vertical = 8.dp),
             )
             Spacer(Modifier.height(8.dp))

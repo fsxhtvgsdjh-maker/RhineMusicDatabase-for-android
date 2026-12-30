@@ -1131,27 +1131,50 @@ class NeteaseApiClient(
         }
 
     /**
-     * 拉取歌曲歌词：主 LRC（lrc.lyric）+ 翻译（tlyric.lyric）+ 逐字（yrc.lyric，其次 klyric.lyric）。
+     * 拉取歌曲歌词：优先走 EAPI `/api/song/lyric/v1`（可返回 YRC 逐字歌词与 ytlrc 翻译），
+     * 若主 LRC 与 YRC 均为空则回退至 WEAPI `/api/song/lyric`。
      */
     suspend fun fetchLyrics(songId: String): LyricDocument = withContext(Dispatchers.IO) {
-        val resp = runCatching {
-            weapiPost(
-                "/api/song/lyric",
+        val eapiResp = runCatching {
+            eapiPost(
+                "/api/song/lyric/v1",
                 JSONObject()
                     .put("id", songId)
-                    .put("tv", -1)
-                    .put("lv", -1)
-                    .put("rv", -1)
-                    .put("kv", -1)
-                    .put("yv", -1)
-                    .put("ytv", -1)
-                    .put("yrv", -1),
+                    .put("cp", false)
+                    .put("tv", 0)
+                    .put("lv", 0)
+                    .put("rv", 0)
+                    .put("kv", 0)
+                    .put("yv", 0)
+                    .put("ytv", 0)
+                    .put("yrv", 0),
             )
-        }.getOrNull() ?: return@withContext LyricDocument.EMPTY
+        }.getOrNull()
+        val eapiLrc = eapiResp?.optJSONObject("lrc")?.optString("lyric").orEmpty()
+        val eapiYrc = eapiResp?.optJSONObject("yrc")?.optString("lyric").orEmpty()
+        val resp = if (eapiLrc.isNotBlank() || eapiYrc.isNotBlank()) {
+            eapiResp!!
+        } else {
+            runCatching {
+                weapiPost(
+                    "/api/song/lyric",
+                    JSONObject()
+                        .put("id", songId)
+                        .put("tv", -1)
+                        .put("lv", -1)
+                        .put("rv", -1)
+                        .put("kv", -1)
+                        .put("yv", -1)
+                        .put("ytv", -1)
+                        .put("yrv", -1),
+                )
+            }.getOrNull() ?: return@withContext LyricDocument.EMPTY
+        }
         val lrc = resp.optJSONObject("lrc")?.optString("lyric").orEmpty()
-        val translation = resp.optJSONObject("tlyric")?.optString("lyric").orEmpty()
-        val karaoke = resp.optJSONObject("yrc")?.optString("lyric").orEmpty()
-            .ifBlank { resp.optJSONObject("klyric")?.optString("lyric").orEmpty() }
+        val yrc = resp.optJSONObject("yrc")?.optString("lyric").orEmpty()
+        val karaoke = yrc.ifBlank { resp.optJSONObject("klyric")?.optString("lyric").orEmpty() }
+        val translation = (if (yrc.isNotBlank()) resp.optJSONObject("ytlrc")?.optString("lyric").orEmpty() else "")
+            .ifBlank { resp.optJSONObject("tlyric")?.optString("lyric").orEmpty() }
         LyricsParser.parse(raw = lrc, translationRaw = translation, karaokeRaw = karaoke)
     }
 

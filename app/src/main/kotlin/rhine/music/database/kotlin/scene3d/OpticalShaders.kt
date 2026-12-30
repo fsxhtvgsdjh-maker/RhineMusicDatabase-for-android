@@ -40,7 +40,21 @@ layout(std140) uniform GlobalBlock {
     vec4 opticalLight;
     vec4 emissionColor;
     vec4 normalParams;
+    vec4 archiveHoverLight;
 };
+vec3 archiveHoverGlow(vec3 color, vec3 world) {
+    if (archiveHoverLight.z <= 0.0001) {
+        return color;
+    }
+    vec2 offset = world.xz - archiveHoverLight.xy;
+    float edge = 1.0 - smoothstep(2.3, 2.65, abs(offset.x));
+    float halo = exp2(-dot(offset * vec2(0.07, 0.14), offset));
+    vec3 tint = mix(vec3(1.0, 0.76, 0.46), vec3(0.46, 0.75, 1.0), archiveHoverLight.w);
+    float luminance = max(dot(color, vec3(0.2126, 0.7152, 0.0722)), 0.0);
+    vec3 night = color + tint * (0.14 + 0.85 * luminance) / (1.0 + 2.0 * luminance);
+    vec3 day = color * vec3(1.0, 0.70, 0.32) + vec3(0.62, 0.28, 0.08);
+    return mix(color, mix(day, night, g.viewport.z), archiveHoverLight.z * edge * halo);
+}
 vec2 rtUV(vec2 uv) {
     return backend.x > 0.5 ? vec2(uv.x, 1.0 - uv.y) : uv;
 }
@@ -375,6 +389,7 @@ void main() {
         color = keyLight(color, shell ? 0.6 : 0.15);
     }
 
+    color = archiveHoverGlow(color, v_world);
     color = mix(color, g.fogColor.xyz, smoothstep(g.fog.x, g.fog.y, v_viewZ));
     if (!frontFacing()) {
         vec3 back = mix(m.color.rgb, m.darkColor.rgb, v_theme);
@@ -644,6 +659,7 @@ vec4 glassSurface(Surface material, sampler2D atlas, sampler2D coverTex, vec2 uv
             color *= 0.46;
         }
     }
+    color = archiveHoverGlow(color, world);
     return vec4(mix(color, g.fogColor.rgb, fog), alpha);
 }
 

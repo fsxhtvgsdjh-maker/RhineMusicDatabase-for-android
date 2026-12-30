@@ -90,6 +90,10 @@ data class SceneFrameSnapshot(
     val motionRenderLow: Boolean = false,
     /** 俯瞰态贴合各列 CD 顶面的 3D 歌单标识与全息索引标尺（非俯瞰态为 null）。 */
     val overview3d: Overview3dData? = null,
+    /** 相邻排悬停/焦点光晕（世界 XZ 坐标与平滑淡入淡出强度）。 */
+    val archiveHoverX: Float = 0f,
+    val archiveHoverZ: Float = 0f,
+    val archiveHoverIntensity: Float = 0f,
 )
 
 /** 一栏对应一个歌单：key 稳定标识歌单，trackCount 为栏内曲目数；isAlbum 用于「选择专辑」俯瞰筛选。 */
@@ -2422,6 +2426,9 @@ class OpticalSceneController {
             heroActors = heroActors,
             motionRenderLow = motionResolution.low() && !bootActive,
             overview3d = overview3d,
+            archiveHoverX = actorModel.m[12],
+            archiveHoverZ = actorModel.m[14],
+            archiveHoverIntensity = (1f - detailF) * (if (overviewF > 0.05f) 0.34f else if (isPlaying) 0.16f else 0.08f) * overview3d.let { if (it != null) 1f else 0.65f },
         )
     }
 

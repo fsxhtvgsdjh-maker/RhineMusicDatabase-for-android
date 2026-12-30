@@ -11,6 +11,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -26,10 +28,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.geometry.Offset
@@ -165,6 +170,7 @@ fun LyricsPage(
     playbackMode: PlaybackMode,
     lyricMessage: String?,
     lyricSourceLabel: String?,
+    lyricOffsetMs: Long = 0L,
     onClose: () -> Unit,
     onTogglePlay: () -> Unit,
     onPrev: () -> Unit,
@@ -208,6 +214,7 @@ fun LyricsPage(
             playbackMode = playbackMode,
             lyricMessage = lyricMessage,
             lyricSourceLabel = lyricSourceLabel,
+            lyricOffsetMs = lyricOffsetMs,
             onClose = onClose,
             onTogglePlay = onTogglePlay,
             onPrev = onPrev,
@@ -248,8 +255,9 @@ fun LyricsPage(
         }
         val contentHeight = rows.fold(0f) { acc, row -> acc + row.stride }
         val maximum = max(0f, contentHeight - (contentBottom - LYRICS_VIEW_TOP) + 60f)
-        val activeIndex = remember(lyrics, positionMs) {
-            val index = lyrics.lines.indexOfLast { it.timeMs <= positionMs }
+        val renderPositionMs = rememberSmoothLyricsPositionMs(positionMs, durationMs, isPlaying, isLoading)
+        val activeIndex = remember(lyrics, renderPositionMs) {
+            val index = lyrics.lines.indexOfLast { it.timeMs <= renderPositionMs }
             if (index < 0) 0 else index
         }
 
@@ -375,7 +383,7 @@ fun LyricsPage(
                     scroll = scroll,
                     maximum = maximum,
                     showWordHighlight = showWordHighlight,
-                    positionMs = positionMs,
+                    positionMs = renderPositionMs,
                     lyricMessage = lyricMessage,
                     sheetOpen = sheetOpen,
                     onSeekTo = onSeekTo,
@@ -440,16 +448,15 @@ fun LyricsPage(
                     unit = unit,
                     density = density,
                     pageHeight = pageHeight,
-                    actions = buildList {
-                        add("歌词提前 0.2s" to { onAdjustOffset(-200L) })
-                        add("歌词延后 0.2s" to { onAdjustOffset(200L) })
-                        add("重置歌词偏移" to { onResetOffset() })
-                        add("重新查找歌词" to { onRefetchLyrics() })
-                        if (lyricSourceLabel != null) {
-                            add("歌词来源" to { onCycleLyricSource() })
-                        }
-                        add("模式：" + playbackMode.label to { onCycleMode() })
-                    },
+                    hasTimedLyrics = lyrics.lines.isNotEmpty(),
+                    lyricOffsetMs = lyricOffsetMs,
+                    lyricSourceLabel = lyricSourceLabel,
+                    playbackMode = playbackMode,
+                    onAdjustOffset = onAdjustOffset,
+                    onResetOffset = onResetOffset,
+                    onRefetchLyrics = onRefetchLyrics,
+                    onCycleLyricSource = onCycleLyricSource,
+                    onCycleMode = onCycleMode,
                 )
             }
         }
@@ -480,6 +487,7 @@ private fun WideLyricsPage(
     playbackMode: PlaybackMode,
     lyricMessage: String?,
     lyricSourceLabel: String?,
+    lyricOffsetMs: Long = 0L,
     onClose: () -> Unit,
     onTogglePlay: () -> Unit,
     onPrev: () -> Unit,
@@ -515,8 +523,9 @@ private fun WideLyricsPage(
     }
     val contentHeight = rows.fold(0f) { acc, row -> acc + row.stride }
     val maximum = max(0f, contentHeight - (viewBottom - viewTop) + 60f)
-    val activeIndex = remember(lyrics, positionMs) {
-        val index = lyrics.lines.indexOfLast { it.timeMs <= positionMs }
+    val renderPositionMs = rememberSmoothLyricsPositionMs(positionMs, durationMs, isPlaying, isLoading)
+    val activeIndex = remember(lyrics, renderPositionMs) {
+        val index = lyrics.lines.indexOfLast { it.timeMs <= renderPositionMs }
         if (index < 0) 0 else index
     }
     var sheetOpen by remember { mutableStateOf(false) }
@@ -679,7 +688,7 @@ private fun WideLyricsPage(
                 scroll = scroll,
                 maximum = maximum,
                 showWordHighlight = showWordHighlight,
-                positionMs = positionMs,
+                positionMs = renderPositionMs,
                 lyricMessage = lyricMessage,
                 sheetOpen = sheetOpen,
                 onSeekTo = onSeekTo,
@@ -707,7 +716,15 @@ private fun WideLyricsPage(
                     unit = sheetUnit,
                     density = density,
                     pageHeight = sheetPageHeight,
-                    actions = sheetActions,
+                    hasTimedLyrics = lyrics.lines.isNotEmpty(),
+                    lyricOffsetMs = lyricOffsetMs,
+                    lyricSourceLabel = lyricSourceLabel,
+                    playbackMode = playbackMode,
+                    onAdjustOffset = onAdjustOffset,
+                    onResetOffset = onResetOffset,
+                    onRefetchLyrics = onRefetchLyrics,
+                    onCycleLyricSource = onCycleLyricSource,
+                    onCycleMode = onCycleMode,
                 )
             }
         }
@@ -1002,10 +1019,15 @@ private fun LyricsBody(
             val line: LyricLine? = document.lines.getOrNull(index)
             val original = line?.text?.ifEmpty { "•••" } ?: "•••"
             val translation = line?.translation.orEmpty()
-            val wordRanges = if (isActive && showWordHighlight && line != null) {
-                LyricsWordRanges(original, line.words)
-            } else {
-                emptyList()
+            val effectiveWords = remember(line, isActive, showWordHighlight) {
+                if (isActive && showWordHighlight && line != null && line.text.isNotBlank()) {
+                    line.words.ifEmpty { synthesizeFallbackWords(line) }
+                } else {
+                    emptyList()
+                }
+            }
+            val wordRanges = remember(original, effectiveWords) {
+                if (effectiveWords.isEmpty()) emptyList() else LyricsWordRanges(original, effectiveWords)
             }
 
             for ((lineIndex, range) in row.textRanges.withIndex()) {
@@ -1019,10 +1041,36 @@ private fun LyricsBody(
                             val start = max(word.range.first, range.first) - range.first
                             val end = min(word.range.last + 1, range.last + 1) - range.first
                             if (end > start) {
-                                val alpha = if (positionMs >= word.word.startMs) rowAlpha else rowAlpha * 0.45f
+                                val wordLen = max(1, word.range.last - word.range.first + 1)
+                                var runStart = start
+                                var runProgress = charHighlightFraction(
+                                    positionMs = positionMs,
+                                    wordStartMs = word.word.startMs,
+                                    wordEndMs = word.word.endMs,
+                                    charIndexInWord = (range.first + start) - word.range.first,
+                                    wordCharCount = wordLen,
+                                )
+                                for (idx in (start + 1) until end) {
+                                    val p = charHighlightFraction(
+                                        positionMs = positionMs,
+                                        wordStartMs = word.word.startMs,
+                                        wordEndMs = word.word.endMs,
+                                        charIndexInWord = (range.first + idx) - word.range.first,
+                                        wordCharCount = wordLen,
+                                    )
+                                    if (kotlin.math.abs(p - runProgress) > 0.01f) {
+                                        addStyle(
+                                            SpanStyle(color = colors.ink.copy(alpha = rowAlpha * (0.28f + 0.72f * runProgress))),
+                                            runStart,
+                                            idx,
+                                        )
+                                        runStart = idx
+                                        runProgress = p
+                                    }
+                                }
                                 addStyle(
-                                    SpanStyle(color = colors.ink.copy(alpha = alpha)),
-                                    start,
+                                    SpanStyle(color = colors.ink.copy(alpha = rowAlpha * (0.28f + 0.72f * runProgress))),
+                                    runStart,
                                     end,
                                 )
                             }
@@ -1032,7 +1080,7 @@ private fun LyricsBody(
                 Text(
                     text = annotated,
                     style = titleStyle,
-                    color = textColor,
+                    color = if (wordRanges.isNotEmpty()) colors.ink.copy(alpha = rowAlpha * 0.28f) else textColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.offset(
@@ -1097,40 +1145,94 @@ private fun LyricsPlayer(
     val progressY = contentBottom + 34f
     val transportY = contentBottom + 84f
     val utilityY = contentBottom + 148f
+    var scrubbingFraction by remember { mutableStateOf<Float?>(null) }
     val fraction = if (durationMs > 0L) {
         (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
     } else {
         0f
     }
+    val displayFraction = scrubbingFraction ?: fraction
+    val displayPosMs = if (scrubbingFraction != null && durationMs > 0L) {
+        (scrubbingFraction!! * durationMs.toFloat()).toLong().coerceIn(0L, durationMs)
+    } else {
+        positionMs
+    }
 
-    // 进度条：底轨、已播放段与刻度。
+    // 进度条：底轨、已播放段、游标指示器与刻度（支持点按与横向拖动）。
     Canvas(
         modifier = Modifier
-            .offset((20f * unit).dp, (progressY * unit).dp)
-            .size((353f * unit).dp, (11f * unit).dp),
+            .offset((20f * unit).dp, ((progressY - 4f) * unit).dp)
+            .size((353f * unit).dp, (16f * unit).dp),
     ) {
         val k = size.width / LYRICS_TEXT_WIDTH
-        drawRect(color = colors.line, topLeft = Offset.Zero, size = Size(size.width, 2.5f * k))
+        val isScrubbing = scrubbingFraction != null
+        val trackH = (if (isScrubbing) 3.5f else 2.5f) * k
+        val trackTop = 4f * k
+        val trackCenterY = trackTop + trackH / 2f
+        val headX = size.width * displayFraction
+        drawRect(color = colors.line, topLeft = Offset(0f, trackTop), size = Size(size.width, trackH))
         drawRect(
             color = colors.amber,
-            topLeft = Offset.Zero,
-            size = Size(size.width * fraction, 2.5f * k),
+            topLeft = Offset(0f, trackTop),
+            size = Size(headX, trackH),
+        )
+        val thumbW = (if (isScrubbing) 3.6f else 2.8f) * k
+        val thumbH = (if (isScrubbing) 11f else 8.5f) * k
+        drawRect(
+            color = colors.ink,
+            topLeft = Offset((headX - thumbW / 2f).coerceIn(0f, size.width - thumbW), trackCenterY - thumbH / 2f),
+            size = Size(thumbW, thumbH),
         )
         for (tick in 0..20) {
             val tickHeight = if (tick % 5 == 0) 6f else 3f
             drawRect(
                 color = colors.line,
-                topLeft = Offset(tick * 17.6f * k, 5f * k),
+                topLeft = Offset(tick * 17.6f * k, 9f * k),
                 size = Size(0.6f * k, tickHeight * k),
             )
         }
     }
-    LyricsHit(unit, 20f, progressY - 9f, 353f, 22f) {
-        onSeekTo((fraction * durationMs.toFloat()).toLong())
-    }
+    Box(
+        modifier = Modifier
+            .offset((20f * unit).dp, ((progressY - 18f) * unit).dp)
+            .size((353f * unit).dp, (40f * unit).dp)
+            .pointerInput(durationMs) {
+                detectTapGestures { offset ->
+                    if (durationMs > 0L && size.width > 0) {
+                        val ratio = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                        onSeekTo((durationMs * ratio).toLong())
+                    }
+                }
+            }
+            .pointerInput(durationMs) {
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        if (durationMs > 0L && size.width > 0) {
+                            scrubbingFraction = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                        }
+                    },
+                    onDragEnd = {
+                        val f = scrubbingFraction
+                        scrubbingFraction = null
+                        if (f != null && durationMs > 0L) {
+                            onSeekTo((durationMs * f).toLong())
+                        }
+                    },
+                    onDragCancel = {
+                        scrubbingFraction = null
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        if (durationMs > 0L && size.width > 0) {
+                            scrubbingFraction = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                        }
+                    },
+                )
+            },
+    )
 
     Text(
-        text = LyricsStamp(positionMs),
+        text = LyricsStamp(displayPosMs),
         style = LyricsTextStyle(fonts.regular, 10f, unit, density, 10f),
         color = colors.muted,
         maxLines = 1,
@@ -1138,7 +1240,7 @@ private fun LyricsPlayer(
         modifier = Modifier.offset((20f * unit).dp, ((progressY + 10f) * unit).dp),
     )
     LyricsRightText(
-        text = if (durationMs > 0L) "-" + LyricsStamp(durationMs - positionMs) else "暂无",
+        text = if (durationMs > 0L) "-" + LyricsStamp((durationMs - displayPosMs).coerceAtLeast(0L)) else "暂无",
         right = 373f,
         top = progressY + 10f,
         size = 10f,
@@ -1268,9 +1370,19 @@ private fun LyricsOptionsSheet(
     unit: Float,
     density: Density,
     pageHeight: Float,
-    actions: List<Pair<String, () -> Unit>>,
+    hasTimedLyrics: Boolean,
+    lyricOffsetMs: Long,
+    lyricSourceLabel: String?,
+    playbackMode: PlaybackMode,
+    onAdjustOffset: (Long) -> Unit,
+    onResetOffset: () -> Unit,
+    onRefetchLyrics: () -> Unit,
+    onCycleLyricSource: () -> Unit,
+    onCycleMode: () -> Unit,
 ) {
-    val sheetTop = max(LYRICS_SHEET_TOP_MIN, pageHeight - LYRICS_BOTTOM_INSET - LYRICS_SHEET_BLOCK)
+    // 对齐上游 499d13a：分开显示「歌词偏移」与「歌词来源」，按实际内容动态算高度。
+    val blockHeight = 56f + (if (hasTimedLyrics) 92f else 0f) + 92f + 60f
+    val sheetTop = max(LYRICS_SHEET_TOP_MIN, pageHeight - LYRICS_BOTTOM_INSET - blockHeight)
     Box(modifier = Modifier.fillMaxSize()) {
         val sheetModifier = Modifier
             .offset(y = (sheetTop * unit).dp)
@@ -1305,22 +1417,75 @@ private fun LyricsOptionsSheet(
                 .offset((20f * unit).dp, ((sheetTop + 18f) * unit).dp)
                 .width((300f * unit).dp),
         )
-        for ((index, action) in actions.withIndex()) {
-            val left = 20f + (index % 2) * 181f
-            val top = sheetTop + 56f + (index / 2) * 52f
-            LyricsButton(
-                colors = colors,
-                fonts = fonts,
-                unit = unit,
-                density = density,
-                label = action.first,
-                left = left,
-                top = top,
-                width = 172f,
-                height = 44f,
-                onClick = action.second,
+        var y = sheetTop + 56f
+        if (hasTimedLyrics) {
+            val valueText = when {
+                lyricOffsetMs < 0L -> "已提前 %.1f s".format(kotlin.math.abs(lyricOffsetMs) / 1000f)
+                lyricOffsetMs > 0L -> "已延后 %.1f s".format(lyricOffsetMs / 1000f)
+                else -> "0.0 s"
+            }
+            Text(
+                text = "歌词偏移",
+                style = LyricsTextStyle(fonts.demibold, 14f, unit, density, 14f),
+                color = colors.ink,
+                modifier = Modifier.offset((20f * unit).dp, (y * unit).dp),
+            )
+            Text(
+                text = valueText,
+                style = LyricsTextStyle(fonts.regular, 12.5f, unit, density, 12.5f),
+                color = colors.muted,
+                textAlign = TextAlign.End,
+                modifier = Modifier
+                    .offset((193f * unit).dp, (y * unit).dp)
+                    .width((180f * unit).dp),
+            )
+            LyricsButton(colors, fonts, unit, density, "提前 0.2 s", 20f, y + 28f, 124f, 44f) {
+                onAdjustOffset(-200L)
+            }
+            LyricsButton(colors, fonts, unit, density, "延后 0.2 s", 153f, y + 28f, 124f, 44f) {
+                onAdjustOffset(200L)
+            }
+            LyricsButton(colors, fonts, unit, density, "重置", 286f, y + 28f, 87f, 44f, onResetOffset)
+            y += 92f
+        }
+        Text(
+            text = "歌词来源",
+            style = LyricsTextStyle(fonts.demibold, 14f, unit, density, 14f),
+            color = colors.ink,
+            modifier = Modifier.offset((20f * unit).dp, (y * unit).dp),
+        )
+        if (!lyricSourceLabel.isNullOrBlank()) {
+            Text(
+                text = lyricSourceLabel,
+                style = LyricsTextStyle(fonts.regular, 11.5f, unit, density, 11.5f),
+                color = colors.amber,
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .offset((150f * unit).dp, (y * unit).dp)
+                    .width((223f * unit).dp),
             )
         }
+        if (lyricSourceLabel != null) {
+            LyricsButton(colors, fonts, unit, density, "切换歌词来源", 20f, y + 28f, 172f, 44f, onCycleLyricSource)
+            LyricsButton(colors, fonts, unit, density, "重新查找歌词", 201f, y + 28f, 172f, 44f, onRefetchLyrics)
+        } else {
+            LyricsButton(colors, fonts, unit, density, "重新查找歌词", 20f, y + 28f, 353f, 44f, onRefetchLyrics)
+        }
+        y += 92f
+        LyricsButton(
+            colors = colors,
+            fonts = fonts,
+            unit = unit,
+            density = density,
+            label = "模式：" + playbackMode.label,
+            left = 20f,
+            top = y,
+            width = 353f,
+            height = 44f,
+            onClick = onCycleMode,
+        )
     }
 }
 
@@ -1355,7 +1520,11 @@ private fun LyricsButton(
                         borderWidth = (0.8f * unit).dp,
                     )
                 } else {
-                    Modifier.background(colors.surface).border((0.7f * unit).dp, colors.line)
+                    val shape = RoundedCornerShape((10f * unit).dp)
+                    Modifier
+                        .clip(shape)
+                        .background(colors.surface, shape)
+                        .border((0.7f * unit).dp, colors.line, shape)
                 },
             )
             .clickable(
@@ -1541,7 +1710,107 @@ private fun LyricsBuildRows(
     return rows
 }
 
-/** 逐字时间轴在原文中的字符区间（按出现顺序向后匹配）。 */
+/** 60fps 帧时钟插值：在宿主轮询间隔之间平滑推进逐字高亮进度。 */
+@Composable
+private fun rememberSmoothLyricsPositionMs(
+    positionMs: Long,
+    durationMs: Long,
+    isPlaying: Boolean,
+    isLoading: Boolean,
+): Long {
+    var displayMs by remember { mutableLongStateOf(positionMs) }
+    LaunchedEffect(positionMs, durationMs, isPlaying, isLoading) {
+        displayMs = positionMs
+        if (!isPlaying || isLoading) return@LaunchedEffect
+        val maxCap = min(
+            if (durationMs > 0L) durationMs else Long.MAX_VALUE,
+            positionMs + 320L,
+        )
+        var startNanos = -1L
+        while (true) {
+            withFrameNanos { nowNanos ->
+                if (startNanos < 0L) startNanos = nowNanos
+                val elapsedMs = ((nowNanos - startNanos) / 1_000_000L).coerceAtLeast(0L)
+                displayMs = min(maxCap, positionMs + elapsedMs)
+            }
+        }
+    }
+    return displayMs
+}
+
+/**
+ * 为纯 LRC 歌词估算句内逐字推进时间轴，让无逐字数据的曲目也能平滑扫亮。
+ */
+internal fun synthesizeFallbackWords(line: LyricLine): List<WordSpan> {
+    val text = line.text
+    if (text.isBlank()) return emptyList()
+    val rawSpan = if (line.endMs > line.timeMs) line.endMs - line.timeMs else 4000L
+    val tokens = ArrayList<Pair<String, Double>>()
+    var i = 0
+    while (i < text.length) {
+        val ch = text[i]
+        when {
+            ch.isWhitespace() -> {
+                val start = i
+                while (i < text.length && text[i].isWhitespace()) i++
+                tokens += text.substring(start, i) to 0.25
+            }
+            ch.code in 0x30..0x39 || ch.code in 0x41..0x5A || ch.code in 0x61..0x7A || ch == '\'' -> {
+                val start = i
+                while (i < text.length && (text[i].code in 0x30..0x39 || text[i].code in 0x41..0x5A || text[i].code in 0x61..0x7A || text[i] == '\'')) i++
+                val word = text.substring(start, i)
+                val weight = (0.55 + word.length * 0.22).coerceAtMost(2.4)
+                tokens += word to weight
+            }
+            ch.isLetterOrDigit() -> {
+                tokens += ch.toString() to 1.0
+                i++
+            }
+            else -> {
+                tokens += ch.toString() to 0.25
+                i++
+            }
+        }
+    }
+    if (tokens.isEmpty()) return emptyList()
+    val totalWeight = tokens.sumOf { it.second }.coerceAtLeast(0.25)
+    val estimatedCap = (totalWeight * 360.0).toLong().coerceIn(1200L, 9000L)
+    val sweepMs = minOf((rawSpan * 0.88).toLong().coerceAtLeast(600L), estimatedCap)
+    var accWeight = 0.0
+    var prevMs = line.timeMs
+    return tokens.mapIndexed { idx, (tok, weight) ->
+        accWeight += weight
+        val endMs = if (idx == tokens.lastIndex) {
+            line.timeMs + sweepMs
+        } else {
+            (line.timeMs + (sweepMs * (accWeight / totalWeight)).toLong()).coerceAtLeast(prevMs)
+        }
+        val span = WordSpan(startMs = prevMs, endMs = endMs, text = tok)
+        prevMs = endMs
+        span
+    }
+}
+
+/** 计算单个字符在逐字时间窗内的平滑高亮进度（0f..1f）。 */
+internal fun charHighlightFraction(
+    positionMs: Long,
+    wordStartMs: Long,
+    wordEndMs: Long,
+    charIndexInWord: Int,
+    wordCharCount: Int,
+): Float {
+    if (wordEndMs <= wordStartMs) {
+        return if (positionMs >= wordStartMs) 1f else 0f
+    }
+    val span = (wordEndMs - wordStartMs).toFloat()
+    val count = max(1, wordCharCount).toFloat()
+    val idx = charIndexInWord.coerceIn(0, max(0, wordCharCount - 1)).toFloat()
+    val charStart = wordStartMs + span * (idx / count)
+    val charEnd = wordStartMs + span * ((idx + 1f) / count)
+    return ((positionMs.toFloat() - charStart) / max(1f, charEnd - charStart)).coerceIn(0f, 1f)
+}
+
+/** 逐字时间轴在原文中的字符区间（按出现顺序向后匹配；精确匹配失败时尝试 trim）。 */
 private fun LyricsWordRanges(text: String, words: List<WordSpan>): List<LyricsWordRange> {
     if (text.isEmpty() || words.isEmpty()) {
         return emptyList()
@@ -1553,12 +1822,20 @@ private fun LyricsWordRanges(text: String, words: List<WordSpan>): List<LyricsWo
         if (needle.isEmpty()) {
             continue
         }
-        val index = text.indexOf(needle, cursor)
+        var index = text.indexOf(needle, cursor)
+        var matchLen = needle.length
+        if (index < 0) {
+            val trimmed = needle.trim()
+            if (trimmed.isNotEmpty()) {
+                index = text.indexOf(trimmed, cursor)
+                matchLen = trimmed.length
+            }
+        }
         if (index < 0) {
             continue
         }
-        result += LyricsWordRange(index until (index + needle.length), word)
-        cursor = index + needle.length
+        result += LyricsWordRange(index until (index + matchLen), word)
+        cursor = index + matchLen
     }
     return result
 }

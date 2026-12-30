@@ -219,7 +219,7 @@ class OpticalSceneControllerTest {
     @Test
     fun animationSpeedEnumAnchorsCurrentSpeedAtTwoX() {
         assertEquals(AnimationSpeed.FASTEST, RhineAppSettings().animationSpeed)
-        assertEquals(AnimationSpeed.HALF, RhineAppSettings().cdRotationSpeed)
+        assertEquals(AnimationSpeed.NORMAL, RhineAppSettings().cdRotationSpeed)
         assertEquals(1f, AnimationSpeed.FASTEST.scale, 1e-6f)
         assertEquals(0.5f, AnimationSpeed.NORMAL.scale, 1e-6f)
         assertEquals(AnimationSpeed.NORMAL, AnimationSpeed.fromId("unknown"))

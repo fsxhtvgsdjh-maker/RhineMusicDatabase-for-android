@@ -543,9 +543,9 @@ class OpticalArchiveRenderer(
     /** 上一帧未抖动的 viewProj；null 表示没有可用历史。 */
     private var prevViewProj: Mat4? = null
 
-    private val globalFloats = FloatArray(180)
+    private val globalFloats = FloatArray(184)
     private val globalBuffer: FloatBuffer =
-        ByteBuffer.allocateDirect(180 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        ByteBuffer.allocateDirect(184 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
     private val surfaceFloats = FloatArray(32)
     private val surfaceBuffer: FloatBuffer =
         ByteBuffer.allocateDirect(32 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
@@ -2281,12 +2281,14 @@ class OpticalArchiveRenderer(
         val atlasScale = (assets?.surfaceAtlasSize ?: 1024) / 1024f
         // normalParams.y：透明主题标志（1 = 玻璃深海蓝亚克力底色与透光混合，0 = 莱茵主题）。
         putVec(if (assets?.normalRgba8 == true) 1f else 0f, if (glassActive) 1f else 0f, archiveMaskAlpha, atlasScale)
+        // archiveHoverLight：世界 XZ 位置、平滑强度、玻璃主题开关（对齐上游 88b320c / e4fe59b）。
+        putVec(snap.archiveHoverX, snap.archiveHoverZ, snap.archiveHoverIntensity, if (glassActive) 1f else 0f)
 
         globalBuffer.clear()
         globalBuffer.put(globalFloats)
         globalBuffer.flip()
         GLES30.glBindBuffer(GLES30.GL_UNIFORM_BUFFER, globalUbo)
-        GLES30.glBufferSubData(GLES30.GL_UNIFORM_BUFFER, 0, 180 * 4, globalBuffer)
+        GLES30.glBufferSubData(GLES30.GL_UNIFORM_BUFFER, 0, 184 * 4, globalBuffer)
     }
 
     private fun uploadSingleInstance(model: Mat4, quality: Float, clarity: Float, theme: Float, mode: Float) {
@@ -2400,7 +2402,7 @@ class OpticalArchiveRenderer(
         globalUbo = ubos[0]
         surfaceUbo = ubos[1]
         GLES30.glBindBuffer(GLES30.GL_UNIFORM_BUFFER, globalUbo)
-        GLES30.glBufferData(GLES30.GL_UNIFORM_BUFFER, 180 * 4, null, GLES30.GL_DYNAMIC_DRAW)
+        GLES30.glBufferData(GLES30.GL_UNIFORM_BUFFER, 184 * 4, null, GLES30.GL_DYNAMIC_DRAW)
         GLES30.glBindBuffer(GLES30.GL_UNIFORM_BUFFER, surfaceUbo)
         GLES30.glBufferData(GLES30.GL_UNIFORM_BUFFER, 32 * 4, null, GLES30.GL_DYNAMIC_DRAW)
 

@@ -1,7 +1,13 @@
 package rhine.music.database.kotlin.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.keyframes
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -60,6 +66,8 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import rhine.music.database.kotlin.data.PlaylistSource
+import rhine.music.database.kotlin.protocol.MusicComment
 import rhine.music.database.kotlin.protocol.MusicPlatform
 import rhine.music.database.kotlin.protocol.MusicTrack
 import kotlin.math.PI
@@ -67,6 +75,9 @@ import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sin
+
+/** 竖屏详情页上部内嵌面板状态（保留底部进度条、V4.2 控制键与 5 键工具栏不动）。 */
+enum class DetailSubPanel { COVER, QUEUE, COMMENTS }
 
 /**
  * 莱茵生命竖屏歌曲详情页：与 Qt 安卓端逐像素对齐。
@@ -139,6 +150,22 @@ fun DetailSheet(
     wideTracks: List<MusicTrack> = emptyList(),
     footerSession: String = "RHINE LAB",
     onWideTrackClick: ((Int) -> Unit)? = null,
+    subPanel: DetailSubPanel = DetailSubPanel.COVER,
+    onSubPanelChange: (DetailSubPanel) -> Unit = {},
+    queueTracks: List<MusicTrack> = emptyList(),
+    queueSource: PlaylistSource? = null,
+    queueFavorite: DiscoverFavoriteState? = null,
+    onJumpToQueueIndex: (Int) -> Unit = {},
+    onMoveQueueTrack: (Int, Int) -> Unit = { _, _ -> },
+    onRemoveQueueTrack: (Int) -> Unit = {},
+    comments: List<MusicComment> = emptyList(),
+    commentsLoading: Boolean = false,
+    commentsHotSort: Boolean = true,
+    commentsHasMore: Boolean = false,
+    commentReplies: Map<String, List<MusicComment>> = emptyMap(),
+    onToggleCommentSort: () -> Unit = {},
+    onLoadMoreComments: () -> Unit = {},
+    onLoadCommentReplies: ((String) -> Unit)? = null,
     onSongPanelTop: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -352,13 +379,17 @@ fun DetailSheet(
                 ),
         )
         DetailText(
-            text = "TRACK RECORD / 唱片档案",
+            text = when (subPanel) {
+                DetailSubPanel.COVER -> "TRACK RECORD / 唱片档案"
+                DetailSubPanel.QUEUE -> "PLAYBACK QUEUE / 播放队列"
+                DetailSubPanel.COMMENTS -> "COMMENTS / 评论"
+            },
             unit = unit,
             left = 72f,
             top = topNavY + 13f,
             width = 249f,
             size = 10f,
-            color = colors.ink.copy(alpha = 0.82f),
+            color = colors.ink.copy(alpha = 0.86f),
             fontFamily = fonts.demibold,
             align = TextAlign.Center,
         )
@@ -374,170 +405,172 @@ fun DetailSheet(
             align = TextAlign.End,
         )
 
-        // 3. 歌名
-        DetailText(
-            text = titleText,
-            unit = unit,
-            left = 15f,
-            top = top + 27f,
-            width = titleWidth,
-            size = 30f,
-            lineHeight = 36f,
-            color = colors.ink,
-            fontFamily = fonts.demibold,
-            maxLines = 2,
-        )
+        // 3–5b. 歌名、歌手专辑、喜欢与歌单按钮：内嵌队列/评论展开时隐藏，避免透影干扰
+        if (subPanel == DetailSubPanel.COVER) {
+            DetailText(
+                text = titleText,
+                unit = unit,
+                left = 15f,
+                top = top + 27f,
+                width = titleWidth,
+                size = 30f,
+                lineHeight = 36f,
+                color = colors.ink,
+                fontFamily = fonts.demibold,
+                maxLines = 2,
+            )
 
-        // 4. 歌手与专辑（对齐上游 iOS 两行排版与字号）
-        DetailText(
-            text = resolvedArtist,
-            unit = unit,
-            left = 15f,
-            top = body + 69f,
-            width = 310f,
-            size = 12f,
-            color = colors.ink,
-            fontFamily = fonts.regular,
-        )
-        DetailText(
-            text = resolvedAlbum,
-            unit = unit,
-            left = 15f,
-            top = body + 85f,
-            width = 310f,
-            size = 9f,
-            color = colors.muted,
-            fontFamily = fonts.regular,
-        )
+            // 4. 歌手与专辑（对齐上游 iOS 两行排版与字号）
+            DetailText(
+                text = resolvedArtist,
+                unit = unit,
+                left = 15f,
+                top = body + 69f,
+                width = 310f,
+                size = 12f,
+                color = colors.ink,
+                fontFamily = fonts.regular,
+            )
+            DetailText(
+                text = resolvedAlbum,
+                unit = unit,
+                left = 15f,
+                top = body + 85f,
+                width = 310f,
+                size = 9f,
+                color = colors.muted,
+                fontFamily = fonts.regular,
+            )
 
-        // 5. 喜欢按钮
-        // 失败反馈：图标闪红 + 横向抖动一下，不弹文字。
-        val likeShake = remember { Animatable(0f) }
-        val likeFlash = remember { Animatable(0f) }
-        LaunchedEffect(likeFailEvents) {
-            likeFailEvents.collect {
-            likeShake.snapTo(0f)
-            likeFlash.snapTo(1f)
-            // 必须用 coroutineScope 等子协程跑完：直接 launch 的话 block 一返回，
-            // 父协程完成会把两个动画协程立刻取消，图标就完全没反应。
-            coroutineScope {
-            launch {
-                likeShake.animateTo(
-                    0f,
-                    keyframes {
-                        durationMillis = 360
-                        0f at 0
-                        -5f at 45
-                        5f at 90
-                        -4f at 135
-                        4f at 180
-                        -2f at 225
-                        2f at 270
-                        0f at 360
-                    },
-                )
-            }
-            launch {
-                likeFlash.animateTo(
-                    0f,
-                    keyframes {
-                        durationMillis = 620
-                        1f at 0
-                        0.1f at 100
-                        1f at 200
-                        0.1f at 300
-                        1f at 400
-                        0f at 620
-                    },
-                )
-            }
-            }
-            }
-        }
-        val heartBase = if (isLiked) colors.amber else colors.ink
-        DetailHeartIcon(
-            color = lerp(heartBase, RhineLikeFailRed, likeFlash.value),
-            filled = isLiked,
-            size = (20f * unit).dp,
-            strokeWidth = (1.6f * unit).dp,
-            modifier = Modifier.offset(((345f + likeShake.value) * unit).dp, ((top + 32f) * unit).dp),
-        )
-        Box(
-            modifier = Modifier
-                .offset((333f * unit).dp, ((top + 15f) * unit).dp)
-                .size((48f * unit).dp, (52f * unit).dp)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = { if (canLikeTrack) onToggleLike() },
-                ),
-        )
-
-        // 5b. 歌单收藏 / 移除键：与喜欢键同行对齐（对齐上游裸图标风格，不叠圆胶囊底）。
-        if (canPlaylistAction) {
-            // 失败反馈与红心一致：图标闪红 + 横向抖动，不弹文字。
-            val plShake = remember { Animatable(0f) }
-            val plFlash = remember { Animatable(0f) }
-            LaunchedEffect(playlistFailEvents) {
-                playlistFailEvents?.collect {
-                    plShake.snapTo(0f)
-                    plFlash.snapTo(1f)
-                    coroutineScope {
-                        launch {
-                            plShake.animateTo(
-                                0f,
-                                keyframes {
-                                    durationMillis = 360
-                                    0f at 0; -5f at 45; 5f at 90; -4f at 135
-                                    4f at 180; -2f at 225; 2f at 270; 0f at 360
-                                },
-                            )
-                        }
-                        launch {
-                            plFlash.animateTo(
-                                0f,
-                                keyframes {
-                                    durationMillis = 620
-                                    1f at 0; 0.1f at 100; 1f at 200; 0.1f at 300; 1f at 400; 0f at 620
-                                },
-                            )
-                        }
-                    }
+            // 5. 喜欢按钮
+            // 失败反馈：图标闪红 + 横向抖动一下，不弹文字。
+            val likeShake = remember { Animatable(0f) }
+            val likeFlash = remember { Animatable(0f) }
+            LaunchedEffect(likeFailEvents) {
+                likeFailEvents.collect {
+                likeShake.snapTo(0f)
+                likeFlash.snapTo(1f)
+                // 必须用 coroutineScope 等子协程跑完：直接 launch 的话 block 一返回，
+                // 父协程完成会把两个动画协程立刻取消，图标就完全没反应。
+                coroutineScope {
+                launch {
+                    likeShake.animateTo(
+                        0f,
+                        keyframes {
+                            durationMillis = 360
+                            0f at 0
+                            -5f at 45
+                            5f at 90
+                            -4f at 135
+                            4f at 180
+                            -2f at 225
+                            2f at 270
+                            0f at 360
+                        },
+                    )
+                }
+                launch {
+                    likeFlash.animateTo(
+                        0f,
+                        keyframes {
+                            durationMillis = 620
+                            1f at 0
+                            0.1f at 100
+                            1f at 200
+                            0.1f at 300
+                            1f at 400
+                            0f at 620
+                        },
+                    )
+                }
+                }
                 }
             }
-            val playlistIconTint = lerp(
-                if (inCurrentPlaylist) colors.amber else colors.ink,
-                RhineLikeFailRed,
-                plFlash.value,
+            val heartBase = if (isLiked) colors.amber else colors.ink
+            DetailHeartIcon(
+                color = lerp(heartBase, RhineLikeFailRed, likeFlash.value),
+                filled = isLiked,
+                size = (20f * unit).dp,
+                strokeWidth = (1.6f * unit).dp,
+                modifier = Modifier.offset(((345f + likeShake.value) * unit).dp, ((top + 32f) * unit).dp),
             )
-            val playlistIconOffset = (307f + plShake.value) * unit
-            if (inCurrentPlaylist) {
-                SearchPlaylistRemoveIcon(
-                    color = playlistIconTint,
-                    size = (16f * unit).dp,
-                    strokeWidth = (1.5f * unit).dp,
-                    modifier = Modifier.offset(playlistIconOffset.dp, ((top + 34f) * unit).dp),
-                )
-            } else {
-                SearchPlaylistAddIcon(
-                    color = playlistIconTint,
-                    size = (16f * unit).dp,
-                    strokeWidth = (1.5f * unit).dp,
-                    modifier = Modifier.offset(playlistIconOffset.dp, ((top + 34f) * unit).dp),
-                )
-            }
             Box(
                 modifier = Modifier
-                    .offset((297f * unit).dp, ((top + 15f) * unit).dp)
-                    .size((36f * unit).dp, (52f * unit).dp)
+                    .offset((333f * unit).dp, ((top + 15f) * unit).dp)
+                    .size((48f * unit).dp, (52f * unit).dp)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                        onClick = {
-                            if (inCurrentPlaylist) onRemoveFromPlaylist() else onAddToPlaylist()
-                        },
+                        onClick = { if (canLikeTrack) onToggleLike() },
                     ),
             )
+
+            // 5b. 歌单收藏 / 移除键：与喜欢键同行对齐（对齐上游裸图标风格，不叠圆胶囊底）。
+            if (canPlaylistAction) {
+                // 失败反馈与红心一致：图标闪红 + 横向抖动，不弹文字。
+                val plShake = remember { Animatable(0f) }
+                val plFlash = remember { Animatable(0f) }
+                LaunchedEffect(playlistFailEvents) {
+                    playlistFailEvents?.collect {
+                        plShake.snapTo(0f)
+                        plFlash.snapTo(1f)
+                        coroutineScope {
+                            launch {
+                                plShake.animateTo(
+                                    0f,
+                                    keyframes {
+                                        durationMillis = 360
+                                        0f at 0; -5f at 45; 5f at 90; -4f at 135
+                                        4f at 180; -2f at 225; 2f at 270; 0f at 360
+                                    },
+                                )
+                            }
+                            launch {
+                                plFlash.animateTo(
+                                    0f,
+                                    keyframes {
+                                        durationMillis = 620
+                                        1f at 0; 0.1f at 100; 1f at 200; 0.1f at 300; 1f at 400; 0f at 620
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                val playlistIconTint = lerp(
+                    if (inCurrentPlaylist) colors.amber else colors.ink,
+                    RhineLikeFailRed,
+                    plFlash.value,
+                )
+                val playlistIconOffset = (307f + plShake.value) * unit
+                if (inCurrentPlaylist) {
+                    SearchPlaylistRemoveIcon(
+                        color = playlistIconTint,
+                        size = (16f * unit).dp,
+                        strokeWidth = (1.5f * unit).dp,
+                        modifier = Modifier.offset(playlistIconOffset.dp, ((top + 34f) * unit).dp),
+                    )
+                } else {
+                    SearchPlaylistAddIcon(
+                        color = playlistIconTint,
+                        size = (16f * unit).dp,
+                        strokeWidth = (1.5f * unit).dp,
+                        modifier = Modifier.offset(playlistIconOffset.dp, ((top + 34f) * unit).dp),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .offset((297f * unit).dp, ((top + 15f) * unit).dp)
+                        .size((36f * unit).dp, (52f * unit).dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {
+                                if (inCurrentPlaylist) onRemoveFromPlaylist() else onAddToPlaylist()
+                            },
+                        ),
+                )
+            }
         }
 
         // 6. 播放状态行（对齐上游 iOS：琥珀圆点 + 状态 + 音质[ · 本地] + 柔和 STEREO，无斜杠）
@@ -922,16 +955,38 @@ fun DetailSheet(
             PlaybackMode.ORDER -> "顺序"
         }
         val utilSpecs = listOf(
-            Triple("歌词", isCurrent, "lyrics") to { if (isCurrent) onOpenLyrics() },
-            Triple("评论", supportsComments, "comment") to { if (supportsComments) onOpenComments() },
+            Triple("歌词", isCurrent, "lyrics") to {
+                if (isCurrent) {
+                    onSubPanelChange(DetailSubPanel.COVER)
+                    onOpenLyrics()
+                }
+            },
+            Triple("评论", supportsComments, "comment") to {
+                if (supportsComments) {
+                    if (subPanel == DetailSubPanel.COMMENTS) {
+                        onSubPanelChange(DetailSubPanel.COVER)
+                    } else {
+                        onSubPanelChange(DetailSubPanel.COMMENTS)
+                    }
+                }
+            },
             Triple(modeShort, true, "mode") to onCycleMode,
-            Triple(if (queueCount > 0) "队列 $queueCount" else "队列", true, "queue") to onOpenQueue,
+            Triple(if (queueCount > 0) "队列 $queueCount" else "队列", true, "queue") to {
+                if (subPanel == DetailSubPanel.QUEUE) {
+                    onSubPanelChange(DetailSubPanel.COVER)
+                } else {
+                    onSubPanelChange(DetailSubPanel.QUEUE)
+                }
+            },
             Triple("更多", true, "more") to { showActions = true },
         )
         utilSpecs.forEachIndexed { idx, (meta, action) ->
             val (label, enabled, iconKind) = meta
+            val activeInline = (iconKind == "comment" && subPanel == DetailSubPanel.COMMENTS) ||
+                (iconKind == "queue" && subPanel == DetailSubPanel.QUEUE)
             val tint = when {
                 !enabled -> colors.muted.copy(alpha = 0.45f)
+                activeInline -> colors.amber
                 iconKind == "mode" && playbackMode != PlaybackMode.ORDER -> colors.amber
                 else -> colors.muted
             }
@@ -970,6 +1025,159 @@ fun DetailSheet(
                     fontSize = (10f * unit).sp,
                     maxLines = 1,
                 )
+            }
+        }
+
+        // 11b. 内嵌队列 / 评论面板（严格停在播放状态行上沿之前，保留底部 V4.2 播放键与 5 键栏）
+        val inlineTop = topNavY + 46f
+        val inlineBottom = (body + 88f).coerceAtLeast(inlineTop + 140f)
+        AnimatedVisibility(
+            visible = subPanel != DetailSubPanel.COVER,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(150)),
+            modifier = Modifier
+                .offset((14f * unit).dp, (inlineTop * unit).dp)
+                .size((365f * unit).dp, ((inlineBottom - inlineTop) * unit).dp),
+        ) {
+            val inlineShape = RoundedCornerShape((18f * unit).dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (glass) {
+                            Modifier.liquidGlass(inlineShape, base = colors.paper, opacity = 0.88f, borderAlpha = 0.34f)
+                        } else {
+                            Modifier
+                                .background(colors.paper, inlineShape)
+                                .border((0.8f * unit).dp, colors.line, inlineShape)
+                        },
+                    )
+                    .padding(top = (8f * unit).dp, bottom = (6f * unit).dp),
+            ) {
+                if (subPanel == DetailSubPanel.QUEUE) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = (12f * unit).dp, vertical = (4f * unit).dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = queueSource?.title?.ifBlank { "播放队列" } ?: "播放队列",
+                            color = colors.ink,
+                            fontFamily = fonts.demibold,
+                            fontSize = (13f * unit).sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Spacer(Modifier.width((6f * unit).dp))
+                        Text(
+                            text = "${queueTracks.size} 首",
+                            color = colors.muted,
+                            fontFamily = fonts.regular,
+                            fontSize = (10f * unit).sp,
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            text = "收起",
+                            color = colors.amber,
+                            fontFamily = fonts.regular,
+                            fontSize = (10.5f * unit).sp,
+                            modifier = Modifier
+                                .clickable { onSubPanelChange(DetailSubPanel.COVER) }
+                                .padding(horizontal = (6f * unit).dp, vertical = (2f * unit).dp),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(0.6.dp)
+                            .background(colors.line),
+                    )
+                    QueueListBody(
+                        colors = colors,
+                        fonts = fonts,
+                        tracks = queueTracks,
+                        selectedIdx = selectedIdx,
+                        onJumpToTrack = onJumpToQueueIndex,
+                        onMoveTrack = onMoveQueueTrack,
+                        onRemoveTrack = onRemoveQueueTrack,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(horizontal = (6f * unit).dp),
+                    )
+                } else if (subPanel == DetailSubPanel.COMMENTS) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = (12f * unit).dp, vertical = (4f * unit).dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (comments.isNotEmpty()) "${comments.size} 条评论" else "评论",
+                            color = colors.ink,
+                            fontFamily = fonts.demibold,
+                            fontSize = (13f * unit).sp,
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            text = "最热",
+                            color = if (commentsHotSort) colors.amber else colors.muted,
+                            fontFamily = if (commentsHotSort) fonts.bold else fonts.regular,
+                            fontSize = (10.5f * unit).sp,
+                            modifier = Modifier
+                                .clickable { if (!commentsHotSort) onToggleCommentSort() }
+                                .padding(horizontal = (6f * unit).dp, vertical = (2f * unit).dp),
+                        )
+                        Text(
+                            text = "最新",
+                            color = if (!commentsHotSort) colors.amber else colors.muted,
+                            fontFamily = if (!commentsHotSort) fonts.bold else fonts.regular,
+                            fontSize = (10.5f * unit).sp,
+                            modifier = Modifier
+                                .clickable { if (commentsHotSort) onToggleCommentSort() }
+                                .padding(horizontal = (6f * unit).dp, vertical = (2f * unit).dp),
+                        )
+                        Spacer(Modifier.width((4f * unit).dp))
+                        Text(
+                            text = "收起",
+                            color = colors.muted,
+                            fontFamily = fonts.regular,
+                            fontSize = (10.5f * unit).sp,
+                            modifier = Modifier
+                                .clickable { onSubPanelChange(DetailSubPanel.COVER) }
+                                .padding(horizontal = (4f * unit).dp, vertical = (2f * unit).dp),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(0.6.dp)
+                            .background(colors.line),
+                    )
+                    LazyColumn(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                    ) {
+                        item {
+                            CommentsListBody(
+                                colors = colors,
+                                fonts = fonts,
+                                comments = comments,
+                                isLoading = commentsLoading,
+                                hotSort = commentsHotSort,
+                                hasMore = commentsHasMore,
+                                replies = commentReplies,
+                                showInlineHeader = false,
+                                onToggleSort = onToggleCommentSort,
+                                onLoadMore = onLoadMoreComments,
+                                onLoadReplies = onLoadCommentReplies,
+                            )
+                        }
+                    }
+                }
             }
         }
 

@@ -66,7 +66,7 @@ Android `V4.6` 实机截图（竖屏）：
 
 ## 下载与安装
 
-前往 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载最新的 `RMDKOTLIN.V4.6-android-arm64-v8a-signed.apk` 侧载安装（已安装旧版亦可直接通过应用内检查更新）。
+前往 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载最新的 `RMDKOTLIN-V4.7.apk` 侧载安装（已安装旧版亦可直接通过应用内检查更新）。
 
 - **系统要求**：Android 9.0（API 28）及以上、`arm64-v8a`、OpenGL ES 3.0+。
 - **音频后端**：Media3 / ExoPlayer 1.5.1 + `RhineDspAudioProcessor`；`RhineMediaService` 前台服务维护通知栏、锁屏元数据与音频焦点调度。
@@ -168,7 +168,7 @@ git clone https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android.gi
 cd RhineMusicDatabase-for-android
 
 export JAVA_HOME="<你的 JDK 21 路径>"
-./gradlew :app:testDebugUnitTest      # 单元测试（29 套件 / 220 项）
+./gradlew :app:testDebugUnitTest      # 单元测试（33 套件 / 235 项）
 ./gradlew :app:assembleRelease        # 正式签名包
 ```
 
@@ -187,7 +187,24 @@ Qt 实现收在 `legacy-qt/`，**当前布局下无法直接构建**：`CMakeLis
 
 完整逐版记录见 [HANDOVER.md](HANDOVER.md)。近期：
 
-### `V4.6`（当前发布版）
+### `V4.7`（当前发布版）
+
+- **同步上游功能**：
+  - 新增「我的 / MINE」一级页（喜欢的歌曲、已缓存歌曲、新建歌单、我的歌单/收藏专辑、资料库隐藏/恢复与 `ScrollMemoryStore` 滚动记忆）。
+  - 新增统一歌单 / 专辑详情页 `CollectionDetailOverlay`（多选批量操作与自定义顺序 `CollectionOrderStore`）与独立歌单新建/重命名编辑器 `PlaylistNameEditorOverlay`。
+  - 新增详情页内嵌评论 / 队列面板与队列拖拽调序（`PlaybackQueueState`），补齐搜索分类与榜单索引，并同步 3D 场景着色器细节。
+- **歌词体验修复与增强**：
+  - 修复网易云（EAPI `/api/song/lyric/v1` + `ytlrc`）与酷狗（`krc1` 解密）逐字高亮，接入 60fps 平滑推进与纯 LRC 兜底高亮。
+  - 竖屏歌词进度条支持点击与拖动 seek（实时时间戳预览）。
+- **发现页重构、默认设置修正与全应用圆角矩形统一**：
+  - 发现页改为单行可滑标签、全新精选卡与双列封面网格；修正默认主题（跟随系统）、遮罩（0%）、CD 转速（标准）等默认值。
+  - 修复 `glassCard` / `glassPill` 在非透明主题下丢弃圆角的根因，并统一全应用按钮、芯片、输入框、编号角标与卡片为圆角矩形（同步裁切点击水波纹）。
+- **Android 15 真机修复（小米 5s Plus / LineageOS 15 实测）**：
+  - 新增 `rhineStatusBarsPadding()` 修复退出沉浸态后顶栏与状态栏重叠，并修正内嵌队列初始滚动定位。
+- **精简安装包命名**：
+  - Release 安装包文件名精简为 `RMDKOTLIN-V4.7.apk`，同步更新应用内更新器回退文件名，兼容 `V4.3–V4.6` 应用内直接升级。
+
+### `V4.6`
 
 - **优化点赞 / 歌单操作弹窗与提示条 UI**：
   - 重构 `LikeToast`（覆盖喜欢 / 取消喜欢 / 加入歌单 / 移出歌单 4 类状态），改为圆角卡片 / 液态玻璃（`0.94` 不透明度）、左侧强调光带、弹跳图标徽章与外圈脉冲环、终端标签（`LIKED` / `REMOVED` / `ARCHIVE+` / `ARCHIVE−`）及渐变倒计时进度条，并适配 `safeDrawing` 顶部安全区。

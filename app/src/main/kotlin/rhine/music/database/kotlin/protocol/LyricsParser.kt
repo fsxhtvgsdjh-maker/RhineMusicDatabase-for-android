@@ -20,7 +20,7 @@ object LyricsParser {
     private val YRC_HEAD = Regex("""^\[(\d+),(\d+)]""")
     private val KRC_HEAD = Regex("""^\[(\d+),(\d+)]""")
     private val QRC_HEAD = Regex("""^\[(\d+),(\d+)]""")
-    private val YRC_WORD = Regex("""\((\d+),(\d+),\d+\)""")
+    private val YRC_WORD = Regex("""\((\d+),(\d+)(?:,-?\d+)?\)""")
     private val KRC_WORD = Regex("""<(\d+),(\d+)(?:,\d+)?>""")
     private val QRC_WORD = Regex("""\((\d+),(\d+)\)""")
     private val YRC_LIKE = Regex("""\[\d+,\d+]\(""")
@@ -106,11 +106,12 @@ object LyricsParser {
                 builder.append(wordText)
                 words += WordSpan(startMs = wordStart, endMs = wordStart + wordDuration, text = wordText)
             }
+            val (trimmedText, trimmedWords) = trimLineAndWords(words)
             out += LyricLine(
                 timeMs = lineStart,
-                text = builder.toString().trim(),
+                text = trimmedText,
                 endMs = lineStart + lineDuration,
-                words = words,
+                words = trimmedWords,
             )
         }
         out.sortBy { it.timeMs }
@@ -119,36 +120,39 @@ object LyricsParser {
 
     /**
      * 解析酷狗 KRC 逐字歌词：`[行起始毫秒,行时长毫秒]<字起始毫秒,字时长毫秒,0>字...`。
-     * 字时间戳为绝对毫秒；末尾未闭合的标记会被忽略。
+     * 真实酷狗 KRC 的字起始时间为相对行起点的偏移（首个字通常从 0 开始），
+     * 若首个标记小于 lineStart 则自动叠加 lineStart 转为绝对毫秒；同时兼容绝对时间写法。
      */
     fun parseKrc(raw: String): List<LyricLine> {
         if (raw.isBlank()) return emptyList()
         val out = ArrayList<LyricLine>()
         raw.split('\n').forEach { rawLine ->
-            val line = rawLine.trim()
+            val line = rawLine.trim().removePrefix("\uFEFF")
             if (line.isEmpty() || line.startsWith("{")) return@forEach
             val head = KRC_HEAD.find(line) ?: return@forEach
             val lineStart = head.groupValues[1].toLongOrNull() ?: return@forEach
             val lineDuration = head.groupValues[2].toLongOrNull() ?: 0L
             val body = line.substring(head.range.last + 1)
             val words = ArrayList<WordSpan>()
-            val builder = StringBuilder()
             val markers = KRC_WORD.findAll(body).toList()
+            val firstRaw = markers.firstOrNull()?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+            val isRelative = firstRaw < lineStart
             markers.forEachIndexed { index, marker ->
-                val wordStart = marker.groupValues[1].toLongOrNull() ?: 0L
+                val wordStartRaw = marker.groupValues[1].toLongOrNull() ?: 0L
                 val wordDuration = marker.groupValues[2].toLongOrNull() ?: 0L
                 val textStart = marker.range.last + 1
                 val textEnd = markers.getOrNull(index + 1)?.range?.first ?: body.length
                 if (textStart >= textEnd) return@forEachIndexed
                 val wordText = body.substring(textStart, textEnd)
-                builder.append(wordText)
-                words += WordSpan(startMs = wordStart, endMs = wordStart + wordDuration, text = wordText)
+                val absStart = if (isRelative) lineStart + wordStartRaw else wordStartRaw
+                words += WordSpan(startMs = absStart, endMs = absStart + wordDuration, text = wordText)
             }
+            val (trimmedText, trimmedWords) = trimLineAndWords(words)
             out += LyricLine(
                 timeMs = lineStart,
-                text = builder.toString().trim(),
+                text = trimmedText,
                 endMs = lineStart + lineDuration,
-                words = words,
+                words = trimmedWords,
             )
         }
         out.sortBy { it.timeMs }
@@ -188,15 +192,47 @@ object LyricsParser {
                 builder.append(wordText)
                 words += WordSpan(startMs = wordStart, endMs = wordEnd, text = wordText)
             }
+            val (trimmedText, trimmedWords) = trimLineAndWords(words)
             out += LyricLine(
                 timeMs = lineStart,
-                text = builder.toString().trim(),
+                text = trimmedText,
                 endMs = lineStart + lineDuration,
-                words = words,
+                words = trimmedWords,
             )
         }
         out.sortBy { it.timeMs }
         return out
+    }
+
+    /**
+     * 去除整行首尾空白，并同步裁剪首尾 [WordSpan] 的文本，保证拼接结果与行文本严格一致。
+     */
+    private fun trimLineAndWords(words: List<WordSpan>): Pair<String, List<WordSpan>> {
+        if (words.isEmpty()) return "" to emptyList()
+        val list = words.toMutableList()
+        while (list.isNotEmpty()) {
+            val first = list.first()
+            val trimmed = first.text.trimStart()
+            if (trimmed.isEmpty()) {
+                list.removeAt(0)
+            } else {
+                list[0] = if (trimmed.length == first.text.length) first else first.copy(text = trimmed)
+                break
+            }
+        }
+        while (list.isNotEmpty()) {
+            val lastIdx = list.lastIndex
+            val last = list[lastIdx]
+            val trimmed = last.text.trimEnd()
+            if (trimmed.isEmpty()) {
+                list.removeAt(lastIdx)
+            } else {
+                list[lastIdx] = if (trimmed.length == last.text.length) last else last.copy(text = trimmed)
+                break
+            }
+        }
+        val text = list.joinToString("") { it.text }
+        return text to list
     }
 
     /**

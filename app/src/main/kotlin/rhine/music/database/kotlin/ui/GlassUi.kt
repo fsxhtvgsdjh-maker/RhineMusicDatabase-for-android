@@ -112,7 +112,7 @@ fun Modifier.glassBackdrop(colors: RhineColors): Modifier =
             }
     }
 
-/** 通用卡片容器：Glass 主题用圆角液态玻璃，莱茵主题保持方正实底细描边。 */
+/** 通用卡片容器：Glass 主题用圆角液态玻璃，莱茵主题使用同圆角实底细描边。 */
 fun Modifier.glassCard(
     colors: RhineColors,
     cornerRadius: Dp = 16.dp,
@@ -127,16 +127,19 @@ fun Modifier.glassCard(
         accentBorder = selected,
     )
 } else {
+    val shape = RoundedCornerShape(cornerRadius)
     this
-        .background(if (selected) colors.raised else colors.surface)
-        .border(0.7.dp, if (selected) colors.amber else colors.line)
+        .clip(shape)
+        .background(if (selected) colors.raised else colors.surface, shape)
+        .border(0.7.dp, if (selected) colors.amber else colors.line, shape)
 }
 
-/** 通用胶囊 / 按钮修饰：Glass 主题圆角玻璃（主按钮冰空蓝实心），莱茵主题方正风格。 */
+/** 通用胶囊 / 按钮修饰：Glass 主题胶囊玻璃（主按钮冰空蓝实心），莱茵主题统一圆角矩形。 */
 fun Modifier.glassPill(
     colors: RhineColors,
     selected: Boolean = false,
     primary: Boolean = false,
+    cornerRadius: Dp = 10.dp,
 ): Modifier = if (colors.isGlass) {
     val shape = RoundedCornerShape(50)
     when {
@@ -156,10 +159,11 @@ fun Modifier.glassPill(
         )
     }
 } else {
+    val shape = RoundedCornerShape(cornerRadius)
     when {
-        primary -> this.background(colors.ink)
-        selected -> this.background(colors.raised).border(0.9.dp, colors.amber)
-        else -> this.background(colors.surface).border(0.7.dp, colors.line)
+        primary -> this.clip(shape).background(colors.ink, shape)
+        selected -> this.clip(shape).background(colors.raised, shape).border(0.9.dp, colors.amber, shape)
+        else -> this.clip(shape).background(colors.surface, shape).border(0.7.dp, colors.line, shape)
     }
 }
 
@@ -209,6 +213,21 @@ fun GlassTabIcon(tab: MainNavTab, color: Color, iconSize: Dp, modifier: Modifier
                     strokeWidth = w * 0.085f,
                     cap = StrokeCap.Round,
                 )
+            }
+            MainNavTab.MINE -> {
+                // 个人轮廓：头部圆 + 肩部圆弧
+                drawCircle(
+                    color = color,
+                    radius = w * 0.17f,
+                    center = Offset(w * 0.5f, h * 0.31f),
+                    style = stroke,
+                )
+                val shoulders = Path().apply {
+                    moveTo(w * 0.18f, h * 0.84f)
+                    cubicTo(w * 0.20f, h * 0.58f, w * 0.34f, h * 0.54f, w * 0.50f, h * 0.54f)
+                    cubicTo(w * 0.66f, h * 0.54f, w * 0.80f, h * 0.58f, w * 0.82f, h * 0.84f)
+                }
+                drawPath(shoulders, color = color, style = stroke)
             }
             MainNavTab.DISCOVER -> {
                 // 指南针：外圈 + 指针菱形

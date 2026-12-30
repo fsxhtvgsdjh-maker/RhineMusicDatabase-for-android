@@ -72,7 +72,7 @@ fun CommentsOverlay(
         modifier = modifier
             .fillMaxSize()
             .then(if (colors.isGlass) Modifier.glassBackdrop(colors) else Modifier.background(colors.paper.copy(alpha = 0.96f)))
-            .statusBarsPadding()
+            .rhineStatusBarsPadding()
             .navigationBarsPadding(),
     ) {
         Row(
@@ -170,34 +170,106 @@ fun CommentsOverlay(
         LazyColumn(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp),
+                .fillMaxWidth(),
         ) {
-            if (comments.isEmpty() && !isLoading) {
-                item {
-                    Text(
-                        text = "暂无评论",
-                        color = colors.muted,
-                        fontFamily = fonts.regular,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(vertical = 18.dp),
-                    )
-                }
-            }
-            itemsIndexed(comments) { _, comment ->
-                CommentRow(
+            item {
+                CommentsListBody(
                     colors = colors,
                     fonts = fonts,
-                    comment = comment,
-                    replies = replies[comment.id].orEmpty(),
-                    onLoadReplies = onLoadReplies?.let { load -> { load(comment.id) } },
+                    comments = comments,
+                    isLoading = isLoading,
+                    hotSort = hotSort,
+                    hasMore = hasMore,
+                    replies = replies,
+                    showInlineHeader = false,
+                    onToggleSort = onToggleSort,
+                    onLoadMore = onLoadMore,
+                    onLoadReplies = onLoadReplies,
                 )
             }
-            if (hasMore) {
-                item {
-                    CommentLoadMoreRow(colors = colors, fonts = fonts, isLoading = isLoading, onLoadMore = onLoadMore)
+        }
+    }
+}
+
+/**
+ * 精简评论列表主体：可供独立全屏评论页和竖屏详情页内嵌评论面板共用。
+ */
+@Composable
+fun CommentsListBody(
+    colors: RhineColors,
+    fonts: RhineFonts,
+    comments: List<MusicComment>,
+    isLoading: Boolean,
+    hotSort: Boolean,
+    hasMore: Boolean,
+    replies: Map<String, List<MusicComment>> = emptyMap(),
+    showInlineHeader: Boolean = true,
+    onToggleSort: () -> Unit,
+    onLoadMore: () -> Unit,
+    onLoadReplies: ((String) -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = if (showInlineHeader) 14.dp else 20.dp),
+    ) {
+        if (showInlineHeader) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (comments.isNotEmpty()) "${comments.size} 条" else if (isLoading) "载入中…" else "评论",
+                    color = colors.ink,
+                    fontFamily = fonts.demibold,
+                    fontSize = 13.sp,
+                )
+                Spacer(Modifier.weight(1f))
+                CommentSortOption(colors = colors, fonts = fonts, label = "最热", active = hotSort) {
+                    if (!hotSort) onToggleSort()
+                }
+                CommentSortOption(colors = colors, fonts = fonts, label = "最新", active = !hotSort) {
+                    if (hotSort) onToggleSort()
                 }
             }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(0.6.dp)
+                    .background(colors.line),
+            )
+        }
+        if (comments.isEmpty() && !isLoading) {
+            Text(
+                text = "暂无评论",
+                color = colors.muted,
+                fontFamily = fonts.regular,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(vertical = 18.dp),
+            )
+        } else if (comments.isEmpty() && isLoading) {
+            Text(
+                text = "正在载入评论…",
+                color = colors.amber,
+                fontFamily = fonts.regular,
+                fontSize = 11.sp,
+                modifier = Modifier.padding(vertical = 18.dp),
+            )
+        }
+        comments.forEach { comment ->
+            CommentRow(
+                colors = colors,
+                fonts = fonts,
+                comment = comment,
+                replies = replies[comment.id].orEmpty(),
+                onLoadReplies = onLoadReplies?.let { load -> { load(comment.id) } },
+            )
+        }
+        if (hasMore) {
+            CommentLoadMoreRow(colors = colors, fonts = fonts, isLoading = isLoading, onLoadMore = onLoadMore)
         }
     }
 }
@@ -283,7 +355,7 @@ private fun CommentRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 12.dp, bottom = 12.dp),
+            .padding(top = 10.dp),
     ) {
         Row(verticalAlignment = Alignment.Top) {
             CommentAvatar(url = comment.avatarUrl, colors = colors)
@@ -293,8 +365,8 @@ private fun CommentRow(
                     Text(
                         text = comment.userName.ifBlank { "匿名听众" },
                         color = colors.ink,
-                        fontFamily = fonts.bold,
-                        fontSize = 13.sp,
+                        fontFamily = fonts.demibold,
+                        fontSize = 12.5.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
@@ -308,23 +380,23 @@ private fun CommentRow(
                         maxLines = 1,
                     )
                 }
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(3.dp))
                 Text(
                     text = comment.content,
-                    color = colors.ink.copy(alpha = 0.86f),
+                    color = colors.ink.copy(alpha = 0.88f),
                     fontFamily = fonts.regular,
                     fontSize = 12.5.sp,
-                    lineHeight = 18.sp,
+                    lineHeight = 17.5.sp,
                     maxLines = 6,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(5.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = "赞 ${comment.likeCount}",
                         color = colors.muted,
                         fontFamily = fonts.regular,
-                        fontSize = 10.sp,
+                        fontSize = 9.5.sp,
                     )
                     if (comment.replyCount > 0) {
                         Spacer(Modifier.width(12.dp))
@@ -332,7 +404,7 @@ private fun CommentRow(
                             text = if (replies.isEmpty()) "${comment.replyCount} 条回复" else "收起回复",
                             color = if (onLoadReplies != null) colors.amber else colors.muted,
                             fontFamily = fonts.regular,
-                            fontSize = 10.sp,
+                            fontSize = 9.5.sp,
                             modifier = if (onLoadReplies != null) {
                                 Modifier
                                     .clickable(
@@ -348,33 +420,27 @@ private fun CommentRow(
                     }
                     if (comment.hot) {
                         Spacer(Modifier.width(8.dp))
-                        Box(
-                            modifier = Modifier
-                                .border(0.7.dp, colors.amber)
-                                .padding(horizontal = 5.dp, vertical = 1.dp),
-                        ) {
-                            Text(
-                                text = "热",
-                                color = colors.amber,
-                                fontFamily = fonts.bold,
-                                fontSize = 8.5.sp,
-                            )
-                        }
+                        Text(
+                            text = "热评",
+                            color = colors.amber,
+                            fontFamily = fonts.demibold,
+                            fontSize = 8.5.sp,
+                        )
                     }
                 }
             }
         }
         if (replies.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 44.dp),
+                    .padding(start = 46.dp),
             ) {
                 replies.forEach { reply ->
                     Text(
                         text = reply.userName,
-                        color = colors.ink.copy(alpha = 0.8f),
+                        color = colors.ink.copy(alpha = 0.82f),
                         fontFamily = fonts.demibold,
                         fontSize = 10.5.sp,
                         maxLines = 1,
@@ -384,20 +450,20 @@ private fun CommentRow(
                         color = colors.muted,
                         fontFamily = fonts.regular,
                         fontSize = 11.sp,
-                        lineHeight = 16.sp,
+                        lineHeight = 15.5.sp,
                         maxLines = 4,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(5.dp))
                 }
             }
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(0.6.dp)
-                .background(colors.line),
+                .background(colors.line.copy(alpha = 0.7f)),
         )
     }
 }
