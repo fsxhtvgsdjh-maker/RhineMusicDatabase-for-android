@@ -434,6 +434,75 @@ class OpticalSceneControllerTest {
     }
 
     @Test
+    fun overviewFastFlingKeepsCameraCenteredRacksLabelsAndNoOrphanHero() {
+        val controller = OpticalSceneController()
+        val specs = (1..24).map { SceneColumnSpec("pl-$it", "歌单 $it", 20) }
+        assertTrue(controller.openDatasetOverview(specs, initialKey = "pl-12"))
+        controller.fastForwardForTest(2.0)
+        controller.stepAndBuildFrame(1216, 2688)
+
+        // 模拟快速甩滑跨 6 排：actorLane 立即跳走，但阻尼相机仍滞留在原处附近。
+        controller.stepOverview(-6)
+        val midFrame = controller.stepAndBuildFrame(1216, 2688)
+        val ui = controller.overviewUiState()!!
+        val overview3d = midFrame.overview3d!!
+        assertTrue("camera-centered labels should stay visible during fling", overview3d.labels.isNotEmpty())
+        val centerLabel = overview3d.labels.minBy { abs(it.model.m[12] + 1.85f) }
+        val centerLane = centerLabel.lane
+        // 相机中心两侧都应有连续的 3D 机架矩阵（不再被 actorLane ± 4 切空）。
+        val rackXs = (0 until midFrame.rackInstances.instanceCount).map {
+            midFrame.rackInstances.matrices[it * 16 + 12]
+        }
+        assertTrue("相机左侧应仍有连续 CD 机架", rackXs.any { it < -OpticalSceneController.LANE_PITCH * 0.5f })
+        assertTrue("相机右侧应仍有连续 CD 机架", rackXs.any { it > OpticalSceneController.LANE_PITCH * 0.5f })
+        assertTrue("相机中心右侧多排应有连续 CD 机架", rackXs.any { it > OpticalSceneController.LANE_PITCH * 2.0f })
+        assertTrue("准星附近应有 3D 编号标牌", overview3d.indexItems.any { it.code >= 1f && abs(it.model.m[12] + 1.85f) < OpticalSceneController.LANE_PITCH * 0.6f })
+        val railXs = overview3d.indexItems.filter { it.code == -2f }.map { it.model.m[12] + 1.85f }
+        assertTrue("全息轨道应覆盖相机中心左侧", railXs.any { it < -OpticalSceneController.LANE_PITCH })
+        assertTrue("全息轨道应覆盖相机中心右侧", railXs.any { it > OpticalSceneController.LANE_PITCH })
+        assertTrue("UI 状态应以相机中心为锚点", ui.entries.any { it.lane == centerLane })
+        midFrame.heroActors.forEach { actor ->
+            assertTrue(
+                "不应在视野范围外出现孤立悬浮 CD（lane=${actor.cell.lane}, center=$centerLane）",
+                abs(actor.cell.lane - centerLane) <= OpticalSceneController.OVERVIEW_RACKS_PER_SIDE + 2,
+            )
+        }
+    }
+
+    @Test
+    fun archiveIdleBreathingWakesUpInRealRenderLoopAfterScrollingWhenPaused() {
+        val controller = controllerWith("a" to 30)
+        controller.isPlaying = false
+        controller.reducedMotion = false
+        controller.settleEntry()
+        // 拖滑一次后松手，模拟暂停状态下刚停止交互（lastInteraction 被刷新，idleGain 接近 0）。
+        val basis = controller.dragBasisForTest()
+        controller.onPointerDown(540f, 960f)
+        controller.onPointerMove(540f + basis[2] * 2f, 960f + basis[3] * 2f)
+        controller.onPointerUp(540f + basis[2] * 2f, 960f + basis[3] * 2f, cancelled = false)
+
+        var stoppedEarly = false
+        var minY = Float.POSITIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        // 模拟 RENDERMODE_WHEN_DIRTY：只有 needsFrame() 为真时才会继续推进下一帧（每帧 0.05s，共 6.0s）。
+        for (frameIdx in 0 until 120) {
+            if (!controller.needsFrame()) {
+                stoppedEarly = true
+                break
+            }
+            controller.advanceForTest(0.05, 0.05)
+            val snap = controller.stepAndBuildFrame(1080, 1920)
+            if (frameIdx >= 60) {
+                val y = snap.heroActors.first { it.isSelected }.model.m[13]
+                if (y < minY) minY = y
+                if (y > maxY) maxY = y
+            }
+        }
+        assertFalse("暂停状态下等待 2.5s 呼吸冷却期时不应提前停帧死锁", stoppedEarly)
+        assertTrue("暂停静止 3s~6s 后 CD 应自动恢复呼吸跃动（span=${maxY - minY}）", maxY - minY > 0.05f)
+    }
+
+    @Test
     fun stillSceneFreezesAmbientBreathing() {
         val controller = controllerWith("a" to 30)
         controller.settleStill()

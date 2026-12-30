@@ -168,7 +168,7 @@ git clone https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android.gi
 cd RhineMusicDatabase-for-android
 
 export JAVA_HOME="<你的 JDK 21 路径>"
-./gradlew :app:testDebugUnitTest      # 单元测试（33 套件 / 235 项）
+./gradlew :app:testDebugUnitTest      # 单元测试（33 套件 / 237 项）
 ./gradlew :app:assembleRelease        # 正式签名包
 ```
 
@@ -203,6 +203,8 @@ Qt 实现收在 `legacy-qt/`，**当前布局下无法直接构建**：`CMakeLis
   - 新增 `rhineStatusBarsPadding()` 修复退出沉浸态后顶栏与状态栏重叠，并修正内嵌队列初始滚动定位。
 - **精简安装包命名**：
   - Release 安装包文件名精简为 `RMDKOTLIN-V4.7.apk`，同步更新应用内更新器回退文件名，兼容 `V4.3–V4.6` 应用内直接升级。
+- **俯瞰快速滑动与静止呼吸修复**：
+  - 俯瞰机架、`Archive_HUD` / `Archive_Index` 与全息轨道改为锚定相机中心（左右各 6 排、拖动紧跟手指、裁剪视野外孤立悬浮 CD），消除快速甩滑断层；移除 `ambientBreathingActiveLocked()` 的 2.5 秒自锁门控，修复暂停不滑动时 CD 盒呼吸停帧问题。
 
 ### `V4.6`
 

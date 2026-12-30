@@ -169,9 +169,11 @@ class OpticalSceneController {
 
         /** 「选择专辑」俯瞰布局（与上游 NativeScene 常量一致）。 */
         const val OVERVIEW_RACKS_PER_SIDE = 4
+        private const val OVERVIEW_VISIBLE_HALF_LANES = OVERVIEW_RACKS_PER_SIDE + 2
         const val OVERVIEW_RACK_STEP = 0.8f
         const val OVERVIEW_RAIL_SHIFT_Z = 7.4
         private const val OVERVIEW_HOLD_MS = 800L
+        private const val RATE_OVERVIEW_DRAG = 20.0
 
         private const val PREVIEW_LIFT = 0.70
         private const val DETAIL_LIFT = 4.05
@@ -1441,27 +1443,29 @@ class OpticalSceneController {
 
     private fun overviewRackOffset(lane: Int, cameraLane: Double): Float {
         if (overview <= 0.0001) return 0f
-        val reach = OVERVIEW_RACKS_PER_SIDE.toDouble()
+        val reach = OVERVIEW_VISIBLE_HALF_LANES.toDouble()
         val relative = (lane - cameraLane).coerceIn(-reach, reach)
         return (relative * OVERVIEW_RACK_STEP * overview).toFloat()
     }
 
     private fun overviewDragBasisLocked(): FloatArray {
         val vp = lastProjection * lastView
-        val baseY = -4.6 + fieldHeight(actorRow.toDouble(), actorLane.toDouble()) +
-            (laneLifts[actorLane] ?: 0.0)
+        val cameraLane = columnCamera.value / LANE_PITCH + 2.0
+        val centerLane = floor(cameraLane + 0.5).toInt()
+        val baseY = -4.6 + fieldHeight(actorRow.toDouble(), centerLane.toDouble()) +
+            (laneLifts[centerLane] ?: 0.0)
         val baseZ = (actorRow - 15.5) * ROW_PITCH + trackZ
         val from = vp.transformPoint(
             Vec3(
-                ((actorLane - 2) * LANE_PITCH - trackX).toFloat(),
-                (baseY + 1.85).toFloat(),
+                ((centerLane - 2) * LANE_PITCH - trackX).toFloat(),
+                (baseY + 1.85 + overviewRackOffset(centerLane, cameraLane)).toFloat(),
                 baseZ.toFloat(),
             ),
         )
         val to = vp.transformPoint(
             Vec3(
-                ((actorLane - 1) * LANE_PITCH - trackX).toFloat(),
-                (baseY + 1.85 + OVERVIEW_RACK_STEP * overview).toFloat(),
+                ((centerLane - 1) * LANE_PITCH - trackX).toFloat(),
+                (baseY + 1.85 + overviewRackOffset(centerLane + 1, cameraLane)).toFloat(),
                 baseZ.toFloat(),
             ),
         )
@@ -1483,10 +1487,9 @@ class OpticalSceneController {
         if (overviewOrder.isNotEmpty() && overview > 0.001) {
             val vp = lastProjection * lastView
             val cameraLane = columnCamera.value / LANE_PITCH + 2.0
-            val centerLane = actorLane
-            val (laneMin, laneMax) = overviewLaneBoundsLocked()
+            val centerLane = floor(cameraLane + 0.5).toInt()
             val rowZ = ((actorRow - 15.5) * ROW_PITCH + trackZ).toFloat()
-            for (offset in laneMin..laneMax) {
+            for (offset in -OVERVIEW_VISIBLE_HALF_LANES..OVERVIEW_VISIBLE_HALF_LANES) {
                 val lane = centerLane + offset
                 val column = overviewColumnAtLaneLocked(lane) ?: continue
                 val distance = abs(lane - cameraLane)
@@ -1613,7 +1616,8 @@ class OpticalSceneController {
                 overviewDownY = y
                 overviewLastX = x
                 overviewLastY = y
-                overviewDragIndex = overviewIndex.toDouble()
+                val cameraLane = columnCamera.value / LANE_PITCH + 2.0
+                overviewDragIndex = overviewIndex + (cameraLane - actorLane)
                 overviewDragSamples.clear()
                 overviewLastMotionMs = Long.MIN_VALUE / 2
                 overviewLastTravelDir = 0f
@@ -1932,6 +1936,10 @@ class OpticalSceneController {
             if (reducedMotion) {
                 columnCamera.reset(detailColumnX)
                 rail.reset(detailRailZ)
+            } else if (overviewDragActive) {
+                val dragColumnX = ((overviewDragIndex + (actorLane - overviewIndex)) - 2.0) * LANE_PITCH
+                columnCamera.damp(dragColumnX, RATE_OVERVIEW_DRAG, seconds)
+                rail.damp(detailRailZ, RATE_CAMERA, seconds)
             } else {
                 columnCamera.damp(detailColumnX, RATE_CAMERA, seconds)
                 rail.damp(detailRailZ, RATE_CAMERA, seconds)
@@ -2190,6 +2198,7 @@ class OpticalSceneController {
         // ---- 可见格位（NativeScene::visibleCells）----
         val cells = if (overviewEmpty) emptyList() else visibleCellsLocked(aspect, projection, view)
         val cameraLane = columnCamera.value / LANE_PITCH + 2.0
+        val cameraCenterLane = floor(cameraLane + 0.5).toInt()
         val actorCell = CellCoord(actorLane, actorRow)
         val returningCells = if (returning.isEmpty()) emptySet() else returning.mapTo(HashSet(returning.size)) { it.cell }
         val extended = detailScope == CdDetailScope.EXTENDED
@@ -2296,7 +2305,7 @@ class OpticalSceneController {
         if (overviewRackTransforms != null && !overviewEmpty) {
             overviewRackTransforms[actorLane] = actorModel
         }
-        if (!overviewEmpty) {
+        if (!overviewEmpty && (!overviewTarget || abs(actorLane - cameraCenterLane) <= OVERVIEW_VISIBLE_HALF_LANES)) {
             heroActors += CardActorState(
                 cell = actorCell,
                 model = actorModel,
@@ -2327,7 +2336,7 @@ class OpticalSceneController {
             actor.model = model
             val column = columnAtLaneLocked(actor.cell.lane)
             val index = column?.let { wrapIndex(actor.cell.row - it.firstRow, it.count) } ?: 0
-            if (!overviewEmpty) {
+            if (!overviewEmpty && (!overviewTarget || abs(actor.cell.lane - cameraCenterLane) <= OVERVIEW_VISIBLE_HALF_LANES)) {
                 heroActors += CardActorState(
                     cell = actor.cell,
                     model = model,
@@ -2481,8 +2490,7 @@ class OpticalSceneController {
     /** 资料库 / 俯瞰呼吸是否处于活跃期（详情态或减弱动效时不持续出帧）。 */
     private fun ambientBreathingActiveLocked(): Boolean =
         !reducedMotion && !bootActive && !targetDetailMode && detail < 0.01 && reveal > 0.0 &&
-            actorReturnY == null && !returning.any { it.returnY != null } &&
-            (overviewTarget || simTimeSec - lastInteraction > IDLE_DELAY_SECONDS || idleGain > 0.001)
+            actorReturnY == null && !returning.any { it.returnY != null }
 
     /**
      * 场景是否还需要出下一帧。
@@ -2796,7 +2804,7 @@ class OpticalSceneController {
             maxY = max(maxY, point.y)
             maxZ = max(maxZ, point.z)
         }
-        val yExtent = VIEW_Y_EXTENT + OVERVIEW_RACKS_PER_SIDE * OVERVIEW_RACK_STEP * overview.toFloat()
+        val yExtent = VIEW_Y_EXTENT + OVERVIEW_VISIBLE_HALF_LANES * OVERVIEW_RACK_STEP * overview.toFloat()
         for (vertex in vertices) {
             if (vertex.y >= -yExtent && vertex.y <= yExtent) include(vertex)
         }
@@ -2812,12 +2820,13 @@ class OpticalSceneController {
         }
         if (maxX < minX) return emptyList()
 
+        val cameraCenterLane = floor(trackX / LANE_PITCH + 2.0 + 0.5).toInt()
         val minLane = max(
-            actorLane - MAX_VISIBLE_LANES,
+            cameraCenterLane - MAX_VISIBLE_LANES,
             floor((minX - CARD_HALF_WIDTH + trackX) / LANE_PITCH + 2.0).toInt() - 1,
         )
         val maxLane = min(
-            actorLane + MAX_VISIBLE_LANES,
+            cameraCenterLane + MAX_VISIBLE_LANES,
             ceil((maxX + CARD_HALF_WIDTH + trackX) / LANE_PITCH + 2.0).toInt() + 1,
         )
         val minRow = max(
@@ -2829,9 +2838,8 @@ class OpticalSceneController {
             ceil((maxZ + 0.6 - trackZ) / ROW_PITCH + 15.5).toInt() + 2,
         )
         val result = ArrayList<CellCoord>()
-        val (overviewLeft, overviewRight) = if (overviewTarget) overviewLaneBoundsLocked() else 0 to 0
         for (lane in minLane..maxLane) {
-            if (overviewTarget && (lane < actorLane + overviewLeft || lane > actorLane + overviewRight)) continue
+            if (overviewTarget && (overviewOrder.isEmpty() || abs(lane - cameraCenterLane) > OVERVIEW_VISIBLE_HALF_LANES)) continue
             val x = ((lane - 2) * LANE_PITCH - trackX).toFloat()
             for (row in minRow..maxRow) {
                 val z = ((row - 15.5) * ROW_PITCH + trackZ).toFloat()
@@ -2878,15 +2886,15 @@ class OpticalSceneController {
         val indexLocalCenterZ = if (portrait) -2.65f else -3.27f
         val indexRailU = 0.14f - 0.5f
         val railY = (-4.6 + settlingWave(0.0) + LANE_LIFT + topY + 0.92).toFloat()
-        val rackBaseZ = rackTransforms[actorLane]?.m?.get(14)
+        val cameraCenterLane = floor(cameraLane + 0.5).toInt()
+        val rackBaseZ = rackTransforms[cameraCenterLane]?.m?.get(14)
+            ?: rackTransforms[actorLane]?.m?.get(14)
             ?: (((actorRow - 15.5) * ROW_PITCH + trackZ).toFloat())
         val badgeCenterZ = rackBaseZ + indexLocalCenterZ
         val railZ = badgeCenterZ + indexRailU * indexWidth
 
-        val cameraCenterLane = floor(cameraLane + 0.5).toInt()
-        val (boundMin, boundMax) = overviewLaneBoundsLocked()
-        val minLane = max(actorLane + boundMin, cameraCenterLane - 3)
-        val maxLane = min(actorLane + boundMax, cameraCenterLane + 3)
+        val minLane = cameraCenterLane - 4
+        val maxLane = cameraCenterLane + 4
 
         val labels = ArrayList<OverviewHudLabelItem>(8)
         val badgeItems = ArrayList<OverviewIndexItem>(8)
@@ -2995,8 +3003,8 @@ class OpticalSceneController {
             val t = ((d - 2.35) / (4.15 - 2.35)).coerceIn(0.0, 1.0)
             return (1.0 - t * t * (3.0 - 2.0 * t)).toFloat()
         }
-        val railHalfSpan = OVERVIEW_RACKS_PER_SIDE + 1
-        for (segLane in (actorLane - railHalfSpan) until (actorLane + railHalfSpan)) {
+        val railHalfSpan = OVERVIEW_VISIBLE_HALF_LANES
+        for (segLane in (cameraCenterLane - railHalfSpan) until (cameraCenterLane + railHalfSpan)) {
             val fade0 = railFadeAt(segLane)
             val fade1 = railFadeAt(segLane + 1)
             if (fade0 <= 0.002f && fade1 <= 0.002f) continue
