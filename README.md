@@ -1,61 +1,75 @@
 # RMDKOTLIN · RHINE MUSIC DATABASE for Android
 
-**基于莱茵生命终端的音乐面板 · Android 竖屏 / 横屏 · 纯 Kotlin + Jetpack Compose 重写版**
+**致敬《明日方舟》特别映像「莱茵生命：访问」的 3D 终端音乐播放器 · 纯 Kotlin + Jetpack Compose + OpenGL ES 3.0**
 
 > [!NOTE]
-> **上游来源**：本项目基于 **[MikeQu223/Rhine-Music-Database](https://github.com/MikeQu223/Rhine-Music-Database)**（`v1.3.25`）针对 **Android 手机竖屏 / 横屏**重写与增强，包名 `com.rmdkotlin.app`。仓库完整保留原项目 [MIT License](LICENSE) 与相关参考项目版权声明；Windows / macOS / Linux / iOS 原版请前往上游仓库获取。
+> **上游来源与致谢**：本项目基于 **[MikeQu223 / Rhine-Music-Database](https://github.com/MikeQu223/Rhine-Music-Database)**（初始基线 `v1.3.25`，音频链路与 Rhine DSP 同步自 `v2.3.25`）面向 **Android 竖屏 / 横屏**重写与增强，包名 `com.rmdkotlin.app`。完整保留原项目 [MIT License](LICENSE) 及相关参考项目版权声明；特别致谢原作者 **`MikeQu223`** 与音频链路贡献者 **`迢辰（Aibeto）`**。Windows / macOS / Linux / iOS 原版请前往上游仓库获取。
 >
-> **仓库布局**：仓库根就是 Kotlin 安卓工程（`app/`、`build.gradle.kts`、`settings.gradle.kts`、`gradlew`），克隆后直接构建。上游 Qt 6 / QML / C++ 实现已整体收进 [`legacy-qt/`](legacy-qt/)（历史发布线 `RMD4A.V1.3.33`），仅作对照与资源来源，不再参与构建。
+> **仓库布局**：仓库根即 Kotlin 安卓工程（`app/`、`build.gradle.kts`、`settings.gradle.kts`、`gradlew`），克隆后即可直接构建。早期 Qt 6 / QML / C++ 历史线（`RMD4A.V1.3.33`）已整体归档至 [`legacy-qt/`](legacy-qt/)，不再参与当前构建。
 >
-> 本仓库**不包含**第三方音源插件目录（`legacy-qt/MusicBridge/local-plugins/`）；Releases 发布的都是面向 **Android `arm64-v8a`** 实机验证过的正式签名 APK。
+> 本仓库**不包含**第三方音源插件目录（`legacy-qt/MusicBridge/local-plugins/`）；Releases 均发布面向 **Android `arm64-v8a`** 实机验证的正式签名 APK。
 
-本项目是对《明日方舟》特别映像「莱茵生命：访问」终端界面的非官方复刻。界面为 Jetpack Compose，3D 资料库存档为 OpenGL ES 3.0，音频走 Media3 / ExoPlayer。运行在 **Android 9 及以上（`arm64-v8a`，`minSdk 28`）**；支持竖屏与横屏，横屏按原项目 iPad / 桌面宽屏布局排布。
+**RMDKOTLIN** 是一款运行在 **Android 9.0 及以上（`arm64-v8a`，`minSdk 28`）** 的非官方复刻音乐终端：UI 由 **Jetpack Compose** 构建，3D 唱片架与全息俯瞰由 **OpenGL ES 3.0** 实时渲染，音频播放与声学处理基于 **Media3 / ExoPlayer** 与纯 Kotlin 移植的 **Rhine DSP**。竖屏单手顺滑交互，横屏还原原项目 iPad / 桌面宽屏布局；开启自动旋转时会严格遵循系统旋转锁。
 
-六个音源：**网易云 / QQ / 酷狗 / 波点 / 塞壬唱片 / 本地音乐**。四个在线音源协议均为纯 Kotlin 实现，逐接口对标上游插件，运行时不依赖 Node.js。**音质与可播范围取决于账号权限；下载仅限单曲手动缓存与导出，不含批量解析或去 DRM。**
+内置六大音源：**网易云 / QQ / 酷狗 / 波点 / 塞壬唱片 / 本地音乐**。四个在线音源协议全部采用纯 Kotlin 原生实现，运行时零 Node.js 依赖。**音质与可播范围取决于账号权限；下载仅限单曲手动缓存与导出，不含批量解析或去 DRM。**
 
-[实机预览](#实机预览) · [下载安装](#下载与安装) · [功能列表](#功能列表) · [源码构建](#从源码构建) · [版本改动](#版本改动) · [上游与致谢](#参考项目与上游来源)
+[实机预览与介绍视频](#实机预览) · [核心亮点](#核心亮点) · [下载安装](#下载与安装) · [功能列表](#功能列表) · [从源码构建](#从源码构建) · [版本改动](#版本改动) · [上游与致谢](#参考项目与上游来源)
 
 ---
 
 ## 实机预览
 
-Android 实机截图（竖屏）：
+**▶ 介绍视频（莱茵浅色主视觉 · 全功能概览 + 原创合成配乐）**
+
+- [RMDKOTLIN 介绍视频（MP4 · 900×1600 · 39.7 秒 · 8.0 MB · 含原创配乐）](Assets/previews/rmdkotlin-promo.mp4)
+
+Android `V4.6` 实机截图（竖屏）：
 
 <table>
   <tr>
-    <td width="50%"><img src="Assets/previews/android_archive.png" alt="音乐资料库与 3D 档案" /></td>
-    <td width="50%"><img src="Assets/previews/android_discover.png" alt="发现页：精选档案与榜单" /></td>
+    <td width="50%"><img src="Assets/previews/android_archive.png" alt="3D 音乐资料库（莱茵暗色）" /></td>
+    <td width="50%"><img src="Assets/previews/android_overview.png" alt="3D 俯瞰选单（选择专辑）" /></td>
   </tr>
   <tr>
-    <td align="center"><strong>音乐资料库（3D 档案）</strong></td>
-    <td align="center"><strong>发现页 · 精选与榜单</strong></td>
+    <td align="center"><strong>3D 音乐资料库（莱茵暗色）</strong></td>
+    <td align="center"><strong>3D 俯瞰选单 · 贴列歌单名与全息标尺</strong></td>
   </tr>
   <tr>
-    <td width="50%"><img src="Assets/previews/android_detail.png" alt="歌曲详情与 3D 唱片盒" /></td>
-    <td width="50%"><img src="Assets/previews/android_lyrics.png" alt="同步歌词界面" /></td>
+    <td width="50%"><img src="Assets/previews/android_glass.png" alt="透明液态玻璃主题" /></td>
+    <td width="50%"><img src="Assets/previews/android_detail.png" alt="歌曲详情页与旋转 CD" /></td>
   </tr>
   <tr>
-    <td align="center"><strong>歌曲详情与播放控制</strong></td>
-    <td align="center"><strong>同步歌词界面</strong></td>
+    <td align="center"><strong>透明液态玻璃主题（3D 资料库）</strong></td>
+    <td align="center"><strong>歌曲详情页（旋转 CD · 独立音量条）</strong></td>
   </tr>
   <tr>
-    <td width="50%"><img src="Assets/previews/android_settings.png" alt="面板设置页" /></td>
-    <td width="50%" align="center">
-      <strong>面板与音频设置</strong><br /><br />
-      <strong>▶ 介绍视频</strong><br />
-      <a href="Assets/previews/rmdkotlin-promo.mp4">RMDKOTLIN 介绍视频（MP4 · 900×1600 · 26 秒）</a>
-    </td>
+    <td width="50%"><img src="Assets/previews/android_settings.png" alt="Rhine DSP 声学调音" /></td>
+    <td width="50%"><img src="Assets/previews/android_discover.png" alt="发现页与音乐档案" /></td>
+  </tr>
+  <tr>
+    <td align="center"><strong>Rhine DSP 声学调音（实时 dBFS 遥测）</strong></td>
+    <td align="center"><strong>发现页 · 音乐档案</strong></td>
   </tr>
 </table>
 
 ---
 
+## 核心亮点
+
+- **沉浸式 3D 唱片架与全息俯瞰**：OpenGL ES 3.0 实时渲染金属 / 磨砂聚合物与透明液态玻璃两套 3D 唱片盒，支持随播放状态呼吸跃动（对齐上游 `v2.3.25`）、封面印花淡入、封条竖排曲名；长按进入「选择专辑」三维俯瞰，贴合 CD 列顶面展示 `Archive_HUD` 三维歌单名与 `Archive_Index` 全息索引标尺。
+- **Rhine DSP 自研声学引擎与 432 Hz**：纯 Kotlin 移植上游 MIT Flick DSP，内置至多 31 段 RBJ Biquad EQ、AutoEq（`ParametricEQ.txt`）导入、BS2B 耳机串馈、立体声空间/混响/平衡、音量增强、联动压缩与峰值限幅；支持 `432 Hz` 参考音高与 `0–1000 ms` 可调淡入淡出。
+- **双开屏动画与应用内更新**：默认还原上游 22 秒五幕完整开屏动画（含 `ID CONFIRMED` 昵称显现），也提供 3.3 秒简短扫描版切换；连续跳过 3 次时贴心提示可切简短版。设置 → 关于内置 GitHub Releases 下载进度条与拉起安装器，更新无需跳浏览器。
+- **双主题与精致细节**：莱茵暗色（琥珀金）与透明液态玻璃（冰空蓝）无缝切换；竖屏详情页融合上游 iOS 版式（裸心形图标、总时长与刻度对比度）与经典的 V4.2 终端播放主控 / 底部 5 栏工具条，附独立 `VOL` 音量滑块与离开详情页实时同步的底部迷你进度条；点赞 / 歌单操作弹窗采用脉冲徽章 + 渐变倒计时卡片。
+- **高性能与低功耗**：全屏遮挡（设置 / 发现 / 搜索 / 队列 / 非玻璃歌词）时 3D 自动停帧至 `0 FPS` 且保留 EGL 上下文；支持可变分辨率（50%–80% 动态档）、`FXAA / SSAA / TAA / FSR1` 与首次启动自动画质测速。
+
+---
+
 ## 下载与安装
 
-前往 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载最新的 `RMDKOTLIN.V4.6-android-arm64-v8a-signed.apk` 侧载安装。
+前往 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载最新的 `RMDKOTLIN.V4.6-android-arm64-v8a-signed.apk` 侧载安装（已安装旧版亦可直接通过应用内检查更新）。
 
 - **系统要求**：Android 9.0（API 28）及以上、`arm64-v8a`、OpenGL ES 3.0+。
-- **音频后端**：Media3 / ExoPlayer 1.5.1；`RhineMediaService` 前台媒体服务维护通知栏、锁屏元数据与音频焦点调度。
+- **音频后端**：Media3 / ExoPlayer 1.5.1 + `RhineDspAudioProcessor`；`RhineMediaService` 前台服务维护通知栏、锁屏元数据与音频焦点调度。
 - **签名**：发布包使用统一发布密钥（`CN=RMDKOTLIN`）。若曾安装过不同签名密钥的构建，需先卸载旧包。
 - **与 Qt 版并存**：Qt 历史线包名 `com.rmd4a.app`，与 Kotlin 版 `com.rmdkotlin.app` 可同时安装。
 - **其他平台**：Windows / macOS / Linux / iOS 请前往 [上游 Releases](https://github.com/MikeQu223/Rhine-Music-Database/releases)。
@@ -84,13 +98,16 @@ Android 实机截图（竖屏）：
 - [x] 歌单曲目正序 / 倒序切换
 - [x] 载入歌单后落在「当前歌单」栏，搜索栏自动换为该栏
 - [x] 单曲喜欢 / 取消喜欢（不支持服务端写入的平台落本地收藏）
+- [x] 点赞 / 取消喜欢 / 加入歌单 / 移出歌单圆角卡片与液态玻璃弹窗反馈（含脉冲徽章与倒计时进度条）
 - [ ] QQ / 波点歌单写操作
 
-### 播放与歌词
+### 播放、声学引擎与歌词
 
-- [x] 列表循环 / 单曲循环 / 随机 / 顺序，偏好持久化
+- [x] 列表循环 / 单曲循环 / 随机 / 顺序，偏好持久化；离开详情页后迷你播放条进度实时同步
+- [x] Rhine DSP 自研声学引擎：31 段 RBJ Biquad EQ、AutoEq 参数导入、BS2B 串馈、声场/混响/平衡、音量增强、联动压缩与峰值限幅
+- [x] `432 Hz` 参考音高切换与可调淡入淡出时长（`0–1000 ms`，默认 `240 ms`）
+- [x] 竖屏 / 横屏详情页独立 `VOL` 音量调节（USB DAC 直通自动锁定 `100%*`）
 - [x] 同步歌词、逐句滚动、点击跳转、时间偏移校准、翻译与逐字高亮
-- [x] 切歌 / 暂停 / 恢复淡入淡出与输出增益
 - [x] 手动缓存与「导出已缓存音乐」，独立配额
 - [x] 加载失败自动重试与回退已缓存
 - [x] USB DAC 直通输出：按外接声卡自报能力协商采样率，关闭淡变、音量锁 100%（详见下方说明）
@@ -113,15 +130,15 @@ Android 实机截图（竖屏）：
 
 ### 界面与系统
 
-- [x] 竖屏 / 横屏 3D 光盘盒 / 唱片 / 资料库交互，莱茵与透明两套场景主题；横屏按原项目 iPad 宽屏布局（右栏档案卡、通栏播放条、居中弹层页）
+- [x] 竖屏 / 横屏 3D 光盘盒 / 唱片 / 资料库交互，莱茵与透明（液态玻璃）两套场景主题；横屏按原项目 iPad 宽屏布局
+- [x] 完整五幕开屏（约 22 秒，默认）与简短扫描版开屏（约 3.3 秒），附连续跳过 3 次提示
 - [x] 自动旋转开关（开启时遵循手机系统自动旋转设置，关闭锁定竖屏）
 - [x] 资料库栏位可配置（第 1~4 栏与搜索栏内容），每个栏位对应 3D 机架上一栏
 - [x] 设置二级菜单（12 个分类）与三级浮层，系统返回键逐级回退
-- [x] 界面大小无级调节（70%–150%）、CD 盒正面图集高低分辨率
-- [x] 界面切换动画与「减少动效」开关
-- [x] 亮色 / 暗色 / 跟随系统
+- [x] 界面大小无级调节（70%–150%）、CD 盒正面图集高低分辨率、CD 盒侧面竖排曲名
+- [x] 界面切换动画与「减少动效」开关、亮色 / 暗色 / 跟随系统
 - [x] 通知栏与锁屏媒体控制；蓝牙断开防外放暂停
-- [x] 本项目应用内更新检查、断点/进度条下载并拉起系统安装器（不再强制跳浏览器）
+- [x] 本项目应用内更新检查、进度条下载并拉起系统安装器（不再强制跳浏览器）
 
 ### 关于 USB DAC 直通
 
@@ -135,7 +152,7 @@ Android 实机截图（竖屏）：
 
 | 发布线 | 图形后端 | 抗锯齿与后处理 |
 | --- | --- | --- |
-| **Kotlin（当前，`arm64-v8a`）** | **OpenGL ES 3.0** | `FXAA`、`SSAA`、`TAA`（亚像素抖动 + 历史累积 + 邻域夹紧）、`FSR1`（EASU + RCAS） |
+| **Kotlin（当前，`arm64-v8a`）** | **OpenGL ES 3.0** | `FXAA 3.11`、`SSAA`、`TAA`（亚像素抖动 + 历史累积 + 邻域夹紧 + 轻量锐化）、`FSR1`（EASU + RCAS）、可变分辨率（50%–80%） |
 | Qt 历史线（`legacy-qt/`） | OpenGL ES 3.0+ / Vulkan（可选） | `FXAA`、`MSAA`、`TAA`、`EASU + RCAS` |
 
 > 上游仓库桌面与 Apple 平台支持 Vulkan / Direct3D 12（含 FSR3）/ Metal，详见上游文档。
@@ -151,7 +168,7 @@ git clone https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android.gi
 cd RhineMusicDatabase-for-android
 
 export JAVA_HOME="<你的 JDK 21 路径>"
-./gradlew :app:testDebugUnitTest      # 单元测试（206 项）
+./gradlew :app:testDebugUnitTest      # 单元测试（29 套件 / 220 项）
 ./gradlew :app:assembleRelease        # 正式签名包
 ```
 
@@ -346,7 +363,7 @@ Qt 实现收在 `legacy-qt/`，**当前布局下无法直接构建**：`CMakeLis
 
 ## 参考项目与上游来源
 
-- **[MikeQu223 / Rhine-Music-Database](https://github.com/MikeQu223/Rhine-Music-Database)**：本分支所基于的上游主项目（基线 `v1.3.25`）。
+- **[MikeQu223 / Rhine-Music-Database](https://github.com/MikeQu223/Rhine-Music-Database)**：本分支所基于的上游主项目（初始基线 `v1.3.25`，音频链路与 Rhine DSP 同步自 `v2.3.25`）；特别致谢原作者 **`MikeQu223`** 与音频链路贡献者 **`迢辰（Aibeto）`**。
 - **[Rhine-Music-Database / Rhine-Plugin-Market](https://github.com/Rhine-Music-Database/Rhine-Plugin-Market)**：四个在线音源协议的对标来源，Kotlin 客户端逐接口移植自其 `sources/` 与 `plugins/`。
 - **[NeteaseCloudMusicApiEnhanced / api-enhanced](https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced)**：网易云播放状态中继与 NCBL 听歌日志格式参考。
 - **[LBEILC / RhineLabUI](https://github.com/LBEILC/RhineLabUI)**：原界面、3D 模型与视觉场景作者，版权声明随项目保留。
