@@ -35,7 +35,14 @@ class RhineAudioPlayer(context: Context) {
 
     private var pendingMedia: PendingMedia? = null
     private var pendingPause: Runnable? = null
+    private val nextCallback: () -> Unit = { runCatching { onNextRequested?.invoke() } }
+    private val prevCallback: () -> Unit = { runCatching { onPrevRequested?.invoke() } }
     private var volumeValue: Float = 1f
+
+    private fun cancelPendingPause() {
+        pendingPause?.let { mainHandler.removeCallbacks(it) }
+        pendingPause = null
+    }
 
     /** 最近一次播放错误发生时曲目已播到的位置；同一曲目重试 / 重播从这里续播。 */
     private var errorResumeMs = 0L
@@ -86,8 +93,8 @@ class RhineAudioPlayer(context: Context) {
 
     init {
         // 系统媒体按键的上一首 / 下一首路由到宿主回调。
-        RhineMediaService.onNextRequested = { runCatching { onNextRequested?.invoke() } }
-        RhineMediaService.onPrevRequested = { runCatching { onPrevRequested?.invoke() } }
+        RhineMediaService.onNextRequested = nextCallback
+        RhineMediaService.onPrevRequested = prevCallback
 
         val token = SessionToken(appContext, ComponentName(appContext, RhineMediaService::class.java))
         val future = MediaController.Builder(appContext, token).buildAsync()
@@ -144,6 +151,7 @@ class RhineAudioPlayer(context: Context) {
         cacheKey: String = "",
         resumeAtMs: Long = 0L,
     ) {
+        cancelPendingPause()
         currentUrl = url
         currentCacheKey = cacheKey
         val req = PendingMedia(url, title, artist, album, coverUrl, cacheKey, resumeAtMs)
@@ -160,6 +168,7 @@ class RhineAudioPlayer(context: Context) {
     }
 
     private fun dispatchPlay(ctrl: MediaController, req: PendingMedia) {
+        cancelPendingPause()
         val metaBuilder = MediaMetadata.Builder()
             .setTitle(req.title)
             .setArtist(req.artist)
@@ -174,7 +183,11 @@ class RhineAudioPlayer(context: Context) {
             .build()
 
         val fadeMs = RhineMediaService.fadeDurationMs.coerceIn(0L, 1000L)
-        if (fadeMs > 0L) RhineMediaService.fadeProcessor.triggerFadeIn(fadeMs)
+        if (fadeMs > 0L) {
+            RhineMediaService.fadeProcessor.triggerFadeIn(fadeMs)
+        } else {
+            RhineMediaService.fadeProcessor.resetGain()
+        }
         runCatching {
             ctrl.setMediaItem(item, req.resumeAtMs.coerceAtLeast(0L))
             ctrl.prepare()
@@ -190,7 +203,11 @@ class RhineAudioPlayer(context: Context) {
         if (pending != null) {
             mainHandler.removeCallbacks(pending)
             pendingPause = null
-            if (fadeMs > 0L) RhineMediaService.fadeProcessor.triggerFadeIn(fadeMs)
+            if (fadeMs > 0L) {
+                RhineMediaService.fadeProcessor.triggerFadeIn(fadeMs)
+            } else {
+                RhineMediaService.fadeProcessor.resetGain()
+            }
             if (!ctrl.isPlaying) {
                 runCatching { ctrl.play() }
             }
@@ -216,7 +233,11 @@ class RhineAudioPlayer(context: Context) {
             if (ctrl.playbackState == Player.STATE_IDLE) {
                 runCatching { ctrl.prepare() }
             }
-            if (fadeMs > 0L) RhineMediaService.fadeProcessor.triggerFadeIn(fadeMs)
+            if (fadeMs > 0L) {
+                RhineMediaService.fadeProcessor.triggerFadeIn(fadeMs)
+            } else {
+                RhineMediaService.fadeProcessor.resetGain()
+            }
             runCatching { ctrl.play() }
         }
     }
@@ -230,14 +251,20 @@ class RhineAudioPlayer(context: Context) {
 
     /** 从头重播当前曲目（单曲循环使用）。 */
     fun replayCurrent() {
+        cancelPendingPause()
         val ctrl = mediaController ?: return
         if (ctrl.mediaItemCount == 0) return
+        val fadeMs = RhineMediaService.fadeDurationMs.coerceIn(0L, 1000L)
+        if (fadeMs <= 0L) {
+            RhineMediaService.fadeProcessor.resetGain()
+        }
         runCatching { ctrl.seekTo(0L) }
         runCatching { ctrl.play() }
     }
 
     /** 停止播放并清空当前曲目。 */
     fun stop() {
+        cancelPendingPause()
         val ctrl = mediaController ?: return
         runCatching { ctrl.stop() }
         runCatching { ctrl.clearMediaItems() }
@@ -263,11 +290,10 @@ class RhineAudioPlayer(context: Context) {
 
     /** 当前曲目是否已完整缓存。 */
     fun release() {
-        pendingPause?.let { mainHandler.removeCallbacks(it) }
-        pendingPause = null
+        cancelPendingPause()
         pendingMedia = null
-        RhineMediaService.onNextRequested = null
-        RhineMediaService.onPrevRequested = null
+        if (RhineMediaService.onNextRequested === nextCallback) RhineMediaService.onNextRequested = null
+        if (RhineMediaService.onPrevRequested === prevCallback) RhineMediaService.onPrevRequested = null
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null
         mediaController = null

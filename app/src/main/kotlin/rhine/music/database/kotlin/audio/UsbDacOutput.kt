@@ -47,7 +47,7 @@ object UsbDacOutput {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return null
         val devices = runCatching { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrNull() ?: return null
         return devices
-            .filter { it.type in USB_TYPES }
+            .filter(::isUsbOutput)
             .map { device ->
                 Dac(
                     device = device,

@@ -166,6 +166,28 @@ class RhineSettingsStore(context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val vault = CredentialVault(context)
+    private val undecryptableKeys = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    private fun loadCredential(key: String): String {
+        val raw = prefs.getString(key, "").orEmpty()
+        return when (val outcome = vault.decryptWithStatus(raw)) {
+            is CredentialVault.DecryptOutcome.Success -> {
+                undecryptableKeys.remove(key)
+                outcome.value
+            }
+            CredentialVault.DecryptOutcome.Failed -> {
+                // Keystore 瞬时不可用时记下该键，后续无关设置 save() 禁止用空串覆盖原密文。
+                undecryptableKeys.add(key)
+                ""
+            }
+        }
+    }
+
+    private fun putCredential(editor: SharedPreferences.Editor, key: String, value: String) {
+        if (value.isBlank() && undecryptableKeys.contains(key)) return
+        undecryptableKeys.remove(key)
+        editor.putString(key, vault.encrypt(value))
+    }
 
     fun load(): RhineAppSettings {
         val uid = prefs.getLong(KEY_UID, 0L)
@@ -182,11 +204,11 @@ class RhineSettingsStore(context: Context) {
 
         return RhineAppSettings(
             platform = MusicPlatform.fromId(prefs.getString(KEY_PLATFORM, MusicPlatform.NETEASE.id)),
-            neteaseCookie = vault.decrypt(prefs.getString(KEY_COOKIE, "").orEmpty()),
+            neteaseCookie = loadCredential(KEY_COOKIE),
             neteaseAccount = account,
-            qqCookie = vault.decrypt(prefs.getString(KEY_QQ_COOKIE, "").orEmpty()),
-            kugouCookie = vault.decrypt(prefs.getString(KEY_KUGOU_COOKIE, "").orEmpty()),
-            bodianCookie = vault.decrypt(prefs.getString(KEY_BODIAN_COOKIE, "").orEmpty()),
+            qqCookie = loadCredential(KEY_QQ_COOKIE),
+            kugouCookie = loadCredential(KEY_KUGOU_COOKIE),
+            bodianCookie = loadCredential(KEY_BODIAN_COOKIE),
             soundQuality = SoundQuality.fromLevel(prefs.getString(KEY_QUALITY, SoundQuality.LOSSLESS.apiLevel)),
             audioOutputPolicy = AudioOutputPolicy.fromId(prefs.getString(KEY_AUDIO_OUTPUT, AudioOutputPolicy.SYSTEM.id)),
             audioEngineMode = AudioEngineMode.fromId(prefs.getString(KEY_AUDIO_ENGINE, AudioEngineMode.DEFAULT.id)),
@@ -274,13 +296,13 @@ class RhineSettingsStore(context: Context) {
     fun save(settings: RhineAppSettings) {
         prefs.edit()
             .putString(KEY_PLATFORM, settings.platform.id)
-            .putString(KEY_COOKIE, vault.encrypt(settings.neteaseCookie))
+            .also { putCredential(it, KEY_COOKIE, settings.neteaseCookie) }
             .putLong(KEY_UID, settings.neteaseAccount?.uid ?: 0L)
             .putString(KEY_NICKNAME, settings.neteaseAccount?.nickname.orEmpty())
             .putString(KEY_AVATAR, settings.neteaseAccount?.avatarUrl.orEmpty())
-            .putString(KEY_QQ_COOKIE, vault.encrypt(settings.qqCookie))
-            .putString(KEY_KUGOU_COOKIE, vault.encrypt(settings.kugouCookie))
-            .putString(KEY_BODIAN_COOKIE, vault.encrypt(settings.bodianCookie))
+            .also { putCredential(it, KEY_QQ_COOKIE, settings.qqCookie) }
+            .also { putCredential(it, KEY_KUGOU_COOKIE, settings.kugouCookie) }
+            .also { putCredential(it, KEY_BODIAN_COOKIE, settings.bodianCookie) }
             .putString(KEY_QUALITY, settings.soundQuality.apiLevel)
             .putString(KEY_AUDIO_OUTPUT, settings.audioOutputPolicy.id)
             .putString(KEY_AUDIO_ENGINE, settings.audioEngineMode.id)

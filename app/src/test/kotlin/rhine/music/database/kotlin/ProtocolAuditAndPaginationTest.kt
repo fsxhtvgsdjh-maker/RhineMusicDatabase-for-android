@@ -11,6 +11,7 @@ import rhine.music.database.kotlin.protocol.MusicPlatform
 import rhine.music.database.kotlin.protocol.MusicTrack
 import rhine.music.database.kotlin.protocol.NeteaseApiClient
 import rhine.music.database.kotlin.protocol.QqMusicApiClient
+import rhine.music.database.kotlin.protocol.SirenApiClient
 
 class ProtocolAuditAndPaginationTest {
     @Test
@@ -163,5 +164,28 @@ class ProtocolAuditAndPaginationTest {
         assertEquals(12, platformLikedCountFor(MusicPlatform.QQ, isLoggedIn = true, likedKeys = keys, platformLikedTracksCount = 12))
         assertEquals(1, platformLikedCountFor(MusicPlatform.SIREN, isLoggedIn = false, likedKeys = keys, platformLikedTracksCount = 0))
         assertEquals(1, platformLikedCountFor(MusicPlatform.LOCAL, isLoggedIn = false, likedKeys = keys, platformLikedTracksCount = 0))
+    }
+
+    @Test
+    fun neteasePlaylistPaginationContinuesWhenPageFilteredOut() {
+        assertTrue(NeteaseApiClient.shouldContinuePlaylistPagination(hasMore = true, seenCountAfter = 100, seenCountBefore = 50))
+        assertFalse(NeteaseApiClient.shouldContinuePlaylistPagination(hasMore = true, seenCountAfter = 100, seenCountBefore = 100))
+        assertFalse(NeteaseApiClient.shouldContinuePlaylistPagination(hasMore = false, seenCountAfter = 120, seenCountBefore = 100))
+    }
+
+    @Test
+    fun sirenSlicePagePaginatesWithoutDuplicates() {
+        val siren = SirenApiClient()
+        val items = (1..25).map { idx ->
+            MusicTrack(id = "$idx", title = "T$idx", artist = "MSR", platform = MusicPlatform.SIREN)
+        }
+        val page1 = siren.slicePage(items, page = 1, pageSize = 10)
+        val page2 = siren.slicePage(items, page = 2, pageSize = 10)
+        val page3 = siren.slicePage(items, page = 3, pageSize = 10)
+        val page4 = siren.slicePage(items, page = 4, pageSize = 10)
+        assertEquals((1..10).map(Int::toString), page1.map { it.id })
+        assertEquals((11..20).map(Int::toString), page2.map { it.id })
+        assertEquals((21..25).map(Int::toString), page3.map { it.id })
+        assertTrue(page4.isEmpty())
     }
 }

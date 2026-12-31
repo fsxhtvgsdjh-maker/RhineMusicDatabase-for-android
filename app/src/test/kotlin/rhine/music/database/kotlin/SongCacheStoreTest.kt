@@ -139,4 +139,14 @@ class SongCacheStoreTest {
         assertEquals(1, reopened.load().size)
         assertEquals("Mugdaxkum Bar", reopened.load()[0].title)
     }
+
+    @Test
+    fun atomicSaveOverwritesCleanlyAndLeavesNoTempFile() = withStore { store, file ->
+        store.save(listOf(song(id = "1", title = "A")))
+        store.save(listOf(song(id = "2", title = "B"), song(id = "3", title = "C")))
+        val loaded = store.load()
+        assertEquals(2, loaded.size)
+        assertEquals(listOf("2", "3"), loaded.map { it.id })
+        assertFalse(File(file.parentFile, "${file.name}.tmp").exists())
+    }
 }

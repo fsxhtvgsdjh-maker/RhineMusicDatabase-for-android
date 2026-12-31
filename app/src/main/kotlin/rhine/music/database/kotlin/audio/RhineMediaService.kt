@@ -16,6 +16,7 @@ import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
@@ -204,6 +205,10 @@ class RhineMediaService : MediaSessionService() {
         @Volatile
         private var audioCache: SimpleCache? = null
 
+        /** 当前正在播放/缓冲的流式缓存键，避免 clearCache 删除在播资源造成 Source error。 */
+        @Volatile
+        private var activeStreamKey: String = ""
+
         /** 当前缓存实例对应的上限（MiB）。 */
         @Volatile
         private var cacheLimitMb = 0
@@ -221,11 +226,14 @@ class RhineMediaService : MediaSessionService() {
             }
         }
 
-        /** 清空缓存内容（不释放缓存实例，避免打断正在进行的播放）。 */
+        /** 清空缓存内容（不释放缓存实例；跳过当前在播流式键以免打断正在进行的播放）。 */
         fun clearCache() {
             val cache = audioCache ?: return
+            val busy = isPlayerBusy()
+            val protectedKey = if (busy) activeStreamKey else ""
             try {
                 cache.keys.toList().forEach { key ->
+                    if (protectedKey.isNotBlank() && key == protectedKey) return@forEach
                     runCatching { cache.removeResource(key) }
                 }
             } catch (e: Throwable) {
@@ -413,11 +421,14 @@ class RhineMediaService : MediaSessionService() {
         }
     }
 
+    private var httpClient: OkHttpClient? = null
+
     override fun onCreate() {
         super.onCreate()
         activeService = this
 
         val okHttp = OkHttpClient.Builder().build()
+        httpClient = okHttp
         val httpFactory = OkHttpDataSource.Factory(okHttp)
             .setUserAgent(USER_AGENT)
         // DefaultDataSource 负责 file/content/asset 等非 http 协议，http(s) 走缓存包装。
@@ -524,6 +535,23 @@ class RhineMediaService : MediaSessionService() {
             runCatching { exo.playbackParameters = androidx.media3.common.PlaybackParameters(ratio, ratio) }
         }
         exo.addListener(object : Player.Listener {
+            private fun streamKeyOf(item: MediaItem?): String =
+                item?.localConfiguration?.let { cfg ->
+                    cfg.customCacheKey?.takeIf(String::isNotBlank) ?: cfg.uri.toString()
+                }.orEmpty()
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                activeStreamKey = streamKeyOf(mediaItem)
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                activeStreamKey = if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
+                    ""
+                } else {
+                    streamKeyOf(exo.currentMediaItem)
+                }
+            }
+
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (playWhenReady) lastPlayReadyAtMs = System.currentTimeMillis()
                 if (playWhenReady) return
@@ -690,6 +718,12 @@ class RhineMediaService : MediaSessionService() {
         mediaSourceFactory = null
         upstreamDataSourceFactory = null
         exoPlayer = null
+        activeStreamKey = ""
+        httpClient?.let { client ->
+            runCatching { client.dispatcher.executorService.shutdown() }
+            runCatching { client.connectionPool.evictAll() }
+        }
+        httpClient = null
         activeService = null
         super.onDestroy()
     }

@@ -20,9 +20,13 @@ import javax.crypto.spec.GCMParameterSpec
 class CredentialVault(context: Context) {
     private val appContext = context.applicationContext
 
+    sealed interface DecryptOutcome {
+        data class Success(val value: String) : DecryptOutcome
+        data object Failed : DecryptOutcome
+    }
+
     fun encrypt(plain: String): String {
         if (plain.isBlank()) return ""
-        if (plain.startsWith(PREFIX)) return plain
         return runCatching {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.ENCRYPT_MODE, secretKey())
@@ -35,19 +39,22 @@ class CredentialVault(context: Context) {
         }.getOrDefault(plain)
     }
 
-    fun decrypt(stored: String): String {
-        if (stored.isBlank()) return ""
-        if (!stored.startsWith(PREFIX)) return stored
+    fun decryptWithStatus(stored: String): DecryptOutcome {
+        if (stored.isBlank()) return DecryptOutcome.Success("")
+        if (!stored.startsWith(PREFIX)) return DecryptOutcome.Success(stored)
         return runCatching {
             val packed = Base64.decode(stored.removePrefix(PREFIX), Base64.NO_WRAP)
-            if (packed.size <= IV_SIZE) return@runCatching ""
+            if (packed.size <= IV_SIZE) return@runCatching DecryptOutcome.Failed
             val iv = packed.copyOfRange(0, IV_SIZE)
             val cipherText = packed.copyOfRange(IV_SIZE, packed.size)
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(TAG_BITS, iv))
-            String(cipher.doFinal(cipherText), Charsets.UTF_8)
-        }.getOrDefault("")
+            DecryptOutcome.Success(String(cipher.doFinal(cipherText), Charsets.UTF_8))
+        }.getOrDefault(DecryptOutcome.Failed)
     }
+
+    fun decrypt(stored: String): String =
+        (decryptWithStatus(stored) as? DecryptOutcome.Success)?.value.orEmpty()
 
     private fun secretKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }

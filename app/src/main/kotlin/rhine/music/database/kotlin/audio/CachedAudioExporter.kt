@@ -54,17 +54,22 @@ object CachedAudioExporter {
         val okHttp = OkHttpClient()
         var exported = 0
         var failed = 0
-        songs.forEachIndexed { index, song ->
-            onProgress(index, songs.size)
-            val ok = runCatching {
-                if (!SongCacheEngine.isCached(song.cacheKey)) return@runCatching false
-                val (ext, mime) = guessFormat(song)
-                writeSong(context, cache, song, fileNameFor(song, ext), mime, okHttp)
-                true
-            }.getOrDefault(false)
-            if (ok) exported++ else failed++
+        try {
+            onProgress(0, songs.size)
+            songs.forEachIndexed { index, song ->
+                val ok = runCatching {
+                    if (!SongCacheEngine.isCached(song.cacheKey)) return@runCatching false
+                    val (ext, mime) = guessFormat(song)
+                    writeSong(context, cache, song, fileNameFor(song, ext), mime, okHttp)
+                    true
+                }.getOrDefault(false)
+                if (ok) exported++ else failed++
+                onProgress(index + 1, songs.size)
+            }
+        } finally {
+            runCatching { okHttp.dispatcher.executorService.shutdown() }
+            runCatching { okHttp.connectionPool.evictAll() }
         }
-        onProgress(songs.size, songs.size)
         Result.success(Summary(exported, failed, exportLocation(context)))
     }
 

@@ -259,6 +259,7 @@ class NeteaseApiClient(
         if (uid <= 0L) return@withContext emptyList()
         val pageSize = limit.coerceIn(1, 200)
         val out = LinkedHashMap<String, MusicPlaylistSummary>()
+        val seenRawIds = HashSet<Long>()
         var offset = 0
         for (page in 0 until 50) {
             val resp = weapiPost(
@@ -267,11 +268,12 @@ class NeteaseApiClient(
             )
             val arr = resp.optJSONArray("playlist") ?: break
             if (arr.length() == 0) break
-            val before = out.size
+            val seenBefore = seenRawIds.size
             for (i in 0 until arr.length()) {
                 val item = arr.optJSONObject(i) ?: continue
                 val id = item.optLong("id", 0L)
                 if (id <= 0L) continue
+                seenRawIds.add(id)
                 val isSub = item.optBoolean("subscribed", false)
                 if (subscribed != null && isSub != subscribed) continue
                 val creatorName = item.optJSONObject("creator")?.optString("nickname").orEmpty()
@@ -291,7 +293,7 @@ class NeteaseApiClient(
                 )
             }
             offset += arr.length()
-            if (!resp.optBoolean("more", false) || out.size == before) break
+            if (!shouldContinuePlaylistPagination(resp.optBoolean("more", false), seenRawIds.size, seenBefore)) break
         }
         out.values.toList()
     }
@@ -1358,6 +1360,12 @@ class NeteaseApiClient(
             }
             return allIds to missingIds
         }
+
+        internal fun shouldContinuePlaylistPagination(
+            hasMore: Boolean,
+            seenCountAfter: Int,
+            seenCountBefore: Int,
+        ): Boolean = hasMore && seenCountAfter > seenCountBefore
 
         /** 解析 `/api/album/sublist` 单页结果，返回 `(albums, hasMore)`。 */
         internal fun parseSubscribedAlbumsPage(resp: JSONObject): Pair<List<MusicAlbum>, Boolean> {

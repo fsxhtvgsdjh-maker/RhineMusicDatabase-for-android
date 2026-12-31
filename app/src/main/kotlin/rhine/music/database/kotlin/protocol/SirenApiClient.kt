@@ -171,7 +171,15 @@ class SirenApiClient(
                 track.artist.contains(q, ignoreCase = true) ||
                 track.album.contains(q, ignoreCase = true)
         }
-        SearchResult(type = type, tracks = matched, page = page, pageSize = pageSize, total = matched.size)
+        val safePageSize = pageSize.coerceAtLeast(1)
+        val paged = slicePage(matched, page, safePageSize)
+        SearchResult(type = type, tracks = paged, page = page, pageSize = safePageSize, total = matched.size)
+    }
+
+    internal fun slicePage(matched: List<MusicTrack>, page: Int, pageSize: Int): List<MusicTrack> {
+        val safePageSize = pageSize.coerceAtLeast(1)
+        val offset = (page - 1).coerceAtLeast(0) * safePageSize
+        return matched.drop(offset).take(safePageSize)
     }
 
     /**

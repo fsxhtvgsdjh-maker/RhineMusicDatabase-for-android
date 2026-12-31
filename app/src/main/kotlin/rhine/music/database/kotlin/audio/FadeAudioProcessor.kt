@@ -46,6 +46,35 @@ class FadeAudioProcessor : BaseAudioProcessor() {
         }
     }
 
+    fun resetGain() {
+        synchronized(lock) {
+            gain = 1.0f
+            startGain = 1.0f
+            targetGain = 1.0f
+            rampSamplesTotal = 0L
+            rampSamplesDone = 0L
+        }
+    }
+
+    internal fun currentGainForTest(): Float = synchronized(lock) { gain }
+
+    override fun onFlush() {
+        synchronized(lock) {
+            // 仅清理残留的淡出静音态，避免破坏 dispatchPlay 在 prepare 前刚触发的淡入包络。
+            if (targetGain < 1.0f) {
+                gain = 1.0f
+                startGain = 1.0f
+                targetGain = 1.0f
+                rampSamplesTotal = 0L
+                rampSamplesDone = 0L
+            }
+        }
+    }
+
+    override fun onReset() {
+        resetGain()
+    }
+
     override fun onConfigure(inputFormat: AudioFormat): AudioFormat {
         return if (inputFormat.encoding in SUPPORTED_ENCODINGS) {
             inputFormat

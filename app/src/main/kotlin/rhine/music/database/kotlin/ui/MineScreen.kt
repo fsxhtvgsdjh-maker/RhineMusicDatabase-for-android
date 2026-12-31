@@ -23,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -70,19 +71,22 @@ fun MineScreen(
 ) {
     var selectedSubTab by remember(platform) { mutableIntStateOf(0) } // 0 = 我的歌单, 1 = 收藏专辑
     val memKey = "$scrollMemoryKeyPrefix:tab$selectedSubTab"
-    val restored = remember(memKey) { ScrollMemoryStore.restore(memKey) }
-    val listState = rememberLazyListState(
-        initialFirstVisibleItemIndex = restored.first,
-        initialFirstVisibleItemScrollOffset = restored.second,
-    )
-    DisposableEffect(memKey) {
-        onDispose {
-            ScrollMemoryStore.save(
-                memKey,
-                listState.firstVisibleItemIndex,
-                listState.firstVisibleItemScrollOffset,
-            )
+    val listState = key(memKey) {
+        val restored = remember { ScrollMemoryStore.restore(memKey) }
+        val state = rememberLazyListState(
+            initialFirstVisibleItemIndex = restored.first,
+            initialFirstVisibleItemScrollOffset = restored.second,
+        )
+        DisposableEffect(Unit) {
+            onDispose {
+                ScrollMemoryStore.save(
+                    memKey,
+                    state.firstVisibleItemIndex,
+                    state.firstVisibleItemScrollOffset,
+                )
+            }
         }
+        state
     }
 
     val createdPlaylists = remember(playlists) { playlists.filter { !it.subscribed } }

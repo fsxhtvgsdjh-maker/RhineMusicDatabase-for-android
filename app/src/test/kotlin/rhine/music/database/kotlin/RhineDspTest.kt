@@ -12,6 +12,7 @@ import rhine.music.database.kotlin.audio.DspConfig
 import rhine.music.database.kotlin.audio.DspCrossfeedMode
 import rhine.music.database.kotlin.audio.DspEqPreset
 import rhine.music.database.kotlin.audio.DspSpaceMode
+import rhine.music.database.kotlin.audio.FadeAudioProcessor
 import rhine.music.database.kotlin.audio.RhineDspAudioProcessor
 import rhine.music.database.kotlin.audio.UiSoundFeedback
 import kotlin.math.PI
@@ -258,5 +259,51 @@ class RhineDspTest {
         for (v in 3..8) {
             assertEquals("Voice $v should have 5% weight", 5, counts[v])
         }
+    }
+
+    @Test
+    fun dspEffectivePreampCombinesAutoEqAndUserPreampConsistently() {
+        val autoEqBands = listOf(
+            rhine.music.database.kotlin.audio.DspBandSpec(
+                type = DspBandType.PEAKING,
+                hz = 1000f,
+                db = 2f,
+                q = 1f,
+            ),
+        )
+        val off = DspConfig(eqPreset = DspEqPreset.OFF, preampDb = -3)
+        assertEquals(-3f, off.effectivePreampDb, 1e-4f)
+
+        val custom = DspConfig(
+            eqPreset = DspEqPreset.CUSTOM,
+            autoEqBands = autoEqBands,
+            autoEqPreampDb = -4.5f,
+            preampDb = 2,
+        )
+        assertEquals(-2.5f, custom.effectivePreampDb, 1e-4f)
+    }
+
+    @Test
+    fun fadeAudioProcessorFlushRestoresFadeOutOnlyAndPreservesFadeIn() {
+        val fade = FadeAudioProcessor()
+        val fmt = androidx.media3.common.audio.AudioProcessor.AudioFormat(
+            48000,
+            2,
+            androidx.media3.common.C.ENCODING_PCM_16BIT,
+        )
+        fade.configure(fmt)
+        // Fade-out drives targetGain < 1 -> flush must reset back to unity so fadeDurationMs=0 cannot stay muted.
+        fade.triggerFadeOut(100L)
+        fade.flush()
+        assertEquals(1.0f, fade.currentGainForTest(), 1e-4f)
+
+        // Fade-in starts at gain=0 targeting 1.0 -> flush during prepare() must preserve the ramp start.
+        fade.triggerFadeIn(200L)
+        fade.flush()
+        assertEquals(0.0f, fade.currentGainForTest(), 1e-4f)
+
+        // Explicit resetGain restores unity immediately.
+        fade.resetGain()
+        assertEquals(1.0f, fade.currentGainForTest(), 1e-4f)
     }
 }

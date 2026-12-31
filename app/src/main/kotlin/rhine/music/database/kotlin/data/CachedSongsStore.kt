@@ -7,6 +7,9 @@ import rhine.music.database.kotlin.audio.SongCacheKeys
 import rhine.music.database.kotlin.protocol.MusicPlatform
 import rhine.music.database.kotlin.protocol.MusicTrack
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
  * 一首已手动缓存的歌曲（落盘元数据，供「已缓存」列表页与离线播放使用）。
@@ -69,10 +72,37 @@ class CachedSongsStore(private val file: File) {
     @Synchronized
     fun save(songs: List<CachedSong>) {
         runCatching {
-            file.parentFile?.let { if (!it.isDirectory) it.mkdirs() }
+            val parent = file.parentFile
+            if (parent != null && !parent.isDirectory) parent.mkdirs()
             val arr = JSONArray()
             songs.forEach { arr.put(encode(it)) }
-            file.writeText(arr.toString(), Charsets.UTF_8)
+            val bytes = arr.toString().toByteArray(Charsets.UTF_8)
+            val tmp = File(parent, "${file.name}.tmp")
+            try {
+                FileOutputStream(tmp).use { out ->
+                    out.write(bytes)
+                    out.flush()
+                    runCatching { out.fd.sync() }
+                }
+                val moved = runCatching {
+                    Files.move(
+                        tmp.toPath(),
+                        file.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE,
+                    )
+                    true
+                }.recoverCatching {
+                    Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                    true
+                }.getOrDefault(false)
+                if (!moved && !tmp.renameTo(file)) {
+                    if (file.exists()) file.delete()
+                    tmp.renameTo(file)
+                }
+            } finally {
+                if (tmp.exists()) runCatching { tmp.delete() }
+            }
         }
     }
 

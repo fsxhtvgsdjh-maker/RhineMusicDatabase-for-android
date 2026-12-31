@@ -268,12 +268,19 @@ fun DetailSheet(
             .ifBlank { track?.platform?.displayName ?: "ARCHIVE" }
         val resolvedArtist = track?.artist?.takeIf { it.isNotBlank() } ?: "RHINE TERMINAL"
 
+        var dragFraction by remember(track?.cacheKey, isCurrent) { mutableStateOf<Float?>(null) }
         val safeDuration = max(1L, durationMs)
         val safePosition = positionMs.coerceIn(0L, safeDuration)
         val fraction = if (durationMs > 0L) {
             (safePosition.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
         } else {
             0f
+        }
+        val displayFraction = dragFraction ?: fraction
+        val displayPositionMs = if (dragFraction != null) {
+            (durationMs * dragFraction!!).toLong().coerceIn(0L, safeDuration)
+        } else {
+            safePosition
         }
         val canSeek = isCurrent && durationMs > 0L
 
@@ -283,7 +290,7 @@ fun DetailSheet(
             isPlaying -> "正在播放"
             else -> "已暂停"
         }
-        val leftClock = if (isCurrent) formatClockMs(positionMs) else "00:00"
+        val leftClock = if (isCurrent) formatClockMs(displayPositionMs) else "00:00"
         val rightClock = if (isCurrent) {
             formatClockMs(durationMs)
         } else {
@@ -685,11 +692,11 @@ fun DetailSheet(
             drawRect(
                 color = colors.amber,
                 topLeft = Offset(0f, baseY),
-                size = Size(w * fraction, baseH),
+                size = Size(w * displayFraction, baseH),
             )
             drawRect(
                 color = colors.ink,
-                topLeft = Offset(w * fraction - 1.5f * unitPx, 0f),
+                topLeft = Offset(w * displayFraction - 1.5f * unitPx, 0f),
                 size = Size(3f * unitPx, 10f * unitPx),
             )
             for (tick in 0..20) {
@@ -718,26 +725,46 @@ fun DetailSheet(
                 )
             }
         }
+        val canSeekState = rememberUpdatedState(canSeek)
+        val durationState = rememberUpdatedState(durationMs)
+        val seekCallback = rememberUpdatedState(onSeekTo)
         Box(
             modifier = Modifier
                 .offset((15f * unit).dp, ((trackY - 18f) * unit).dp)
                 .size((361f * unit).dp, (44f * unit).dp)
-                .pointerInput(durationMs, isCurrent) {
+                .pointerInput(track?.cacheKey, isCurrent) {
                     detectTapGestures { offset ->
-                        if (canSeek && size.width > 0) {
+                        if (canSeekState.value && size.width > 0) {
+                            dragFraction = null
                             val ratio = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
-                            onSeekTo((durationMs * ratio).toLong())
+                            seekCallback.value((durationState.value * ratio).toLong())
                         }
                     }
                 }
-                .pointerInput(durationMs, isCurrent) {
-                    detectHorizontalDragGestures { change, _ ->
-                        change.consume()
-                        if (canSeek && size.width > 0) {
-                            val ratio = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
-                            onSeekTo((durationMs * ratio).toLong())
-                        }
-                    }
+                .pointerInput(track?.cacheKey, isCurrent) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            if (canSeekState.value && size.width > 0) {
+                                dragFraction = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                            }
+                        },
+                        onHorizontalDrag = { change, _ ->
+                            change.consume()
+                            if (canSeekState.value && size.width > 0) {
+                                dragFraction = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                            }
+                        },
+                        onDragEnd = {
+                            val target = dragFraction
+                            dragFraction = null
+                            if (canSeekState.value && target != null) {
+                                seekCallback.value((durationState.value * target).toLong())
+                            }
+                        },
+                        onDragCancel = {
+                            dragFraction = null
+                        },
+                    )
                 },
         )
 

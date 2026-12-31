@@ -105,6 +105,31 @@ internal fun sessionTrackFromJson(obj: JSONObject): SessionTrack? {
     )
 }
 
+internal fun decodePlaybackSessionJson(raw: String): PlaybackSession? = runCatching {
+    if (raw.isBlank()) return@runCatching null
+    val root = JSONObject(raw)
+    val arr = root.optJSONArray("tracks") ?: return@runCatching null
+    val savedIndex = root.optInt("index", 0)
+    val tracks = ArrayList<SessionTrack>(arr.length())
+    var remappedIndex = -1
+    for (i in 0 until arr.length()) {
+        val decoded = arr.optJSONObject(i)?.let(::sessionTrackFromJson) ?: continue
+        if (remappedIndex < 0 && i >= savedIndex) {
+            remappedIndex = tracks.size
+        }
+        tracks += decoded
+    }
+    if (tracks.isEmpty()) return@runCatching null
+    val resolvedIndex = if (remappedIndex >= 0) remappedIndex else tracks.lastIndex
+    PlaybackSession(
+        tracks = tracks,
+        index = resolvedIndex.coerceIn(0, tracks.lastIndex),
+        positionMs = root.optLong("positionMs", 0L).coerceAtLeast(0L),
+        wasPlaying = root.optBoolean("wasPlaying", false),
+        savedAtMs = root.optLong("savedAtMs", 0L),
+    )
+}.getOrNull()
+
 /**
  * 播放会话持久化（SharedPreferences + JSON）：用于冷启动后恢复队列与进度。
  * 任何读写失败都静默降级，绝不抛出。
@@ -128,21 +153,7 @@ class RhineSessionStore(context: Context) {
     }
 
     fun load(): PlaybackSession? = runCatching {
-        val raw = prefs.getString(KEY_SESSION, "").orEmpty()
-        if (raw.isBlank()) return@runCatching null
-        val root = JSONObject(raw)
-        val arr = root.optJSONArray("tracks") ?: return@runCatching null
-        val tracks = (0 until arr.length()).mapNotNull { i ->
-            arr.optJSONObject(i)?.let(::sessionTrackFromJson)
-        }
-        if (tracks.isEmpty()) return@runCatching null
-        PlaybackSession(
-            tracks = tracks,
-            index = root.optInt("index", 0).coerceIn(0, tracks.lastIndex),
-            positionMs = root.optLong("positionMs", 0L).coerceAtLeast(0L),
-            wasPlaying = root.optBoolean("wasPlaying", false),
-            savedAtMs = root.optLong("savedAtMs", 0L),
-        )
+        decodePlaybackSessionJson(prefs.getString(KEY_SESSION, "").orEmpty())
     }.getOrNull()
 
     fun clear() {

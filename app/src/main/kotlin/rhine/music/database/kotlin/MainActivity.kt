@@ -655,6 +655,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     var searchQuery by remember { mutableStateOf("") }
     var searchType by remember { mutableStateOf(SearchType.SONG) }
     var searchResult by remember { mutableStateOf<SearchResult?>(null) }
+    var searchJob by remember { mutableStateOf<Job?>(null) }
+    var searchRequestToken by remember { mutableIntStateOf(0) }
     var searchHistory by remember { mutableStateOf(historyStore.searchHistory()) }
     var playHistory by remember { mutableStateOf(historyStore.playHistory()) }
     /** 统一红心状态：键为 `平台id:歌曲id`，与服务端成功写入后落本地（塞壬 / 本地音乐仅落本地）。 */
@@ -682,6 +684,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     var artistHasMoreSongs by remember { mutableStateOf(false) }
     var artistHasMoreAlbums by remember { mutableStateOf(false) }
     var artistLoading by remember { mutableStateOf(false) }
+    var artistRequestToken by remember { mutableIntStateOf(0) }
 
     var albumOverlay by remember { mutableStateOf<MusicAlbum?>(null) }
     var albumTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
@@ -691,6 +694,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     var collectionDetailTarget by remember { mutableStateOf<CollectionDetailTarget?>(null) }
     var collectionDetailTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
     var collectionDetailLoading by remember { mutableStateOf(false) }
+    var collectionDetailRequestToken by remember { mutableIntStateOf(0) }
     var collectionDetailHasCustomOrder by remember { mutableStateOf(false) }
     var playlistNameEditor by remember { mutableStateOf<Triple<PlaylistNameEditMode, MusicPlaylistSummary?, String>?>(null) }
     var batchAddTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
@@ -1628,6 +1632,59 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         )
     }
 
+    fun cancelInFlightPlatformRequests() {
+        searchRequestToken++
+        searchJob?.cancel()
+        searchJob = null
+        isSearchingOnline = false
+        collectionDetailRequestToken++
+        artistRequestToken++
+    }
+
+    fun resetPlatformTransientUi(closeDetailAndQueue: Boolean) {
+        cancelInFlightPlatformRequests()
+        closeCustomColumn()
+        revealPlaylistSlot = false
+        onlineSearchResults = emptyList()
+        searchResult = null
+        searchActiveCategory = null
+        searchCategoryPlaylists = emptyList()
+        searchCategoryPodcasts = emptyList()
+        collectionDetailTarget = null
+        collectionDetailTracks = emptyList()
+        collectionDetailLoading = false
+        artistOverlay = null
+        artistSongs = emptyList()
+        artistAlbums = emptyList()
+        artistLoading = false
+        albumOverlay = null
+        albumTracks = emptyList()
+        albumLoading = false
+        if (collectionOverview != null || archiveOverviewActive) {
+            collectionOverview = null
+            archiveOverviewActive = false
+            controller.cancelOverview()
+        }
+        activeColumnKey = ""
+        if (activeArchiveKey == ArchiveSlotKey.SEARCH) {
+            activeArchiveKey = ArchiveSlotKey.LANE2
+        }
+        if (closeDetailAndQueue) {
+            showQueue = false
+            showLyricsPage = false
+            showComments = false
+            showPlaylistManager = false
+            isDetail = false
+            detailTargetPlaying = false
+            controller.targetDetailMode = false
+            selectedIdx = 0
+            controller.selectTrack(0)
+        } else if (!detailTargetPlaying) {
+            isDetail = false
+            controller.targetDetailMode = false
+        }
+    }
+
     fun openDetailForPlayback(targetPlaying: Boolean = true, snapCamera: Boolean = true) {
         val fromOtherPage = activeNavTab != MainNavTab.ARCHIVE ||
             artistOverlay != null ||
@@ -1639,9 +1696,13 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             showQueue ||
             showLyricsPage ||
             collectionOverview != null
+        artistRequestToken++
         artistOverlay = null
+        artistLoading = false
         albumOverlay = null
+        collectionDetailRequestToken++
         collectionDetailTarget = null
+        collectionDetailLoading = false
         showCachedPage = false
         showPlaylistManager = false
         showComments = false
@@ -1665,12 +1726,20 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         if (settings.singlePlayMode == SinglePlayMode.APPEND && archiveTracks.isNotEmpty()) {
             val appended = (archiveTracks.filter { it.cacheKey != track.cacheKey } + track).takeLast(100)
             val idx = appended.lastIndex.coerceAtLeast(0)
-            if (customColumnKey.isBlank()) {
+            if (customColumnKey.isBlank() ||
+                customColumnKey.contains(":pl:") ||
+                customColumnKey.contains(":album:") ||
+                !customColumnKey.startsWith("custom:${settings.platform.id}:")
+            ) {
                 customColumnKey = newCustomColumnKey()
                 customColumnTitle = "播放队列"
             }
             customPlaylistTracks = appended
+            customColumnAccount = false
             customColumnActive = true
+            setPlaylistContext(false)
+            PlaylistFavorite.clearQueueSource()
+            PlaylistCatalog.setCurrentKeys(emptySet())
             activeArchiveKey = if (hasCurrentPlaylistSlot) {
                 archiveSlotAfterPlaylistLoad()
             } else if (activeArchiveKey == ArchiveSlotKey.SEARCH && searchSlotIsResults) {
@@ -1710,30 +1779,39 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
 
     fun runSearch(keyword: String, type: SearchType, page: Int) {
         if (keyword.isBlank()) return
-        scope.launch {
+        val token = ++searchRequestToken
+        val reqPlatform = settings.platform
+        searchJob?.cancel()
+        searchJob = scope.launch {
             isSearchingOnline = true
-            val res = runCatching { musicSource.search(keyword, type, page, 30) }.getOrNull()
-            if (res != null) {
-                val previous = searchResult?.takeIf { it.type == type && page > 1 }
-                searchResult = if (previous == null) {
-                    res
-                } else {
-                    res.copy(
-                        tracks = previous.tracks + res.tracks,
-                        albums = previous.albums + res.albums,
-                        artists = previous.artists + res.artists,
-                        playlists = previous.playlists + res.playlists,
-                    )
+            try {
+                val res = runCatching { musicSource.search(keyword, type, page, 30) }.getOrNull()
+                if (token != searchRequestToken || settings.platform != reqPlatform) return@launch
+                if (res != null) {
+                    val previous = searchResult?.takeIf { it.type == type && page > 1 }
+                    searchResult = if (previous == null) {
+                        res
+                    } else {
+                        res.copy(
+                            tracks = previous.tracks + res.tracks,
+                            albums = previous.albums + res.albums,
+                            artists = previous.artists + res.artists,
+                            playlists = previous.playlists + res.playlists,
+                        )
+                    }
+                    if (page <= 1 && res.itemCount > 0) {
+                        historyStore.addSearch(keyword)
+                        searchHistory = historyStore.searchHistory()
+                    }
+                    if (type == SearchType.SONG && page <= 1) {
+                        onlineSearchResults = res.tracks
+                    }
                 }
-                if (page <= 1 && res.itemCount > 0) {
-                    historyStore.addSearch(keyword)
-                    searchHistory = historyStore.searchHistory()
-                }
-                if (type == SearchType.SONG && page <= 1) {
-                    onlineSearchResults = res.tracks
+            } finally {
+                if (token == searchRequestToken) {
+                    isSearchingOnline = false
                 }
             }
-            isSearchingOnline = false
         }
     }
 
@@ -1741,6 +1819,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         CollectionOrderStore.scopeKey(target.platform, accountKey, target.archiveKind, target.id)
 
     fun openCollectionDetail(target: CollectionDetailTarget) {
+        val token = ++collectionDetailRequestToken
         collectionDetailTarget = target
         collectionDetailTracks = emptyList()
         collectionDetailLoading = true
@@ -1763,7 +1842,11 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             } else {
                 raw
             }
-            if (collectionDetailTarget?.id == target.id && collectionDetailTarget?.archiveKind == target.archiveKind) {
+            if (token == collectionDetailRequestToken &&
+                collectionDetailTarget?.platform == target.platform &&
+                collectionDetailTarget?.id == target.id &&
+                collectionDetailTarget?.archiveKind == target.archiveKind
+            ) {
                 collectionDetailTracks = ordered
                 collectionDetailLoading = false
             }
@@ -1775,6 +1858,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     }
 
     fun openArtist(artist: MusicArtist) {
+        val token = ++artistRequestToken
+        val reqPlatform = settings.platform
         artistOverlay = artist
         artistSongs = emptyList()
         artistAlbums = emptyList()
@@ -1784,45 +1869,75 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         artistHasMoreAlbums = false
         artistLoading = true
         scope.launch {
-            val songs = runCatching { musicSource.fetchArtistSongs(artist.id, 1, 30) }.getOrNull()
-            val albums = runCatching { musicSource.fetchArtistAlbums(artist.id, 1, 30) }.getOrNull()
-            artistSongs = songs?.tracks.orEmpty()
-            artistAlbums = albums?.albums.orEmpty()
-            artistHasMoreSongs = songs?.hasMore == true
-            artistHasMoreAlbums = albums?.hasMore == true
-            artistLoading = false
+            try {
+                val songs = runCatching { musicSource.fetchArtistSongs(artist.id, 1, 30) }.getOrNull()
+                val albums = runCatching { musicSource.fetchArtistAlbums(artist.id, 1, 30) }.getOrNull()
+                if (token != artistRequestToken || settings.platform != reqPlatform || artistOverlay?.id != artist.id) {
+                    return@launch
+                }
+                artistSongs = songs?.tracks.orEmpty()
+                artistAlbums = albums?.albums.orEmpty()
+                artistHasMoreSongs = songs?.hasMore == true
+                artistHasMoreAlbums = albums?.hasMore == true
+            } finally {
+                if (token == artistRequestToken) {
+                    artistLoading = false
+                }
+            }
         }
     }
 
     fun loadMoreArtistSongs() {
         val artist = artistOverlay ?: return
         if (artistLoading) return
+        val token = ++artistRequestToken
+        val reqPlatform = settings.platform
+        val artistId = artist.id
         val page = artistSongsPage + 1
         scope.launch {
             artistLoading = true
-            val res = runCatching { musicSource.fetchArtistSongs(artist.id, page, 30) }.getOrNull()
-            if (res != null) {
-                artistSongs = artistSongs + res.tracks
-                artistHasMoreSongs = res.hasMore
-                artistSongsPage = page
+            try {
+                val res = runCatching { musicSource.fetchArtistSongs(artistId, page, 30) }.getOrNull()
+                if (token != artistRequestToken || settings.platform != reqPlatform || artistOverlay?.id != artistId) {
+                    return@launch
+                }
+                if (res != null) {
+                    artistSongs = artistSongs + res.tracks
+                    artistHasMoreSongs = res.hasMore
+                    artistSongsPage = page
+                }
+            } finally {
+                if (token == artistRequestToken) {
+                    artistLoading = false
+                }
             }
-            artistLoading = false
         }
     }
 
     fun loadMoreArtistAlbums() {
         val artist = artistOverlay ?: return
         if (artistLoading) return
+        val token = ++artistRequestToken
+        val reqPlatform = settings.platform
+        val artistId = artist.id
         val page = artistAlbumsPage + 1
         scope.launch {
             artistLoading = true
-            val res = runCatching { musicSource.fetchArtistAlbums(artist.id, page, 30) }.getOrNull()
-            if (res != null) {
-                artistAlbums = artistAlbums + res.albums
-                artistHasMoreAlbums = res.hasMore
-                artistAlbumsPage = page
+            try {
+                val res = runCatching { musicSource.fetchArtistAlbums(artistId, page, 30) }.getOrNull()
+                if (token != artistRequestToken || settings.platform != reqPlatform || artistOverlay?.id != artistId) {
+                    return@launch
+                }
+                if (res != null) {
+                    artistAlbums = artistAlbums + res.albums
+                    artistHasMoreAlbums = res.hasMore
+                    artistAlbumsPage = page
+                }
+            } finally {
+                if (token == artistRequestToken) {
+                    artistLoading = false
+                }
             }
-            artistLoading = false
         }
     }
 
@@ -2783,18 +2898,20 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
 
     /** 本项目（RMDKOTLIN）版本检查：优先请求 GitHub releases/latest JSON，获取 APK 直链与 SHA-256。 */
     fun checkForProjectUpdate(silent: Boolean) {
+        val busy = projectUpdateState.phase == AppUpdatePhase.DOWNLOADING ||
+            projectUpdateState.phase == AppUpdatePhase.VERIFYING
+        if (busy) {
+            if (!silent) settingsBanner = "正在下载或校验更新，请稍候"
+            return
+        }
         scope.launch {
-            val busy = projectUpdateState.phase == AppUpdatePhase.DOWNLOADING ||
-                projectUpdateState.phase == AppUpdatePhase.VERIFYING
             if (!silent) {
                 projectUpdateStatus = "正在检查本项目最新版本…"
-                if (!busy) {
-                    projectUpdateState = projectUpdateState.copy(
-                        phase = AppUpdatePhase.CHECKING,
-                        statusText = "正在检查本项目最新版本…",
-                        errorMessage = null,
-                    )
-                }
+                projectUpdateState = projectUpdateState.copy(
+                    phase = AppUpdatePhase.CHECKING,
+                    statusText = "正在检查本项目最新版本…",
+                    errorMessage = null,
+                )
             }
             val release = runCatching {
                 UpdateChecker.fetchLatestProjectRelease("fsxhtvgsdjh-maker/RhineMusicDatabase-for-android")
@@ -2809,7 +2926,9 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 hasNewer -> "发现新版本 ${release.tagName} · ${release.publishedAt.take(10)}"
                 else -> "已是最新版本 $current"
             }
-            if (!busy) {
+            val stillBusy = projectUpdateState.phase == AppUpdatePhase.DOWNLOADING ||
+                projectUpdateState.phase == AppUpdatePhase.VERIFYING
+            if (!stillBusy) {
                 val keepReady = release != null &&
                     projectUpdateState.latestRelease?.tagName == release.tagName &&
                     projectUpdateState.phase == AppUpdatePhase.READY_TO_INSTALL &&
@@ -3227,6 +3346,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         }
         myPlaylists = emptyList()
         mineAlbums = emptyList()
+        resetPlatformTransientUi(closeDetailAndQueue = true)
         loadPlatformData(platform)
     }
 
@@ -3520,9 +3640,11 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         saveSession()
     }
 
-    LaunchedEffect(currentTrackKey) {
-        while (currentPlayingTrack != null) {
+    LaunchedEffect(currentTrackKey, isPlaying) {
+        if (!isPlaying || currentPlayingTrack == null) return@LaunchedEffect
+        while (isPlaying && currentPlayingTrack != null) {
             delay(5000L)
+            if (!isPlaying || currentPlayingTrack == null) break
             saveSession()
         }
     }
@@ -3642,7 +3764,9 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 uiSounds.playSurfaceClose()
             }
             collectionDetailTarget != null -> {
+                collectionDetailRequestToken++
                 collectionDetailTarget = null
+                collectionDetailLoading = false
                 uiSounds.playSurfaceClose()
             }
             collectionOverview != null -> {
@@ -3670,7 +3794,9 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 uiSounds.playSurfaceClose()
             }
             artistOverlay != null -> {
+                artistRequestToken++
                 artistOverlay = null
+                artistLoading = false
                 uiSounds.playSurfaceClose()
             }
             albumOverlay != null -> {
@@ -4466,7 +4592,9 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     },
                     onOpenInArchive = {
                         val list = collectionDetailTracks
+                        collectionDetailRequestToken++
                         collectionDetailTarget = null
+                        collectionDetailLoading = false
                         if (list.isNotEmpty()) {
                             openCustomColumn(list, "custom:${target.platform.id}:${target.archiveKind}:${target.id}", target.title, plTarget?.isWritable == true)
                             activeArchiveKey = archiveSlotAfterPlaylistLoad()
@@ -4561,7 +4689,9 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     },
                     onBatchCache = { selected -> cacheTracks(selected) },
                     onClose = {
+                        collectionDetailRequestToken++
                         collectionDetailTarget = null
+                        collectionDetailLoading = false
                         uiSounds.playSurfaceClose()
                     },
                 )
@@ -4603,7 +4733,13 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             ArtistOverlayHost(
                 colors = colors, fonts = fonts, artist = artist, artistSongs = artistSongs, artistAlbums = artistAlbums, artistLoading = artistLoading,
                 artistHasMoreSongs = artistHasMoreSongs, artistHasMoreAlbums = artistHasMoreAlbums, uiSounds = uiSounds,
-                onPlayFromList = { track, list -> playFromList(track, list) }, onArtistOverlay = { value -> artistOverlay = value },
+                onPlayFromList = { track, list -> playFromList(track, list) }, onArtistOverlay = { value ->
+                    if (value == null) {
+                        artistRequestToken++
+                        artistLoading = false
+                    }
+                    artistOverlay = value
+                },
                 onCacheAll = { cacheTracks(artistSongs) },
                 onAlbumOpened = { album -> openAlbum(album) }, onLoadMoreArtistSongs = { loadMoreArtistSongs() }, onLoadMoreArtistAlbums = { loadMoreArtistAlbums() },
             )
@@ -4624,6 +4760,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 onOnlineSearchResults = { list -> onlineSearchResults = list }, onActiveArchiveKey = { key -> activeArchiveKey = key },
                 onUpdateSettings = { transform -> updateSettings(transform) }, onSelectedIdx = { idx -> selectedIdx = idx },
                 onLoadPlatformData = { platform -> loadPlatformData(platform) },
+                onResetForPlatformSwitch = { resetPlatformTransientUi(closeDetailAndQueue = false) },
             )
         }
 
@@ -6570,6 +6707,7 @@ private fun PlatformPickerHost(
     onUpdateSettings: ((RhineAppSettings) -> RhineAppSettings) -> Unit,
     onSelectedIdx: (Int) -> Unit,
     onLoadPlatformData: (MusicPlatform) -> Unit,
+    onResetForPlatformSwitch: () -> Unit,
 ) {
     PlatformPickerOverlay(
         colors = colors,
@@ -6578,11 +6716,7 @@ private fun PlatformPickerHost(
         onSelectPlatform = { targetPlatform ->
             onShowPlatformPicker(false)
             if (targetPlatform != settings.platform) {
-                onCloseCustomColumn()
-                onOnlineSearchResults(emptyList())
-                if (activeArchiveKey == ArchiveSlotKey.SEARCH) {
-                    onActiveArchiveKey(ArchiveSlotKey.LANE2)
-                }
+                onResetForPlatformSwitch()
                 onUpdateSettings { it.copy(platform = targetPlatform) }
                 onSelectedIdx(0)
                 controller.selectTrack(0)

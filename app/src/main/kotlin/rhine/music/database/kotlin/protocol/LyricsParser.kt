@@ -136,7 +136,13 @@ object LyricsParser {
             val words = ArrayList<WordSpan>()
             val markers = KRC_WORD.findAll(body).toList()
             val firstRaw = markers.firstOrNull()?.groupValues?.get(1)?.toLongOrNull() ?: 0L
-            val isRelative = firstRaw < lineStart
+            val lastRaw = markers.lastOrNull()?.groupValues?.get(1)?.toLongOrNull() ?: firstRaw
+            val isRelative = when {
+                lineStart <= 0L -> false
+                firstRaw < lineStart -> true
+                lineDuration > 0L && lastRaw <= lineDuration && lineStart > lineDuration -> true
+                else -> false
+            }
             markers.forEachIndexed { index, marker ->
                 val wordStartRaw = marker.groupValues[1].toLongOrNull() ?: 0L
                 val wordDuration = marker.groupValues[2].toLongOrNull() ?: 0L
@@ -191,6 +197,15 @@ object LyricsParser {
                 val wordEnd = if (wordEndRaw >= wordStart) wordEndRaw else wordStart + wordEndRaw
                 builder.append(wordText)
                 words += WordSpan(startMs = wordStart, endMs = wordEnd, text = wordText)
+            }
+            if (cursor < body.length) {
+                val trailing = body.substring(cursor)
+                if (trailing.isNotEmpty()) {
+                    val tailStart = words.lastOrNull()?.endMs ?: lineStart
+                    val tailEnd = maxOf(tailStart, lineStart + lineDuration)
+                    builder.append(trailing)
+                    words += WordSpan(startMs = tailStart, endMs = tailEnd, text = trailing)
+                }
             }
             val (trimmedText, trimmedWords) = trimLineAndWords(words)
             out += LyricLine(
@@ -253,12 +268,27 @@ object LyricsParser {
     private fun attachTranslations(main: List<LyricLine>, translation: List<LyricLine>): List<LyricLine> {
         if (main.isEmpty() || translation.isEmpty()) return main
         val sameSize = main.size == translation.size
+        val used = BooleanArray(translation.size)
         return main.mapIndexed { index, line ->
-            val nearest = translation.minByOrNull { abs(it.timeMs - line.timeMs) }
-            val matched = nearest != null && abs(nearest.timeMs - line.timeMs) <= TRANSLATION_TOLERANCE_MS
+            var bestIdx = -1
+            var bestDiff = Long.MAX_VALUE
+            for (tIdx in translation.indices) {
+                if (used[tIdx]) continue
+                val diff = abs(translation[tIdx].timeMs - line.timeMs)
+                if (diff < bestDiff) {
+                    bestDiff = diff
+                    bestIdx = tIdx
+                }
+            }
             when {
-                matched -> line.copy(translation = nearest!!.text)
-                sameSize -> line.copy(translation = translation[index].text)
+                bestIdx >= 0 && bestDiff <= TRANSLATION_TOLERANCE_MS -> {
+                    used[bestIdx] = true
+                    line.copy(translation = translation[bestIdx].text)
+                }
+                sameSize && !used[index] -> {
+                    used[index] = true
+                    line.copy(translation = translation[index].text)
+                }
                 else -> line
             }
         }

@@ -254,4 +254,43 @@ class LyricsParserTest {
         assertEquals(0.25f, charHighlightFraction(10_250L, 10_000L, 10_400L, 1, 2), 0.001f)
         assertEquals(1f, charHighlightFraction(10_000L, 10_000L, 10_000L, 0, 1), 0.001f)
     }
+
+    @Test
+    fun parseQrcKeepsTrailingTextAfterLastMarker() {
+        val raw = "[1000,2000]你(1000,1400)好(1400,1800)啊！"
+        val lines = LyricsParser.parseQrc(raw)
+        assertEquals(1, lines.size)
+        assertEquals("你好啊！", lines[0].text)
+        assertEquals("你好啊！", lines[0].words.joinToString("") { it.text })
+        assertEquals(1800L, lines[0].words.last().startMs)
+        assertEquals(3000L, lines[0].words.last().endMs)
+    }
+
+    @Test
+    fun parseKrcDistinguishesRelativeAndAbsoluteWordOffsets() {
+        val relative = "[5000,1500]<500,400,0>起<900,500,0>飞"
+        val parsed = LyricsParser.parseKrc(relative)
+        assertEquals(5500L, parsed[0].words[0].startMs)
+        assertEquals(6400L, parsed[0].words[1].endMs)
+
+        val zeroOffsetRelative = "[2000,1000]<0,500,0>你<500,500,0>好"
+        val parsedZero = LyricsParser.parseKrc(zeroOffsetRelative)
+        assertEquals(2000L, parsedZero[0].words[0].startMs)
+        assertEquals(3000L, parsedZero[0].words[1].endMs)
+
+        val absolute = "[1200,800]<1300,300,0>起<1600,400,0>飞"
+        val absLines = LyricsParser.parseKrc(absolute)
+        assertEquals(1300L, absLines[0].words[0].startMs)
+        assertEquals(2000L, absLines[0].words[1].endMs)
+    }
+
+    @Test
+    fun attachTranslationsConsumesEachTranslationAtMostOnce() {
+        val main = "[00:01.00]第一句\n[00:01.20]第二句\n[00:02.00]第三句"
+        val translation = "[00:01.10]OnlyFirst\n[00:02.00]Third"
+        val doc = LyricsParser.parse(raw = main, translationRaw = translation)
+        assertEquals("OnlyFirst", doc.lines[0].translation)
+        assertEquals("", doc.lines[1].translation)
+        assertEquals("Third", doc.lines[2].translation)
+    }
 }

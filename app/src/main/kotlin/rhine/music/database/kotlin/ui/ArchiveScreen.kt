@@ -355,7 +355,7 @@ fun ArchiveScreen(
                         "00 / 00"
                     } else {
                         "%02d / %02d".format(
-                            (selectedIdx + 1).coerceAtMost(tracks.size),
+                            (selectedIdx + 1).coerceIn(1, tracks.size),
                             tracks.size,
                         )
                     },

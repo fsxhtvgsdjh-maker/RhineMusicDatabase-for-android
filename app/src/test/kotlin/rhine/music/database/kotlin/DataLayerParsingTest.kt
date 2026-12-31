@@ -6,6 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import rhine.music.database.kotlin.data.SessionTrack
 import rhine.music.database.kotlin.data.UpdateChecker
+import rhine.music.database.kotlin.data.decodePlaybackSessionJson
 import rhine.music.database.kotlin.data.sessionTrackFromJson
 import rhine.music.database.kotlin.data.toJson
 import rhine.music.database.kotlin.data.toMusicTrack
@@ -112,5 +113,34 @@ class DataLayerParsingTest {
         assertNull(UpdateChecker.parseAtom(""))
         assertNull(UpdateChecker.parseAtom("<feed><title>no entries</title></feed>"))
         assertNull(UpdateChecker.parseAtom("<entry><title>缺少 id 与时间</title></entry>"))
+    }
+
+    @Test
+    fun decodePlaybackSessionJsonRemapsIndexWhenInvalidTracksAreDropped() {
+        val raw = """
+            {
+              "tracks": [
+                {"id": "", "title": "broken-0"},
+                {"id": "10", "title": "song-10"},
+                {"id": "", "title": "broken-2"},
+                {"id": "20", "title": "song-20"},
+                {"id": "30", "title": "song-30"}
+              ],
+              "index": 3,
+              "positionMs": 1200,
+              "wasPlaying": true,
+              "savedAtMs": 999
+            }
+        """.trimIndent()
+        val session = decodePlaybackSessionJson(raw)
+        assertEquals(3, session?.tracks?.size)
+        assertEquals(1, session?.index)
+        assertEquals("20", session?.tracks?.get(session.index)?.id)
+
+        // When saved index itself is dropped, selection moves to the next surviving item.
+        val droppedSelected = raw.replace("\"index\": 3", "\"index\": 2")
+        val session2 = decodePlaybackSessionJson(droppedSelected)
+        assertEquals(1, session2?.index)
+        assertEquals("20", session2?.tracks?.get(session2.index)?.id)
     }
 }

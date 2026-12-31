@@ -118,8 +118,7 @@ data class DspConfig(
     val effectivePreampDb: Float
         get() {
             val base = if (eqPreset == DspEqPreset.CUSTOM && autoEqBands.isNotEmpty()) autoEqPreampDb else 0f
-            val gain = if (eqPreset == DspEqPreset.OFF && autoEqBands.isEmpty()) preampDb else preampDb
-            return (base + gain).coerceIn(-24f, 24f)
+            return (base + preampDb).coerceIn(-24f, 24f)
         }
 
     val effectiveLimiter: Boolean
