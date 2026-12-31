@@ -66,7 +66,7 @@ Android `V4.6` 实机截图（竖屏）：
 
 ## 下载与安装
 
-前往 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载最新的 `RMDKOTLIN-V4.7.apk` 侧载安装（已安装旧版亦可直接通过应用内检查更新）。
+前往 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载最新的 `RMDKOTLIN-V4.8.apk` 侧载安装（已安装旧版亦可直接通过应用内检查更新）。
 
 - **系统要求**：Android 9.0（API 28）及以上、`arm64-v8a`、OpenGL ES 3.0+。
 - **音频后端**：Media3 / ExoPlayer 1.5.1 + `RhineDspAudioProcessor`；`RhineMediaService` 前台服务维护通知栏、锁屏元数据与音频焦点调度。
@@ -168,7 +168,7 @@ git clone https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android.gi
 cd RhineMusicDatabase-for-android
 
 export JAVA_HOME="<你的 JDK 21 路径>"
-./gradlew :app:testDebugUnitTest      # 单元测试（33 套件 / 237 项）
+./gradlew :app:testDebugUnitTest      # 单元测试（34 套件 / 250 项）
 ./gradlew :app:assembleRelease        # 正式签名包
 ```
 
@@ -187,7 +187,27 @@ Qt 实现收在 `legacy-qt/`，**当前布局下无法直接构建**：`CMakeLis
 
 完整逐版记录见 [HANDOVER.md](HANDOVER.md)。近期：
 
-### `V4.7`（当前发布版）
+### `V4.8`（当前发布版）
+
+- **多平台资料库与发现页全面适配**：
+  - 针对 QQ 音乐（「每日 30 首 / 飙升榜 / 猜你喜欢 / 新歌速递 / 收藏专辑」）、酷狗音乐（隐藏不支持的收藏专辑）、波点音乐（「猜你想听 / 推荐歌单封面与收藏专辑」）、塞壬唱片（「全部曲目 / 全部专辑」）及本地音乐（「本地音乐 / 本地检索」）全面适配资料库与发现页标签，同步设置 04 平台文案。
+  - 优化非玻璃 / 玻璃模式下 5 栏资料库页签按字符视觉宽度加权分配并收紧长标题字号，解决「喜欢的歌曲」「每日 30 首」截断问题。
+- **取消歌单与收藏曲目数量限制及全平台接口复查**：
+  - 网易云支持 400 首分批补全完整歌单、拉取全部红心曲目并分页获取收藏专辑；QQ 修复 `hasmore` 整型分页并拉取完整歌单与收藏专辑；酷狗与波点放开页数限制并补全榜单、专辑与分类接口。
+- **修复跨平台账号与状态隔离**：
+  - 按平台与登录态隔离「喜欢的歌曲」计数，修复未登录 QQ/酷狗时串显示网易云红心数；退出当前平台仅清理该平台凭据、缓存与红心记录，不再误清网易云红心。
+  - 统一按 `album.platform` 路由专辑取轨；切平台重置检索与发现页跳转状态；修复 QQ 发现页「全部」分类无限加载更多。
+- **资料库歌曲滑动边界（首尾循环 / 滑到底停住）**：
+  - 设置 04 新增「歌曲滑动边界」选项；切换为「滑到底停住」时，3D 场景支持边界弹性阻尼、惯性夹紧并隐藏当前栏越界循环 CD，2D 列表到达顶部/底部直接停住。
+- **跨页点击播放自动弹出 CD 并进入详情页**：
+  - 在发现、搜索、我的、已缓存、歌手、专辑、歌单详情、俯瞰确认、队列与播放条点击播放歌曲时，自动关闭浮层、切回资料库、即时对齐镜头并弹出匹配 CD 进入详情页；修复 `isArchiveSceneOccluded` 跨页打开详情时误判遮挡不渲染，以及 `playFromList` 未同步「当前歌单」栏导致的封面/序号不匹配问题。
+- **动画速度重锚定与 4.0× 无级调节**：
+  - 原先的 `2×`（`scale = 1.0f`）重定义为新的默认基准 `1.0×`，上限提升至 `4.0×`，设置 06 改为 `0.25× ~ 4.0×` 无级滑杆（兼容迁移旧版配置），并优化滑杆手势消费与回调捕获。
+- **细节体验修复**：
+  - 修复浅色主题跳过开屏动画时初始出现黑 CD 的问题；进入「我的 → 我的歌单」不再直接弹出 3D 俯瞰；新增详情页竖向上滑进入歌词页。
+- **安装包命名**：Release 安装包为 `RMDKOTLIN-V4.8.apk`，兼容旧版应用内直接升级。
+
+### `V4.7`
 
 - **同步上游功能**：
   - 新增「我的 / MINE」一级页（喜欢的歌曲、已缓存歌曲、新建歌单、我的歌单/收藏专辑、资料库隐藏/恢复与 `ScrollMemoryStore` 滚动记忆）。

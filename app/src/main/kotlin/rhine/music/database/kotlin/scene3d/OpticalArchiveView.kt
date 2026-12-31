@@ -26,6 +26,7 @@ internal fun isArchiveSceneOccluded(
     showLoginOverlay: Boolean,
     collectionOverviewActive: Boolean,
     detailUiProgress: Float,
+    isDetail: Boolean = false,
 ): Boolean {
     if (showInitOverlay) return false
     if (showQueue) return true
@@ -35,7 +36,7 @@ internal fun isArchiveSceneOccluded(
         return true
     }
     if (showLyricsPage) return !wideNow && !isGlassTheme
-    if (!wideNow && !collectionOverviewActive && detailUiProgress <= 0.001f && activeNavTab != MainNavTab.ARCHIVE) {
+    if (!wideNow && !collectionOverviewActive && !isDetail && detailUiProgress <= 0.001f && activeNavTab != MainNavTab.ARCHIVE) {
         return true
     }
     return false

@@ -140,14 +140,15 @@ fun MineScreen(
                 }
             }
 
-            // 双标签：我的歌单 / 收藏专辑
+            // 双标签：我的歌单 / 收藏专辑（按平台能力与术语适配）
+            val albumTabLabel = if (platform == MusicPlatform.SIREN) "全部专辑 (${albums.size})" else "收藏专辑 (${albums.size})"
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                listOf("我的歌单 (${playlists.size})", "收藏专辑 (${albums.size})").forEachIndexed { idx, label ->
+                listOf("我的歌单 (${playlists.size})", albumTabLabel).forEachIndexed { idx, label ->
                     val active = selectedSubTab == idx
                     Column(
                         modifier = Modifier
@@ -275,10 +276,20 @@ fun MineScreen(
                         }
                     }
                 } else {
-                    if (albums.isEmpty()) {
+                    if (!platform.supportsCollectedAlbums && platform != MusicPlatform.SIREN) {
                         item {
                             Text(
-                                text = "暂无收藏专辑",
+                                text = "${platform.displayName} 暂不支持收藏专辑",
+                                color = colors.muted,
+                                fontFamily = fonts.regular,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(vertical = 20.dp),
+                            )
+                        }
+                    } else if (albums.isEmpty()) {
+                        item {
+                            Text(
+                                text = if (platform == MusicPlatform.SIREN) "暂无专辑" else "暂无收藏专辑",
                                 color = colors.muted,
                                 fontFamily = fonts.regular,
                                 fontSize = 12.sp,

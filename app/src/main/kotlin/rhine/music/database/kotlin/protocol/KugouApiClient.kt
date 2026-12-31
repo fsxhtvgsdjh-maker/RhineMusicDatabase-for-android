@@ -152,18 +152,28 @@ class KugouApiClient(
         out
     }
 
-    suspend fun fetchRankTracks(rankId: String = "8888", limit: Int = 30): List<MusicTrack> = withContext(Dispatchers.IO) {
-        val req = Request.Builder()
-            .url("https://m.kugou.com/rank/info/?rankid=$rankId&page=1&json=true")
-            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/125.0 Mobile Safari/537.36")
-            .build()
-        val text = runCatching {
-            client.newCall(req).execute().use { it.body?.string().orEmpty() }
-        }.getOrDefault("")
-        val arr = runCatching {
-            JSONObject(text).optJSONObject("songs")?.optJSONArray("list")
-        }.getOrNull() ?: return@withContext emptyList()
-        parseRankSongs(arr).take(limit)
+    suspend fun fetchRankTracks(rankId: String = "8888", limit: Int = 300): List<MusicTrack> = withContext(Dispatchers.IO) {
+        val target = limit.coerceAtLeast(1)
+        val out = ArrayList<MusicTrack>()
+        val seen = HashSet<String>()
+        for (page in 1..20) {
+            if (out.size >= target) break
+            val req = Request.Builder()
+                .url("https://m.kugou.com/rank/info/?rankid=$rankId&page=$page&json=true")
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/125.0 Mobile Safari/537.36")
+                .build()
+            val text = runCatching {
+                client.newCall(req).execute().use { it.body?.string().orEmpty() }
+            }.getOrDefault("")
+            val songsObj = runCatching { JSONObject(text).optJSONObject("songs") }.getOrNull() ?: break
+            val arr = songsObj.optJSONArray("list") ?: break
+            if (arr.length() == 0) break
+            val before = out.size
+            parseRankSongs(arr).forEach { if (seen.add(it.id) && out.size < target) out += it }
+            val total = songsObj.optInt("total", 0)
+            if (out.size == before || (total > 0 && out.size >= total)) break
+        }
+        out
     }
 
     /**
@@ -516,7 +526,13 @@ class KugouApiClient(
             if (rows.isEmpty()) break
             val before = out.size
             rows.forEach { if (seen.add(it.id)) out += it }
-            if (rows.size < CLOUD_TRACK_PAGE_SIZE || out.size == before) break
+            val dataObj = resp.optJSONObject("data")
+            val total = firstPositive(
+                dataObj?.optInt("count", 0) ?: 0,
+                dataObj?.optInt("total", 0) ?: 0,
+                dataObj?.optInt("list_count", 0) ?: 0,
+            )
+            if (out.size == before || (total > 0 && out.size >= total) || (total <= 0 && rows.size < CLOUD_TRACK_PAGE_SIZE)) break
             page++
         }
         out
@@ -565,7 +581,11 @@ class KugouApiClient(
             val rows = parseCloudTrackRows(arr).ifEmpty { parseMobileCdnDetailSongs(arr) }
             val before = out.size
             rows.forEach { if (seen.add(it.id)) out += it }
-            if (arr.length() < CLOUD_TRACK_PAGE_SIZE || out.size == before) break
+            val total = firstPositive(
+                data?.optInt("count", 0) ?: 0,
+                data?.optInt("total", 0) ?: 0,
+            )
+            if (out.size == before || (total > 0 && out.size >= total) || (total <= 0 && arr.length() < CLOUD_TRACK_PAGE_SIZE)) break
             begin += arr.length()
         }
         out
@@ -1386,9 +1406,22 @@ class KugouApiClient(
             if (!specialInvalid) {
                 val id = special.ifBlank { gid }
                 if (id.isNotEmpty()) {
-                    val json = mobileCdnGet("/api/v3/special/song", mapOf("specialid" to id, "page" to "1", "pagesize" to "100"))
-                    val tracks = parseMobileCdnDetailSongs(json.optJSONObject("data")?.optJSONArray("info"))
-                    if (tracks.isNotEmpty()) return@withContext tracks
+                    val out = ArrayList<MusicTrack>()
+                    val seen = HashSet<String>()
+                    for (page in 1..CLOUD_TRACK_MAX_PAGES) {
+                        val json = mobileCdnGet(
+                            "/api/v3/special/song",
+                            mapOf("specialid" to id, "page" to page.toString(), "pagesize" to CLOUD_TRACK_PAGE_SIZE.toString()),
+                        )
+                        val data = json.optJSONObject("data")
+                        val arr = data?.optJSONArray("info") ?: break
+                        if (arr.length() == 0) break
+                        val before = out.size
+                        parseMobileCdnDetailSongs(arr).forEach { if (seen.add(it.id)) out += it }
+                        val total = data.optInt("total", 0)
+                        if (out.size == before || (total > 0 && out.size >= total) || (total <= 0 && arr.length() < CLOUD_TRACK_PAGE_SIZE)) break
+                    }
+                    if (out.isNotEmpty()) return@withContext out
                 }
             }
             if (gid.isEmpty()) return@withContext emptyList()
@@ -1396,13 +1429,27 @@ class KugouApiClient(
         }
 
     /**
-     * 专辑内的曲目。
+     * 专辑内的曲目（分页取全）。
      */
     override suspend fun fetchAlbumTracks(albumId: String): List<MusicTrack> = withContext(Dispatchers.IO) {
         val id = albumId.trim()
         if (id.isEmpty()) return@withContext emptyList()
-        val json = mobileCdnGet("/api/v3/album/song", mapOf("albumid" to id, "page" to "1", "pagesize" to "100"))
-        parseMobileCdnDetailSongs(json.optJSONObject("data")?.optJSONArray("info"))
+        val out = ArrayList<MusicTrack>()
+        val seen = HashSet<String>()
+        for (page in 1..100) {
+            val json = mobileCdnGet(
+                "/api/v3/album/song",
+                mapOf("albumid" to id, "page" to page.toString(), "pagesize" to CLOUD_TRACK_PAGE_SIZE.toString()),
+            )
+            val data = json.optJSONObject("data")
+            val arr = data?.optJSONArray("info") ?: break
+            if (arr.length() == 0) break
+            val before = out.size
+            parseMobileCdnDetailSongs(arr).forEach { if (seen.add(it.id)) out += it }
+            val total = data.optInt("total", 0)
+            if (out.size == before || (total > 0 && out.size >= total) || (total <= 0 && arr.length() < CLOUD_TRACK_PAGE_SIZE)) break
+        }
+        out
     }
 
     /**
@@ -2442,9 +2489,9 @@ class KugouApiClient(
         /** 云歌单翻页：列表 30 条一页（与插件一致），曲目 100 条一页。 */
         private const val COMMENT_SONG_CODE = "fc4be23b4e972707f36b8a828a93ba8a"
         private const val CLOUD_PLAYLIST_PAGE_SIZE = 30
-        private const val CLOUD_PLAYLIST_MAX_PAGES = 20
+        private const val CLOUD_PLAYLIST_MAX_PAGES = 100
         private const val CLOUD_TRACK_PAGE_SIZE = 100
-        private const val CLOUD_TRACK_MAX_PAGES = 20
+        private const val CLOUD_TRACK_MAX_PAGES = 200
 
         fun signatureAndroidParams(params: Map<String, String>, data: String = ""): String {
             val joined = params.keys.sorted().joinToString("") { "$it=${params[it]}" }

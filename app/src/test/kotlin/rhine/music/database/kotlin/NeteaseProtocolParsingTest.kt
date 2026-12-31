@@ -102,10 +102,18 @@ class NeteaseProtocolParsingTest {
             searchSlotMode = ArchiveSearchSlotMode.SEARCH,
         )
         assertEquals(6, MusicPlatform.entries.size)
+        val expected = mapOf(
+            MusicPlatform.NETEASE to listOf("喜欢的歌曲", "每日推荐", "雷达歌单", "搜索结果"),
+            MusicPlatform.QQ to listOf("喜欢的歌曲", "每日 30 首", "飙升榜", "搜索结果"),
+            MusicPlatform.KUGOU to listOf("喜欢的歌曲", "每日推荐", "酷狗飙升", "搜索结果"),
+            MusicPlatform.BODIAN to listOf("喜欢的歌曲", "每日推荐", "猜你想听", "搜索结果"),
+            MusicPlatform.SIREN to listOf("喜欢的歌曲", "全部曲目", "搜索结果"),
+            MusicPlatform.LOCAL to listOf("喜欢的歌曲", "本地音乐", "本地检索"),
+        )
         for (p in MusicPlatform.entries) {
             val tabs = buildArchiveTabs(customSettings.copy(platform = p))
-            assertEquals(listOf("喜欢的歌曲", "每日推荐", "雷达歌单", "搜索结果"), tabs.map { it.title })
-            assertTrue(tabs.any { it.key == ArchiveSlotKey.LANE2 && it.title == "每日推荐" })
+            assertEquals(expected.getValue(p), tabs.map { it.title })
+            assertTrue(tabs.any { it.key == ArchiveSlotKey.LANE2 })
         }
     }
 

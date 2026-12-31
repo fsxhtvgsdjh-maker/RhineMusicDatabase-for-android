@@ -62,6 +62,7 @@ fun ArchiveScreen(
     onSelectTrack: (Int) -> Unit,
     onOpenDetail: () -> Unit,
     onScrollStep: (Int) -> Unit,
+    trackLoop: Boolean = true,
     archiveMaskPercent: Int = 50,
     modifier: Modifier = Modifier,
 ) {
@@ -70,6 +71,12 @@ fun ArchiveScreen(
     val stepPx = with(density) { 46.dp.toPx() }
     var dragAccum by remember { mutableFloatStateOf(0f) }
     val trackScrollState = rememberScrollableState { delta ->
+        if (!trackLoop && tracks.isNotEmpty() &&
+            ((selectedIdx <= 0 && delta > 0f) || (selectedIdx >= tracks.lastIndex && delta < 0f))
+        ) {
+            dragAccum = 0f
+            return@rememberScrollableState 0f
+        }
         dragAccum += delta
         val steps = (dragAccum / stepPx).toInt()
         if (steps != 0) {
@@ -159,15 +166,25 @@ fun ArchiveScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = if (glass) 12.dp else 20.dp, vertical = if (glass) 2.dp else 0.dp),
-                horizontalArrangement = Arrangement.spacedBy(if (glass) 4.dp else 8.dp),
+                    .padding(
+                        horizontal = if (glass) 12.dp else if (visibleTabs.size >= 5) 14.dp else 20.dp,
+                        vertical = if (glass) 2.dp else 0.dp,
+                    ),
+                horizontalArrangement = Arrangement.spacedBy(if (glass || visibleTabs.size >= 5) 4.dp else 8.dp),
             ) {
                 visibleTabs.forEach { tab ->
                     val active = tab.key == activeTab.key
+                    val tabWeight = tab.title.sumOf { ch ->
+                        when {
+                            ch.code > 127 -> 10
+                            ch == ' ' -> 4
+                            else -> 6
+                        }
+                    }.coerceAtLeast(30).toFloat()
                     if (glass) {
                         Box(
                             modifier = Modifier
-                                .weight(1f)
+                                .weight(tabWeight)
                                 .glassPill(colors, selected = active)
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
@@ -191,7 +208,7 @@ fun ArchiveScreen(
                     } else {
                         Column(
                             modifier = Modifier
-                                .weight(1f)
+                                .weight(tabWeight)
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null,
@@ -203,8 +220,9 @@ fun ArchiveScreen(
                                 text = tab.title,
                                 color = if (active) colors.ink else colors.muted,
                                 fontFamily = if (active) fonts.bold else fonts.regular,
-                                fontSize = 11.5.sp,
+                                fontSize = if (visibleTabs.size >= 5) 10.5.sp else 11.5.sp,
                                 maxLines = 1,
+                                softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.padding(vertical = 8.dp),
@@ -232,7 +250,11 @@ fun ArchiveScreen(
                 text = activeTab.title,
                 color = colors.ink,
                 fontFamily = fonts.bold,
-                fontSize = if (glass) 20.sp else 23.sp,
+                fontSize = if (glass) {
+                    if (activeTab.title.length >= 5) 18.5.sp else 20.sp
+                } else {
+                    if (activeTab.title.length >= 5) 19.5.sp else 23.sp
+                },
                 letterSpacing = 0.5.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

@@ -12,8 +12,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -71,6 +74,7 @@ import rhine.music.database.kotlin.protocol.MusicComment
 import rhine.music.database.kotlin.protocol.MusicPlatform
 import rhine.music.database.kotlin.protocol.MusicTrack
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -314,6 +318,12 @@ fun DetailSheet(
         }
 
         // 面板背景：顶边对齐 top，保留竖向渐变；透明主题为通透圆角液态玻璃面板。
+        val swipeUpThresholdPx = with(density) { (48f * unit).dp.toPx() }.coerceAtLeast(80f)
+        val swipeUpEnabled = isCurrent && !showActions && subPanel == DetailSubPanel.COVER
+        val openLyricsBySwipe: () -> Unit = {
+            onSubPanelChange(DetailSubPanel.COVER)
+            onOpenLyrics()
+        }
         val panelShape = RoundedCornerShape(topStart = (28f * unit).dp, topEnd = (28f * unit).dp)
         val glass = colors.isGlass
         Box(
@@ -321,6 +331,7 @@ fun DetailSheet(
                 .offset(0.dp, (top * unit).dp)
                 .fillMaxWidth()
                 .height(((screenH - top) * unit).dp)
+                .detailSwipeUpToLyrics(swipeUpEnabled, swipeUpThresholdPx, openLyricsBySwipe)
                 .background(
                     if (glass) {
                         Brush.verticalGradient(
@@ -835,6 +846,7 @@ fun DetailSheet(
             modifier = Modifier
                 .offset((112f * unit).dp, ((centerY - 22f) * unit).dp)
                 .size((44f * unit).dp)
+                .detailSwipeUpToLyrics(swipeUpEnabled, swipeUpThresholdPx, openLyricsBySwipe)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -851,6 +863,7 @@ fun DetailSheet(
             modifier = Modifier
                 .offset((236f * unit).dp, ((centerY - 22f) * unit).dp)
                 .size((44f * unit).dp)
+                .detailSwipeUpToLyrics(swipeUpEnabled, swipeUpThresholdPx, openLyricsBySwipe)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -861,6 +874,7 @@ fun DetailSheet(
             modifier = Modifier
                 .offset((160f * unit).dp, ((centerY - 34f) * unit).dp)
                 .size((73f * unit).dp, (68f * unit).dp)
+                .detailSwipeUpToLyrics(swipeUpEnabled, swipeUpThresholdPx, openLyricsBySwipe)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -994,6 +1008,7 @@ fun DetailSheet(
                 modifier = Modifier
                     .offset(((15f + idx * utilColW) * unit).dp, ((body + 339f) * unit).dp)
                     .size((utilColW * unit).dp, (44f * unit).dp)
+                    .detailSwipeUpToLyrics(swipeUpEnabled, swipeUpThresholdPx, openLyricsBySwipe)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -1478,6 +1493,43 @@ private fun DetailQueueNoteIcon(
     }
 }
 
+
+/** 详情页垂直上滑进入歌词页（不消费 DOWN，保留点击与横向拖动交互）。 */
+@Composable
+private fun Modifier.detailSwipeUpToLyrics(
+    enabled: Boolean,
+    thresholdPx: Float,
+    onSwipeUp: () -> Unit,
+): Modifier {
+    val currentOnSwipeUp by rememberUpdatedState(onSwipeUp)
+    return if (!enabled) {
+        this
+    } else {
+        this.pointerInput(enabled, thresholdPx) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val startPos = down.position
+                var triggered = false
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Main)
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!change.pressed) break
+                    if (!triggered) {
+                        val dx = change.position.x - startPos.x
+                        val dy = change.position.y - startPos.y
+                        if (dy <= -thresholdPx && abs(dy) > abs(dx) * 1.4f) {
+                            triggered = true
+                            change.consume()
+                            currentOnSwipeUp()
+                        }
+                    } else {
+                        change.consume()
+                    }
+                }
+            }
+        }
+    }
+}
 
 /** mm:ss */
 private fun formatClockMs(ms: Long): String {

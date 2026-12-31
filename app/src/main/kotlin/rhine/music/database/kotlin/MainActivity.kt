@@ -365,7 +365,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     }
 
     val controller = remember {
-        OpticalSceneController().apply { setThemeDark(effectiveDark) }
+        OpticalSceneController().apply { setThemeDark(effectiveDark, immediate = true) }
     }
     val audioPlayer = remember { RhineAudioPlayer(context) }
     val sirenClient = remember { SirenApiClient() }
@@ -427,10 +427,19 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
 
     var qqHotTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
     var qqSurgeTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
+    var qqDailyTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
+    var qqMyPlaylistTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
+    var qqSubPlaylistTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
+    var qqAlbumTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
+    var qqRecommendedPlaylists by remember { mutableStateOf<List<MusicPlaylistSummary>>(emptyList()) }
     var qqPlaylists by remember { mutableStateOf<List<MusicPlaylistSummary>>(emptyList()) }
 
     var kugouHotTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
     var kugouSurgeTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
+    var kugouDailyTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
+    var kugouMyPlaylistTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
+    var kugouSubPlaylistTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
+    var kugouRecommendedPlaylists by remember { mutableStateOf<List<MusicPlaylistSummary>>(emptyList()) }
     var kugouPlaylists by remember { mutableStateOf<List<MusicPlaylistSummary>>(emptyList()) }
     /** 酷狗账号「我喜欢」云歌单的曲目（资料库第 1 栏）：与 App 内红心同一份数据。 */
     var kugouLikedTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
@@ -441,7 +450,14 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
 
     var bodianHotTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
     var bodianNewTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
+    var bodianDailyTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
+    var bodianGuessTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
+    var bodianMyPlaylistTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
+    var bodianSubPlaylistTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
+    var bodianAlbumTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
+    var bodianRecommendedPlaylists by remember { mutableStateOf<List<MusicPlaylistSummary>>(emptyList()) }
     var bodianPlaylists by remember { mutableStateOf<List<MusicPlaylistSummary>>(emptyList()) }
+    var sirenAlbums by remember { mutableStateOf<List<MusicAlbum>>(emptyList()) }
 
     var onlineSearchResults by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
     var customPlaylistTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
@@ -576,6 +592,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     var archiveDirectoryKind by remember { mutableStateOf<String?>(null) }
     var isDetail by remember { mutableStateOf(false) }
     var detailTargetPlaying by remember { mutableStateOf(false) }
+    var detailSnapToken by remember { mutableIntStateOf(0) }
+    var handledDetailSnapToken by remember { mutableIntStateOf(0) }
     var showQueue by remember { mutableStateOf(false) }
     var showLyricsPage by remember { mutableStateOf(false) }
     var showPlatformPicker by remember { mutableStateOf(false) }
@@ -597,7 +615,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         selectedIdx = 0
         controller.selectTrack(0)
         archiveDirectoryKind = when (tab.dataSource) {
-            "my_playlists", "sub_playlists", "albums" -> tab.dataSource
+            "sub_playlists", "albums" -> tab.dataSource
             else -> null
         }
         if (archiveDirectoryKind != null) archiveDirectoryRequest++
@@ -779,10 +797,11 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
 
     LaunchedEffect(settings, glViewRef) {
         controller.detailScope = settings.cdDetailScope
+        controller.trackLoopEnabled = settings.archiveTrackLoop
         controller.discRotationEnabled = settings.discRotation
         controller.reducedMotion = settings.motionMode == MotionMode.REDUCED
-        controller.animationSpeed = settings.animationSpeed.scale
-        controller.cdRotationSpeed = settings.cdRotationSpeed.scale
+        controller.animationSpeed = settings.animationSpeed
+        controller.cdRotationSpeed = settings.cdRotationSpeed
         controller.setDynamicResolution(settings.dynamicResolution)
         glViewRef?.renderer?.let { r ->
             r.renderScalePercent = settings.renderScalePercent
@@ -946,12 +965,10 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 MusicPlatform.SIREN -> {
                     val base = sirenCatalog
                     when (tab.key) {
-                        ArchiveSlotKey.LANE2 -> base.take(30)
-                        ArchiveSlotKey.LANE3 -> sliceLoop(base, 30, 30)
-                        // 塞壬没有账号体系：喜欢栏按本地红心清单过滤，不再给目录切片。
+                        // 塞壬没有账号体系：喜欢栏按本地红心清单过滤；其余栏展示完整目录，不再 30 首切片。
                         ArchiveSlotKey.LIKED -> base.filter { likedKeys.contains(it.cacheKey) }
-                        ArchiveSlotKey.ALBUMS -> sliceLoop(base, 90, 30)
-                        ArchiveSlotKey.SEARCH -> sliceLoop(base, 120, 30)
+                        ArchiveSlotKey.SEARCH -> onlineSearchResults.ifEmpty { base }
+                        else -> base
                     }
                 }
                 MusicPlatform.NETEASE -> {
@@ -969,28 +986,39 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     }
                 }
                 MusicPlatform.QQ -> {
-                    val base = qqHotTracks
+                    val base = qqDailyTracks.ifEmpty { qqHotTracks }
                     when (tab.dataSource) {
                         "liked" -> qqLikedTracks
-                        "radar", "sub_playlists" -> qqSurgeTracks.ifEmpty { base }
+                        "daily" -> base
+                        "my_playlists" -> qqMyPlaylistTracks.ifEmpty { base }
+                        "radar" -> qqSurgeTracks.ifEmpty { qqHotTracks }
+                        "sub_playlists" -> qqSubPlaylistTracks.ifEmpty { qqSurgeTracks.ifEmpty { base } }
+                        "albums" -> qqAlbumTracks.ifEmpty { qqHotTracks }
                         "search" -> onlineSearchResults.ifEmpty { base }
                         else -> base
                     }
                 }
                 MusicPlatform.KUGOU -> {
-                    val base = kugouHotTracks
+                    val base = kugouDailyTracks.ifEmpty { kugouHotTracks }
                     when (tab.dataSource) {
                         "liked" -> kugouLikedTracks
-                        "radar", "sub_playlists" -> kugouSurgeTracks.ifEmpty { base }
+                        "daily" -> base
+                        "my_playlists" -> kugouMyPlaylistTracks.ifEmpty { base }
+                        "radar" -> kugouSurgeTracks.ifEmpty { kugouHotTracks }
+                        "sub_playlists" -> kugouSubPlaylistTracks.ifEmpty { kugouSurgeTracks.ifEmpty { base } }
                         "search" -> onlineSearchResults.ifEmpty { base }
                         else -> base
                     }
                 }
                 MusicPlatform.BODIAN -> {
-                    val base = bodianHotTracks
+                    val base = bodianDailyTracks.ifEmpty { bodianHotTracks }
                     when (tab.dataSource) {
                         "liked" -> bodianLikedTracks
-                        "radar", "sub_playlists" -> bodianNewTracks.ifEmpty { base }
+                        "daily" -> base
+                        "my_playlists" -> bodianMyPlaylistTracks.ifEmpty { base }
+                        "radar" -> bodianGuessTracks.ifEmpty { bodianNewTracks.ifEmpty { bodianHotTracks } }
+                        "sub_playlists" -> bodianSubPlaylistTracks.ifEmpty { bodianNewTracks.ifEmpty { base } }
+                        "albums" -> bodianAlbumTracks.ifEmpty { bodianHotTracks }
                         "search" -> onlineSearchResults.ifEmpty { base }
                         else -> base
                     }
@@ -1107,44 +1135,67 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         settings.platform,
         neteasePlaylists,
         myPlaylists,
+        qqRecommendedPlaylists,
         qqPlaylists,
+        kugouRecommendedPlaylists,
         kugouPlaylists,
+        bodianRecommendedPlaylists,
         bodianPlaylists,
     ) {
         discoverPlaylistsFor(
             settings.platform,
             neteasePlaylists,
             myPlaylists,
-            qqPlaylists,
-            kugouPlaylists,
-            bodianPlaylists,
+            qqRecommendedPlaylists.ifEmpty { qqPlaylists },
+            kugouRecommendedPlaylists.ifEmpty { kugouPlaylists },
+            bodianRecommendedPlaylists.ifEmpty { bodianPlaylists },
         )
     }
 
     LaunchedEffect(settings.platform) {
+        myPlaylists = emptyList()
         searchBrowseCharts = emptyList()
         mineAlbums = emptyList()
         searchActiveCategory = null
         searchCategoryPlaylists = emptyList()
         searchCategoryPodcasts = emptyList()
+        searchResult = null
+        onlineSearchResults = emptyList()
+        discoverStartTab = null
     }
     LaunchedEffect(isDetail) {
         if (!isDetail) detailSubPanel = DetailSubPanel.COVER
     }
-    LaunchedEffect(activeNavTab, settings.platform, discoverPlaylists) {
+    LaunchedEffect(activeNavTab, settings.platform, discoverPlaylists, qqPlaylists, kugouPlaylists, bodianPlaylists) {
         if (activeNavTab == MainNavTab.SEARCH && searchBrowseCharts.isEmpty()) {
             searchBrowseCharts = when (settings.platform) {
                 MusicPlatform.NETEASE -> runCatching { neteaseClient.fetchToplists() }.getOrDefault(emptyList()).toDiscoverEntries()
-                MusicPlatform.QQ -> discoverPlaylists.toDiscoverEntries()
-                MusicPlatform.KUGOU -> discoverPlaylists.toDiscoverEntries()
-                MusicPlatform.BODIAN -> discoverPlaylists.toDiscoverEntries()
+                MusicPlatform.QQ -> qqPlaylists.toDiscoverEntries()
+                MusicPlatform.KUGOU -> kugouPlaylists.toDiscoverEntries()
+                MusicPlatform.BODIAN -> bodianPlaylists.toDiscoverEntries()
                 else -> emptyList()
             }
         }
         if (activeNavTab == MainNavTab.MINE && mineAlbums.isEmpty()) {
             mineAlbums = when (settings.platform) {
-                MusicPlatform.NETEASE -> runCatching { neteaseClient.fetchNewAlbums(page = 1, pageSize = 24) }.getOrDefault(emptyList())
-                MusicPlatform.KUGOU -> runCatching { kugouClient.fetchNewAlbums() }.getOrDefault(emptyList())
+                MusicPlatform.NETEASE -> if (settings.neteaseAccount != null) {
+                    runCatching { neteaseClient.fetchSubscribedAlbums() }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+                MusicPlatform.QQ -> if (qqClient.hasCredential()) {
+                    runCatching { qqClient.fetchFavoriteAlbums() }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+                MusicPlatform.BODIAN -> if (bodianClient.hasCredential()) {
+                    runCatching { bodianClient.fetchFavedAlbums() }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+                MusicPlatform.SIREN -> sirenAlbums.ifEmpty {
+                    runCatching { sirenClient.fetchAlbums() }.getOrDefault(emptyList()).also { sirenAlbums = it }
+                }
                 else -> emptyList()
             }
         }
@@ -1577,6 +1628,38 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         )
     }
 
+    fun openDetailForPlayback(targetPlaying: Boolean = true, snapCamera: Boolean = true) {
+        val fromOtherPage = activeNavTab != MainNavTab.ARCHIVE ||
+            artistOverlay != null ||
+            albumOverlay != null ||
+            collectionDetailTarget != null ||
+            showCachedPage ||
+            showPlaylistManager ||
+            showComments ||
+            showQueue ||
+            showLyricsPage ||
+            collectionOverview != null
+        artistOverlay = null
+        albumOverlay = null
+        collectionDetailTarget = null
+        showCachedPage = false
+        showPlaylistManager = false
+        showComments = false
+        showQueue = false
+        showLyricsPage = false
+        if (collectionOverview != null) {
+            collectionOverview = null
+            controller.cancelOverview()
+        }
+        activeNavTab = MainNavTab.ARCHIVE
+        if (!settings.keepListOnSwitch) {
+            detailTargetPlaying = targetPlaying
+            if (snapCamera && fromOtherPage) detailSnapToken++
+            isDetail = true
+            controller.targetDetailMode = true
+        }
+    }
+
     fun playFromList(track: MusicTrack, list: List<MusicTrack>) {
         val base = list.ifEmpty { listOf(track) }
         if (settings.singlePlayMode == SinglePlayMode.APPEND && archiveTracks.isNotEmpty()) {
@@ -1588,24 +1671,31 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             }
             customPlaylistTracks = appended
             customColumnActive = true
-            if (activeArchiveKey == ArchiveSlotKey.SEARCH && searchSlotIsResults) activeArchiveKey = ArchiveSlotKey.LANE2
+            activeArchiveKey = if (hasCurrentPlaylistSlot) {
+                archiveSlotAfterPlaylistLoad()
+            } else if (activeArchiveKey == ArchiveSlotKey.SEARCH && searchSlotIsResults) {
+                ArchiveSlotKey.LANE2
+            } else {
+                activeArchiveKey
+            }
             selectedIdx = idx
             controller.selectTrack(idx)
             loadAndPlayTrack(idx, autoPlay = true, overrideList = appended)
         } else {
             val idx = base.indexOfFirst { it.cacheKey == track.cacheKey }.coerceAtLeast(0)
             openAdhocColumn(base, "播放队列")
-            if (activeArchiveKey == ArchiveSlotKey.SEARCH && searchSlotIsResults) activeArchiveKey = ArchiveSlotKey.LANE2
+            activeArchiveKey = if (hasCurrentPlaylistSlot) {
+                archiveSlotAfterPlaylistLoad()
+            } else if (activeArchiveKey == ArchiveSlotKey.SEARCH && searchSlotIsResults) {
+                ArchiveSlotKey.LANE2
+            } else {
+                activeArchiveKey
+            }
             selectedIdx = idx
             controller.selectTrack(idx)
             loadAndPlayTrack(idx, autoPlay = true, overrideList = base)
         }
-        activeNavTab = MainNavTab.ARCHIVE
-        if (!settings.keepListOnSwitch) {
-            detailTargetPlaying = false
-            isDetail = true
-            controller.targetDetailMode = true
-        }
+        openDetailForPlayback(targetPlaying = true)
     }
 
     fun playCachedSong(song: CachedSong) {
@@ -1663,7 +1753,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     is CollectionDetailTarget.Playlist ->
                         fetchPlaylistTracksOf(target.summary, neteaseClient, qqClient, kugouClient, bodianClient)
                     is CollectionDetailTarget.Album ->
-                        musicSource.fetchAlbumTracks(target.album.id)
+                        fetchAlbumTracksOf(target.album, neteaseClient, qqClient, kugouClient, bodianClient, sirenClient)
                 }
             }.getOrDefault(emptyList())
             val ordered = if (savedOrder.isNotEmpty()) {
@@ -1753,13 +1843,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 activeArchiveKey = archiveSlotAfterPlaylistLoad()
                 selectedIdx = 0
                 controller.selectTrack(0)
-                activeNavTab = MainNavTab.ARCHIVE
                 loadAndPlayTrack(0, autoPlay = true, overrideList = tracks)
-                if (!settings.keepListOnSwitch) {
-                    detailTargetPlaying = true
-                    isDetail = true
-                    controller.targetDetailMode = true
-                }
+                openDetailForPlayback(targetPlaying = true)
             } else {
                 settingsBanner = "歌单「${playlist.title}」暂无可播曲目"
             }
@@ -1791,14 +1876,28 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 .toDiscoverEntries()
         }
         "albums" -> when (settings.platform) {
-            MusicPlatform.NETEASE -> runCatching { neteaseClient.fetchNewAlbums(page = 1, pageSize = 30) }.getOrDefault(emptyList())
-                .filterNot { settings.hiddenArchiveCollections.contains("${it.platform.id}:album:${it.id}") }
-                .toDiscoverAlbumEntries()
-            MusicPlatform.KUGOU -> runCatching { kugouClient.fetchNewAlbums() }.getOrDefault(emptyList())
-                .filterNot { settings.hiddenArchiveCollections.contains("${it.platform.id}:album:${it.id}") }
-                .toDiscoverAlbumEntries()
+            MusicPlatform.NETEASE -> if (settings.neteaseAccount != null) {
+                runCatching { neteaseClient.fetchSubscribedAlbums() }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+            MusicPlatform.QQ -> if (qqClient.hasCredential()) {
+                runCatching { qqClient.fetchFavoriteAlbums() }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+            MusicPlatform.BODIAN -> if (bodianClient.hasCredential()) {
+                runCatching { bodianClient.fetchFavedAlbums() }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+            MusicPlatform.SIREN -> sirenAlbums.ifEmpty {
+                runCatching { sirenClient.fetchAlbums() }.getOrDefault(emptyList()).also { sirenAlbums = it }
+            }
             else -> emptyList()
         }
+            .filterNot { settings.hiddenArchiveCollections.contains("${it.platform.id}:album:${it.id}") }
+            .toDiscoverAlbumEntries()
         else -> emptyList()
     }
 
@@ -1844,11 +1943,13 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 activeArchiveKey = archiveSlotAfterPlaylistLoad()
                 selectedIdx = 0
                 controller.selectTrack(0)
-                activeNavTab = MainNavTab.ARCHIVE
                 loadAndPlayTrack(0, true, overrideList = tracks)
+                openDetailForPlayback(targetPlaying = true)
             }
             album != null -> scope.launch {
-                val tracks = runCatching { musicSource.fetchAlbumTracks(album.id) }.getOrDefault(emptyList())
+                val tracks = runCatching {
+                    fetchAlbumTracksOf(album, neteaseClient, qqClient, kugouClient, bodianClient, sirenClient)
+                }.getOrDefault(emptyList())
                 if (tracks.isEmpty()) {
                     settingsBanner = "专辑「${album.title}」暂无可播曲目"
                     return@launch
@@ -1861,8 +1962,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 activeArchiveKey = archiveSlotAfterPlaylistLoad()
                 selectedIdx = 0
                 controller.selectTrack(0)
-                activeNavTab = MainNavTab.ARCHIVE
                 loadAndPlayTrack(0, true, overrideList = tracks)
+                openDetailForPlayback(targetPlaying = true)
             }
         }
     }
@@ -1977,7 +2078,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         val kind = archiveDirectoryKind ?: return@LaunchedEffect
         val entries = runCatching { loadArchiveDirectoryEntries(kind) }.getOrDefault(emptyList())
         if (request != archiveDirectoryRequest) return@LaunchedEffect
-        if (settings.autoCollectionOverview && collectionOverview == null && !isDetail && !showLyricsPage &&
+        if (settings.autoCollectionOverview && activeNavTab == MainNavTab.ARCHIVE &&
+            collectionOverview == null && !isDetail && !showLyricsPage &&
             entries.count { it.kind != DiscoverEntryKind.SONG } >= 2
         ) {
             openCollectionOverview(entries, sourceTab = null)
@@ -2132,9 +2234,16 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 MusicPlatform.KUGOU -> runCatching {
                     kugouClient.fetchCloudPlaylists().map { it.toSummary() }
                 }.getOrNull()
+                MusicPlatform.BODIAN -> runCatching { bodianClient.fetchMyPlaylists() }.getOrNull()
                 else -> null
             }
             if (list != null) myPlaylists = list
+        }
+    }
+
+    LaunchedEffect(activeNavTab, settings.platform, isPlatformLoggedIn) {
+        if (activeNavTab == MainNavTab.MINE && myPlaylists.isEmpty() && isPlatformLoggedIn) {
+            refreshUserPlaylists()
         }
     }
 
@@ -2862,32 +2971,49 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                         pls.firstOrNull()?.let { radarPl ->
                             neteaseRadarTitle = radarPl.title
                             val radar = runCatching { neteaseClient.fetchPlaylistTracks(radarPl.id) }.getOrDefault(emptyList())
-                            if (radar.isNotEmpty()) neteaseRadarTracks = radar.take(30)
+                            if (radar.isNotEmpty()) neteaseRadarTracks = radar
                         }
                     }
-                }
-                runCatching {
-                    val albumTracks = neteaseClient.fetchNewAlbumTracks()
-                    if (albumTracks.isNotEmpty()) neteaseAlbumTracks = albumTracks
                 }
                 val acc = runCatching { neteaseClient.fetchAccount() }.getOrNull()
                 if (acc != null) {
                     updateSettings { it.copy(neteaseAccount = acc) }
                     runCatching {
                         val userPls = neteaseClient.fetchUserPlaylists(acc.uid)
-                        myPlaylists = userPls
-                        userPls.firstOrNull { it.creator == acc.nickname || it.creator.isBlank() }?.let { myPl ->
-                            neteaseMyPlaylistTracks = runCatching { neteaseClient.fetchPlaylistTracks(myPl.id) }.getOrDefault(emptyList())
+                        if (settings.platform == MusicPlatform.NETEASE) myPlaylists = userPls
+                        val myPl = userPls.firstOrNull { !it.subscribed && !it.special }
+                            ?: userPls.firstOrNull { !it.subscribed }
+                        myPl?.let {
+                            neteaseMyPlaylistTracks = runCatching { neteaseClient.fetchPlaylistTracks(it.id) }.getOrDefault(emptyList())
                         }
-                        userPls.firstOrNull { it.creator != acc.nickname && it.creator.isNotBlank() }?.let { subPl ->
+                        userPls.firstOrNull { it.subscribed }?.let { subPl ->
                             neteaseSubPlaylistTracks = runCatching { neteaseClient.fetchPlaylistTracks(subPl.id) }.getOrDefault(emptyList())
                         }
                     }
-                    runCatching { neteaseLikedTracks = neteaseClient.fetchLikedSongs(acc.uid) }
+                    runCatching {
+                        val subAlbums = neteaseClient.fetchSubscribedAlbums()
+                        if (settings.platform == MusicPlatform.NETEASE) mineAlbums = subAlbums
+                        subAlbums.firstOrNull()?.let { firstAlbum ->
+                            val tracks = runCatching { neteaseClient.fetchAlbumTracks(firstAlbum.id) }.getOrDefault(emptyList())
+                            if (tracks.isNotEmpty()) neteaseAlbumTracks = tracks
+                        }
+                    }
+                    if (neteaseAlbumTracks.isEmpty()) {
+                        runCatching {
+                            val albumTracks = neteaseClient.fetchNewAlbumTracks()
+                            if (albumTracks.isNotEmpty()) neteaseAlbumTracks = albumTracks
+                        }
+                    }
+                    runCatching { neteaseLikedTracks = neteaseClient.fetchAllLikedSongs(acc.uid) }
                     runCatching {
                         val ids = neteaseClient.fetchLikedSongIds(acc.uid).toSet()
                         neteaseLikedIds = ids
                         likedKeys = likedStore.mergePlatform(MusicPlatform.NETEASE.id, ids)
+                    }
+                } else {
+                    runCatching {
+                        val albumTracks = neteaseClient.fetchNewAlbumTracks()
+                        if (albumTracks.isNotEmpty()) neteaseAlbumTracks = albumTracks
                     }
                 }
             }
@@ -2895,15 +3021,42 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             MusicPlatform.QQ -> scope.launch {
                 val charts = runCatching { qqClient.fetchToplists() }.getOrDefault(emptyList())
                 qqPlaylists = charts
+                runCatching {
+                    val rec = qqClient.fetchRecommendedPlaylists(30)
+                    if (rec.isNotEmpty()) qqRecommendedPlaylists = rec
+                }
                 val hotId = charts.pickChartId("巅峰")?.toIntOrNull() ?: 26
                 val surgeId = charts.pickChartId("飙升")?.toIntOrNull() ?: 62
-                runCatching { qqHotTracks = qqClient.fetchToplistTracks(hotId, 30) }
-                runCatching { qqSurgeTracks = qqClient.fetchToplistTracks(surgeId, 30) }
-                runCatching { myPlaylists = qqClient.fetchMyPlaylists() }
-                // 与酷狗同口径：「喜欢」栏以服务端为准，只有读成功才覆盖本地红心。
-                qqClient.fetchLikedTracks().onSuccess { liked ->
-                    qqLikedTracks = liked
-                    likedKeys = likedStore.mergePlatform(MusicPlatform.QQ.id, liked.map { it.id })
+                runCatching { qqHotTracks = qqClient.fetchToplistTracks(hotId, 100) }
+                runCatching { qqSurgeTracks = qqClient.fetchToplistTracks(surgeId, 100) }
+                if (qqClient.hasCredential()) {
+                    runCatching {
+                        val daily = qqClient.fetchDailySongs()
+                        if (daily.isNotEmpty()) qqDailyTracks = daily
+                    }
+                    runCatching {
+                        val userPls = qqClient.fetchMyPlaylists()
+                        if (settings.platform == MusicPlatform.QQ) myPlaylists = userPls
+                        userPls.firstOrNull { !it.subscribed }?.let { myPl ->
+                            qqMyPlaylistTracks = runCatching { qqClient.fetchPlaylistTracks(myPl.id) }.getOrDefault(emptyList())
+                        }
+                        userPls.firstOrNull { it.subscribed }?.let { subPl ->
+                            qqSubPlaylistTracks = runCatching { qqClient.fetchPlaylistTracks(subPl.id) }.getOrDefault(emptyList())
+                        }
+                    }
+                    runCatching {
+                        val favAlbums = qqClient.fetchFavoriteAlbums()
+                        if (settings.platform == MusicPlatform.QQ) mineAlbums = favAlbums
+                        favAlbums.firstOrNull()?.let { firstAlbum ->
+                            val tracks = runCatching { qqClient.fetchAlbumTracks(firstAlbum.id) }.getOrDefault(emptyList())
+                            if (tracks.isNotEmpty()) qqAlbumTracks = tracks
+                        }
+                    }
+                    // 与酷狗同口径：「喜欢」栏以服务端为准，只有读成功才覆盖本地红心。
+                    qqClient.fetchLikedTracks().onSuccess { liked ->
+                        qqLikedTracks = liked
+                        likedKeys = likedStore.mergePlatform(MusicPlatform.QQ.id, liked.map { it.id })
+                    }
                 }
             }
 
@@ -2916,10 +3069,32 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 }
                 val charts = runCatching { kugouClient.fetchRankCharts() }.getOrDefault(emptyList())
                 kugouPlaylists = charts
+                runCatching {
+                    val rec = kugouClient.fetchCategoryPlaylists("0", 1)
+                    if (rec.isNotEmpty()) kugouRecommendedPlaylists = rec
+                }
                 val hotId = charts.pickChartId("TOP500", "热歌") ?: "8888"
                 val surgeId = charts.pickChartId("飙升") ?: "6666"
-                runCatching { kugouHotTracks = kugouClient.fetchRankTracks(hotId, 30) }
-                runCatching { kugouSurgeTracks = kugouClient.fetchRankTracks(surgeId, 30) }
+                runCatching { kugouHotTracks = kugouClient.fetchRankTracks(hotId, 100) }
+                runCatching { kugouSurgeTracks = kugouClient.fetchRankTracks(surgeId, 100) }
+                if (kugouClient.hasCredential()) {
+                    runCatching {
+                        val daily = kugouClient.fetchDailyRecommend()
+                        if (daily.isNotEmpty()) kugouDailyTracks = daily
+                    }
+                    runCatching {
+                        val userPls = kugouClient.fetchCloudPlaylists().map { it.toSummary() }
+                        if (settings.platform == MusicPlatform.KUGOU) myPlaylists = userPls
+                        val myPl = userPls.firstOrNull { !it.subscribed && !it.special }
+                            ?: userPls.firstOrNull { !it.subscribed }
+                        myPl?.let {
+                            kugouMyPlaylistTracks = runCatching { kugouClient.fetchCloudPlaylistTracks(it.id) }.getOrDefault(emptyList())
+                        }
+                        userPls.firstOrNull { it.subscribed }?.let { subPl ->
+                            kugouSubPlaylistTracks = runCatching { kugouClient.fetchCloudPlaylistTracks(subPl.id) }.getOrDefault(emptyList())
+                        }
+                    }
+                }
                 // 「喜欢」栏以云端「我喜欢」歌单为准：只有读成功才用服务端 id 覆盖本地红心，
                 // 读失败（未登录 / 断网）保留上一份，避免一次失败把本地红心清空。
                 kugouClient.fetchLikedTracks().onSuccess { liked ->
@@ -2931,10 +3106,44 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             MusicPlatform.BODIAN -> scope.launch {
                 val charts = runCatching { bodianClient.fetchCharts() }.getOrDefault(emptyList())
                 bodianPlaylists = charts
+                runCatching {
+                    val rec = bodianClient.fetchRecommendedPlaylists()
+                    if (rec.isNotEmpty()) bodianRecommendedPlaylists = rec
+                }
+                runCatching {
+                    val daily = bodianClient.fetchDailySongs()
+                    if (daily.isNotEmpty()) bodianDailyTracks = daily
+                }
+                runCatching {
+                    val guess = bodianClient.fetchGuessTracks()
+                    if (guess.isNotEmpty()) bodianGuessTracks = guess
+                }
                 val hotId = charts.firstOrNull()?.id ?: "16"
                 val newId = charts.getOrNull(1)?.id ?: "17"
-                runCatching { bodianHotTracks = bodianClient.fetchChartTracks(hotId, 30) }
-                runCatching { bodianNewTracks = bodianClient.fetchChartTracks(newId, 30) }
+                runCatching { bodianHotTracks = bodianClient.fetchChartTracks(hotId, 100) }
+                runCatching { bodianNewTracks = bodianClient.fetchChartTracks(newId, 100) }
+                if (bodianClient.hasCredential()) {
+                    runCatching {
+                        val userPls = bodianClient.fetchMyPlaylists()
+                        if (settings.platform == MusicPlatform.BODIAN) myPlaylists = userPls
+                        val myPl = userPls.firstOrNull { !it.subscribed && !it.special }
+                            ?: userPls.firstOrNull { !it.subscribed }
+                        myPl?.let {
+                            bodianMyPlaylistTracks = runCatching { bodianClient.fetchPlaylistTracks(it.id) }.getOrDefault(emptyList())
+                        }
+                        userPls.firstOrNull { it.subscribed }?.let { subPl ->
+                            bodianSubPlaylistTracks = runCatching { bodianClient.fetchPlaylistTracks(subPl.id) }.getOrDefault(emptyList())
+                        }
+                    }
+                    runCatching {
+                        val favAlbums = bodianClient.fetchFavedAlbums()
+                        if (settings.platform == MusicPlatform.BODIAN) mineAlbums = favAlbums
+                        favAlbums.firstOrNull()?.let { firstAlbum ->
+                            val tracks = runCatching { bodianClient.fetchAlbumTracks(firstAlbum.id) }.getOrDefault(emptyList())
+                            if (tracks.isNotEmpty()) bodianAlbumTracks = tracks
+                        }
+                    }
+                }
                 // 与酷狗同口径：「喜欢」栏以服务端「我喜欢」歌单为准，读失败保留本地。
                 bodianClient.fetchLikedTracks().onSuccess { liked ->
                     bodianLikedTracks = liked
@@ -2942,11 +3151,20 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 }
             }
 
-            MusicPlatform.SIREN -> if (sirenCatalog.isEmpty()) {
-                scope.launch {
+            MusicPlatform.SIREN -> scope.launch {
+                if (sirenCatalog.isEmpty()) {
                     runCatching {
                         val siren = sirenClient.fetchMusicCatalog()
                         if (siren.isNotEmpty()) sirenCatalog = siren
+                    }
+                }
+                if (sirenAlbums.isEmpty()) {
+                    runCatching {
+                        val albums = sirenClient.fetchAlbums()
+                        if (albums.isNotEmpty()) {
+                            sirenAlbums = albums
+                            if (settings.platform == MusicPlatform.SIREN) mineAlbums = albums
+                        }
                     }
                 }
             }
@@ -2960,6 +3178,56 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 }
             }
         }
+    }
+
+    fun logoutCurrentPlatform() {
+        val platform = settings.platform
+        when (platform) {
+            MusicPlatform.NETEASE -> {
+                neteaseClient.setCookieString("")
+                updateSettings { it.copy(neteaseCookie = "", neteaseAccount = null) }
+                neteaseLikedIds = emptySet()
+                neteaseLikedTracks = emptyList()
+                neteaseDailyTracks = emptyList()
+                neteaseMyPlaylistTracks = emptyList()
+                neteaseSubPlaylistTracks = emptyList()
+                neteaseAlbumTracks = emptyList()
+                neteaseRadarTracks = emptyList()
+                neteaseRadarTitle = ""
+            }
+            MusicPlatform.QQ -> {
+                qqClient.setCredentialCookie("")
+                updateSettings { it.copy(qqCookie = "") }
+                qqLikedTracks = emptyList()
+                qqDailyTracks = emptyList()
+                qqMyPlaylistTracks = emptyList()
+                qqSubPlaylistTracks = emptyList()
+                qqAlbumTracks = emptyList()
+            }
+            MusicPlatform.KUGOU -> {
+                kugouClient.setCredentialCookie("")
+                updateSettings { it.copy(kugouCookie = "") }
+                kugouLikedTracks = emptyList()
+                kugouDailyTracks = emptyList()
+                kugouMyPlaylistTracks = emptyList()
+                kugouSubPlaylistTracks = emptyList()
+            }
+            MusicPlatform.BODIAN -> {
+                bodianClient.setCredentialString("")
+                updateSettings { it.copy(bodianCookie = "") }
+                bodianLikedTracks = emptyList()
+                bodianMyPlaylistTracks = emptyList()
+                bodianSubPlaylistTracks = emptyList()
+                bodianAlbumTracks = emptyList()
+            }
+            else -> Unit
+        }
+        if (platform.supportsLogin) {
+            likedKeys = likedStore.mergePlatform(platform.id, emptyList())
+        }
+        myPlaylists = emptyList()
+        mineAlbums = emptyList()
+        loadPlatformData(platform)
     }
 
     fun startQrFlow(platform: MusicPlatform) {
@@ -3273,11 +3541,19 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         }
     }
 
-    LaunchedEffect(columnSpecs, currentColumnKey, selectedIdx, coverGeneration) {
+    LaunchedEffect(columnSpecs, currentColumnKey, selectedIdx, coverGeneration, detailSnapToken) {
         activeColumnKey = currentColumnKey
         controller.syncColumns(columnSpecs, currentColumnKey)
         if (!controller.isUserScrolling && !controller.overviewActive) {
             controller.selectTrack(selectedIdx)
+        }
+        val activeNow = sceneColumns.firstOrNull { it.key == currentColumnKey }
+        if (detailSnapToken != handledDetailSnapToken) {
+            handledDetailSnapToken = detailSnapToken
+            controller.snapCameraToSelection()
+            if (activeNow != null && selectedIdx in activeNow.tracks.indices) {
+                prefetchCoverForColumn(activeNow.key, selectedIdx, activeNow.tracks[selectedIdx])
+            }
         }
         // 预取推迟到选区稳定后：拖动时每跨一格都会重启本 effect，不推迟的话
         // 一次快速划过会连续预取几十轮封面与标签。
@@ -3286,7 +3562,9 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         val active = sceneColumns.firstOrNull { it.key == currentColumnKey }
         if (active != null && active.tracks.isNotEmpty()) {
             for (delta in OpticalSceneController.HERO_MIN..OpticalSceneController.HERO_MAX) {
-                val idx = ((selectedIdx + delta) % active.tracks.size + active.tracks.size) % active.tracks.size
+                val rawIdx = selectedIdx + delta
+                if (!settings.archiveTrackLoop && rawIdx !in active.tracks.indices) continue
+                val idx = ((rawIdx) % active.tracks.size + active.tracks.size) % active.tracks.size
                 prefetchCoverForColumn(active.key, idx, active.tracks[idx])
             }
         }
@@ -3425,6 +3703,19 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     // 详情模式 HUD 过渡直接跟随 3D 控制器的 detail 视觉进度：资料库层随选中 CD 盒抬起淡出、
     // 停下后淡入；退出时随 CD 盒收起同步恢复，避免 HUD 与 3D 盒子的节奏脱节。
     var detailUiProgress by remember { mutableFloatStateOf(0f) }
+    val latestCanDetailSwipeUp by rememberUpdatedState(
+        isDetail && !showLyricsPage && detailSubPanel == DetailSubPanel.COVER && detailIsPlayingTrack,
+    )
+    DisposableEffect(controller) {
+        controller.onDetailSwipeUp = {
+            mainHandler.post {
+                if (latestCanDetailSwipeUp) showLyricsPage = true
+            }
+        }
+        onDispose {
+            controller.onDetailSwipeUp = null
+        }
+    }
     LaunchedEffect(isDetail, showLyricsPage) {
         if (showLyricsPage) {
             // 歌词页覆盖在详情之上：过渡直接收尾（宽屏歌词需要资料库 chrome 显示）。
@@ -3562,6 +3853,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         showLoginOverlay = showLoginOverlay,
         collectionOverviewActive = collectionOverview != null,
         detailUiProgress = detailUiProgress,
+        isDetail = isDetail,
     )
     LaunchedEffect(sceneOccluded) {
         if (sceneOccluded) fps = 0
@@ -3752,7 +4044,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                         targetState = activeNavTab,
                         transitionSpec = {
                             val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
-                            val ms = if (settings.motionMode == MotionMode.REDUCED) 0 else 240
+                            val ms = if (settings.motionMode == MotionMode.REDUCED) 0 else (240f / settings.animationSpeed.coerceIn(0.25f, 4f)).roundToInt().coerceIn(40, 960)
                             (slideInHorizontally(tween(ms)) { it / 7 * dir } + fadeIn(tween(ms))) togetherWith
                                 (slideOutHorizontally(tween(ms)) { -it / 7 * dir } + fadeOut(tween(ms)))
                         },
@@ -3784,12 +4076,24 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                             }
 
                             MainNavTab.MINE -> {
+                                val platformLikedCount = platformLikedCountFor(
+                                    platform = settings.platform,
+                                    isLoggedIn = isPlatformLoggedIn,
+                                    likedKeys = likedKeys,
+                                    platformLikedTracksCount = when (settings.platform) {
+                                        MusicPlatform.NETEASE -> neteaseLikedTracks.size
+                                        MusicPlatform.QQ -> qqLikedTracks.size
+                                        MusicPlatform.KUGOU -> kugouLikedTracks.size
+                                        MusicPlatform.BODIAN -> bodianLikedTracks.size
+                                        else -> 0
+                                    },
+                                )
                                 MineScreen(
                                     colors = colors,
                                     fonts = fonts,
                                     platform = settings.platform,
                                     isLoggedIn = isPlatformLoggedIn,
-                                    likedCount = likedKeys.size,
+                                    likedCount = platformLikedCount,
                                     cachedCount = cachedSongs.size,
                                     playlists = myPlaylists,
                                     albums = mineAlbums,
@@ -3815,14 +4119,16 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                                     onOpenPlaylistInArchive = { pl -> openPlaylist(pl) },
                                     onOpenAlbumInArchive = { al ->
                                         scope.launch {
-                                            val fetched = runCatching { musicSource.fetchAlbumTracks(al.id) }.getOrDefault(emptyList())
+                                            val fetched = runCatching {
+                                                fetchAlbumTracksOf(al, neteaseClient, qqClient, kugouClient, bodianClient, sirenClient)
+                                            }.getOrDefault(emptyList())
                                             if (fetched.isNotEmpty()) {
                                                 openCustomColumn(fetched, "custom:${al.platform.id}:album:${al.id}", al.title, false)
                                                 activeArchiveKey = archiveSlotAfterPlaylistLoad()
                                                 selectedIdx = 0
                                                 controller.selectTrack(0)
-                                                activeNavTab = MainNavTab.ARCHIVE
                                                 loadAndPlayTrack(0, autoPlay = true, overrideList = fetched)
+                                                openDetailForPlayback(targetPlaying = true)
                                             }
                                         }
                                     },
@@ -3847,12 +4153,15 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                             MainNavTab.DISCOVER -> {
                                 DiscoverTabHost(
                                     colors = colors, fonts = fonts, settings = settings, discoverPlaylists = discoverPlaylists, currentFallbackTracks = currentFallbackTracks,
-                                    playHistory = playHistory, scope = scope, neteaseClient = neteaseClient, qqClient = qqClient, kugouClient = kugouClient, bodianClient = bodianClient,
+                                    playHistory = playHistory, scope = scope, neteaseClient = neteaseClient, qqClient = qqClient, kugouClient = kugouClient, bodianClient = bodianClient, sirenClient = sirenClient,
                                     activeArchiveKey = activeArchiveKey, controller = controller, coverHttp = coverHttp,
                                     onActiveArchiveKey = { key -> activeArchiveKey = key }, onSelectedIdx = { idx -> selectedIdx = idx }, onActiveNavTab = { tab -> activeNavTab = tab },
                                     onCloseCustomColumn = { closeCustomColumn() }, onOpenCustomColumn = { tracks, key, title, account -> openCustomColumn(tracks, key, title, account) },
                                     onLoadAndPlayTrackIn = { idx, autoPlay, list -> loadAndPlayTrack(idx, autoPlay, overrideList = list) },
+                                    onPlayFromList = { track, list -> playFromList(track, list) },
+                                    onOpenDetailForPlayback = { openDetailForPlayback(targetPlaying = true) },
                                     initialTab = discoverStartTab,
+                                    onConsumeInitialTab = { discoverStartTab = null },
                                     onCollectionOverview = { entries, tab -> openCollectionOverview(entries, tab) },
                                     wideModal = wideStage?.let { st ->
                                         WideModalInfo(st, "RHINE LAB / MUSIC DATABASE / MUSIC DIRECTORY", "发现音乐", "DISCOVER / 音乐档案与榜单") {
@@ -3891,7 +4200,31 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                                                 val plRes = runCatching {
                                                     when (settings.platform) {
                                                         MusicPlatform.NETEASE -> neteaseClient.fetchCategoryPlaylists(cat.name.substringBefore(" /"), 1, 20)
+                                                        MusicPlatform.QQ -> {
+                                                            val label = cat.name.substringBefore(" /").trim()
+                                                            val cats = runCatching { qqClient.fetchPlaylistCategories() }.getOrDefault(emptyList())
+                                                            val matchedId = cats.firstOrNull {
+                                                                it.second == label || it.second.contains(label) || label.contains(it.second)
+                                                            }?.first
+                                                            if (matchedId != null) {
+                                                                qqClient.fetchCategoryPlaylists(matchedId, 1, 30)
+                                                            } else {
+                                                                qqClient.fetchRecommendedPlaylists(30)
+                                                            }
+                                                        }
                                                         MusicPlatform.KUGOU -> kugouClient.fetchCategoryPlaylists("0", 1)
+                                                        MusicPlatform.BODIAN -> {
+                                                            val label = cat.name.substringBefore(" /").trim()
+                                                            val cats = runCatching { bodianClient.fetchPlaylistCategories() }.getOrDefault(emptyList())
+                                                            val matchedId = cats.firstOrNull {
+                                                                it.second == label || it.second.contains(label) || label.contains(it.second)
+                                                            }?.first
+                                                            if (matchedId != null) {
+                                                                bodianClient.fetchCategoryPlaylists(matchedId, 1, 30)
+                                                            } else {
+                                                                bodianClient.fetchRecommendedPlaylists()
+                                                            }
+                                                        }
                                                         else -> discoverPlaylists.take(12)
                                                     }
                                                 }.getOrDefault(emptyList())
@@ -3945,6 +4278,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                                         likedKeys = likedStore.mergePlatform(MusicPlatform.NETEASE.id, ids)
                                     },
                                     onNeteaseLikedTracks = { list -> neteaseLikedTracks = list }, onNeteaseUserPlaylists = { list -> myPlaylists = list },
+                                    onLogoutPlatform = { logoutCurrentPlatform() },
                                     onUpdateSettings = { transform -> updateSettings(transform) }, onLoadPlatformData = { platform -> loadPlatformData(platform) },
                                     onStartQrFlow = { platform -> startQrFlow(platform) }, onStepVolumeAction = { delta -> stepVolume(delta) },
                                     onCheckUpdate = { silent -> checkForUpdate(silent) }, onRefreshCacheSummary = { refreshCacheSummary() },
@@ -3985,6 +4319,12 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     isPlaying = isPlaying, activeNavTab = activeNavTab,
                     selectedIdx = selectedIdx, controller = controller, audioPlayer = audioPlayer, positionMs = positionMs, durationMs = durationMs,
                     onDetailTargetPlaying = { value -> detailTargetPlaying = value }, onAlignArchiveToPlaying = { alignArchiveToPlaying() }, onIsDetail = { value -> isDetail = value }, onShowQueue = { showQueue = true },
+                    onBeforeOpenDetail = {
+                        if (activeNavTab != MainNavTab.ARCHIVE) {
+                            detailSnapToken++
+                            activeNavTab = MainNavTab.ARCHIVE
+                        }
+                    },
                     onActiveNavTab = { tab -> activeNavTab = tab }, onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) },
                     onStepPlayback = { delta -> stepPlayback(delta) },
                 )
@@ -4013,6 +4353,12 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 onDetailTargetPlaying = { value -> detailTargetPlaying = value },
                 onAlignArchiveToPlaying = { alignArchiveToPlaying() },
                 onIsDetail = { value -> isDetail = value },
+                onBeforeOpenDetail = {
+                    if (activeNavTab != MainNavTab.ARCHIVE) {
+                        detailSnapToken++
+                        activeNavTab = MainNavTab.ARCHIVE
+                    }
+                },
                 onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) },
                 onStepPlayback = { delta -> stepPlayback(delta) },
                 onPositionMs = { value -> positionMs = value },
@@ -4028,6 +4374,9 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     colors = colors, fonts = fonts, archiveTracks = archiveTracks, selectedIdx = selectedIdx, playbackMode = settings.playbackMode, controller = controller,
                     onPlaybackMode = { value -> updateSettings { it.copy(playbackMode = value) } }, onSelectedIdx = { idx -> selectedIdx = idx },
                     onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) }, onShowQueue = { value -> showQueue = value },
+                    onOpenFromOtherPage = {
+                        if (activeNavTab != MainNavTab.ARCHIVE) openDetailForPlayback(targetPlaying = true)
+                    },
                     onRemoveFromQueue = { idx -> removeFromQueue(idx) },
                     onMoveTrack = { from, to -> moveQueueItem(from, to) },
                 )
@@ -4134,14 +4483,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                             activeArchiveKey = archiveSlotAfterPlaylistLoad()
                             selectedIdx = 0
                             controller.selectTrack(0)
-                            activeNavTab = MainNavTab.ARCHIVE
                             loadAndPlayTrack(0, autoPlay = true, overrideList = list)
-                            if (!settings.keepListOnSwitch) {
-                                detailTargetPlaying = true
-                                isDetail = true
-                                controller.targetDetailMode = true
-                            }
-                            collectionDetailTarget = null
+                            openDetailForPlayback(targetPlaying = true)
                         }
                     },
                     onPlayTrack = { idx ->
@@ -4151,14 +4494,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                             activeArchiveKey = archiveSlotAfterPlaylistLoad()
                             selectedIdx = idx
                             controller.selectTrack(idx)
-                            activeNavTab = MainNavTab.ARCHIVE
                             loadAndPlayTrack(idx, autoPlay = true, overrideList = list)
-                            if (!settings.keepListOnSwitch) {
-                                detailTargetPlaying = true
-                                isDetail = true
-                                controller.targetDetailMode = true
-                            }
-                            collectionDetailTarget = null
+                            openDetailForPlayback(targetPlaying = true)
                         }
                     },
                     onCacheAll = { cacheTracks(collectionDetailTracks) },
@@ -4593,7 +4930,7 @@ private fun DetailHudHost(
         isCached = isCached,
         cacheBusy = cacheBusy,
         detailBody = detailBody,
-        cdRotationSpeed = settings.cdRotationSpeed.scale,
+        cdRotationSpeed = settings.cdRotationSpeed,
         volume = volume,
         volumeLocked = RhineMediaService.outputState.collectAsState().value.direct,
         onVolumeChange = onVolumeChange,
@@ -4779,6 +5116,7 @@ private fun ArchiveTabHost(
             }
         },
         onScrollStep = { delta -> controller.stepTrack(delta) },
+        trackLoop = settings.archiveTrackLoop,
         archiveMaskPercent = settings.archiveMaskPercent,
     )
 }
@@ -4797,6 +5135,7 @@ private fun DiscoverTabHost(
     qqClient: QqMusicApiClient,
     kugouClient: KugouApiClient,
     bodianClient: BodianApiClient,
+    sirenClient: SirenApiClient,
     activeArchiveKey: ArchiveSlotKey,
     controller: OpticalSceneController,
     coverHttp: OkHttpClient,
@@ -4806,8 +5145,11 @@ private fun DiscoverTabHost(
     onCloseCustomColumn: () -> Unit,
     onOpenCustomColumn: (List<MusicTrack>, String, String, Boolean) -> Unit,
     onLoadAndPlayTrackIn: (Int, Boolean, List<MusicTrack>) -> Unit,
+    onPlayFromList: (MusicTrack, List<MusicTrack>) -> Unit = { _, _ -> },
+    onOpenDetailForPlayback: () -> Unit = {},
     wideModal: WideModalInfo? = null,
     initialTab: String? = null,
+    onConsumeInitialTab: () -> Unit = {},
     onCollectionOverview: (List<DiscoverEntry>, String) -> Unit = { _, _ -> },
 ) {
     val platform = settings.platform
@@ -4815,8 +5157,14 @@ private fun DiscoverTabHost(
     val coverCache = remember { LruCache<String, Bitmap>(48) }
     val loadCover: suspend (String) -> Bitmap? = { url -> downloadCoverBitmap(coverHttp, url, 256) }
     val tabs = remember(platform) { discoverTabsFor(platform) }
-    var selectedTab by remember(platform, initialTab) {
+    var selectedTab by remember(platform) {
         mutableStateOf(initialTab?.takeIf { id -> tabs.any { it.id == id } } ?: tabs.first().id)
+    }
+    LaunchedEffect(initialTab) {
+        if (initialTab != null) {
+            initialTab.takeIf { id -> tabs.any { it.id == id } }?.let { selectedTab = it }
+            onConsumeInitialTab()
+        }
     }
     var overviewRequestTab by remember(platform) { mutableStateOf<String?>(null) }
     var categoryPicker by remember(platform) { mutableStateOf(false) }
@@ -4827,11 +5175,20 @@ private fun DiscoverTabHost(
     var remoteLoading by remember { mutableStateOf(false) }
     var remoteMore by remember { mutableStateOf(false) }
     var remotePage by remember { mutableIntStateOf(1) }
-    var kugouCategoryIds by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    /** 榜单 / 新专辑 / 分类歌单 / 我的歌单 / 收藏歌单 / 雷达歌单都按需拉取。 */
+    var refreshSeed by remember { mutableIntStateOf(0) }
+    var platformCategoryIds by remember(platform) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    /** 榜单 / 新专辑 / 分类歌单 / 我的歌单 / 收藏歌单 / 雷达歌单 / 猜你喜欢 / 新歌速递 / 非网易云每日推荐都按需拉取。 */
     val remoteTab = selectedTab == "charts" || selectedTab == "albums" || selectedTab == "categories" ||
         selectedTab == "my" || selectedTab == "fav" || selectedTab == "radar" ||
-        (selectedTab == "daily" && platform == MusicPlatform.KUGOU)
+        selectedTab == "guess" || selectedTab == "new-songs" ||
+        (selectedTab == "daily" && platform != MusicPlatform.NETEASE)
+    val isLoggedInForTab = when (platform) {
+        MusicPlatform.NETEASE -> settings.neteaseAccount != null
+        MusicPlatform.QQ -> qqClient.hasCredential()
+        MusicPlatform.KUGOU -> kugouClient.hasCredential()
+        MusicPlatform.BODIAN -> bodianClient.hasCredential()
+        else -> true
+    }
 
     suspend fun fetchCollectionTracks(playlist: MusicPlaylistSummary): List<MusicTrack> = runCatching {
         fetchPlaylistTracksOf(playlist, neteaseClient, qqClient, kugouClient, bodianClient)
@@ -4876,7 +5233,7 @@ private fun DiscoverTabHost(
                 emptyList()
             } else {
                 val tracks = runCatching { neteaseClient.fetchPlaylistTracks(playlist.id) }
-                    .getOrDefault(emptyList()).take(30)
+                    .getOrDefault(emptyList())
                 listOf(playlist).toDiscoverEntries() +
                     tracks.toDiscoverTrackEntries().map { it.copy(index = it.index + 1) }
             }
@@ -4885,24 +5242,52 @@ private fun DiscoverTabHost(
     }
 
     suspend fun fetchRemotePage(tab: String, page: Int): Pair<List<DiscoverEntry>, Boolean> = when (tab) {
-        "charts" -> neteaseClient.fetchToplists().toDiscoverEntries() to false
-        "daily" -> kugouClient.fetchDailyRecommend().toDiscoverTrackEntries() to false
-        "albums" -> {
-            // 酷狗走 mobile_newalbum_sp，上游后续页会重复，只给一页。
-            val albums = if (platform == MusicPlatform.KUGOU) {
-                kugouClient.fetchNewAlbums()
-            } else {
-                neteaseClient.fetchNewAlbums(page = page, pageSize = 30)
+        "charts" -> when (platform) {
+            MusicPlatform.QQ -> qqClient.fetchToplists()
+            MusicPlatform.KUGOU -> kugouClient.fetchRankCharts()
+            MusicPlatform.BODIAN -> bodianClient.fetchCharts()
+            else -> neteaseClient.fetchToplists()
+        }.toDiscoverEntries() to false
+        "daily" -> when (platform) {
+            MusicPlatform.QQ -> qqClient.fetchDailySongs()
+            MusicPlatform.KUGOU -> kugouClient.fetchDailyRecommend()
+            MusicPlatform.BODIAN -> bodianClient.fetchDailySongs()
+            else -> emptyList()
+        }.toDiscoverTrackEntries() to false
+        "guess" -> when (platform) {
+            MusicPlatform.QQ -> qqClient.fetchGuessYouLikeTracks()
+            MusicPlatform.BODIAN -> bodianClient.fetchGuessTracks()
+            else -> emptyList()
+        }.toDiscoverTrackEntries() to false
+        "new-songs" -> when (platform) {
+            MusicPlatform.QQ -> qqClient.fetchNewSongs(5)
+            else -> emptyList()
+        }.toDiscoverTrackEntries() to false
+        "albums" -> when (platform) {
+            MusicPlatform.QQ -> {
+                val albums = qqClient.fetchNewAlbums(page = page, pageSize = 20)
+                albums.toDiscoverAlbumEntries() to (albums.size >= 20)
             }
-            albums.toDiscoverAlbumEntries() to (platform != MusicPlatform.KUGOU && albums.size >= 30)
+            MusicPlatform.KUGOU -> kugouClient.fetchNewAlbums().toDiscoverAlbumEntries() to false
+            MusicPlatform.SIREN -> sirenClient.fetchAlbums().toDiscoverAlbumEntries() to false
+            else -> {
+                val albums = neteaseClient.fetchNewAlbums(page = page, pageSize = 30)
+                albums.toDiscoverAlbumEntries() to (albums.size >= 30)
+            }
         }
         "categories" -> {
-            val lists = if (platform == MusicPlatform.KUGOU) {
-                kugouClient.fetchCategoryPlaylists(kugouCategoryIds[category] ?: "0", page)
-            } else {
-                neteaseClient.fetchCategoryPlaylists(category, page, 30)
+            val lists = when (platform) {
+                MusicPlatform.QQ -> qqClient.fetchCategoryPlaylists(platformCategoryIds[category].orEmpty(), page, 30)
+                MusicPlatform.KUGOU -> kugouClient.fetchCategoryPlaylists(platformCategoryIds[category] ?: "0", page)
+                MusicPlatform.BODIAN -> bodianClient.fetchCategoryPlaylists(platformCategoryIds[category] ?: "全部", page, 30)
+                else -> neteaseClient.fetchCategoryPlaylists(category, page, 30)
             }
-            lists.toDiscoverEntries() to (lists.size >= 30)
+            val hasMore = if (platform == MusicPlatform.QQ) {
+                platformCategoryIds[category] != null && lists.size >= 30
+            } else {
+                lists.size >= 30
+            }
+            lists.toDiscoverEntries() to hasMore
         }
         "my" -> fetchMyPlaylists().toDiscoverEntries() to false
         "fav" -> fetchFavedPlaylists().toDiscoverEntries() to false
@@ -4913,18 +5298,33 @@ private fun DiscoverTabHost(
     LaunchedEffect(platform, selectedTab) {
         categoryPicker = false
         if (selectedTab == "categories" && categoryNames.isEmpty()) {
-            if (platform == MusicPlatform.KUGOU) {
-                val pairs = runCatching { kugouClient.fetchPlaylistCategories() }.getOrDefault(emptyList())
-                kugouCategoryIds = pairs.associate { it.second to it.first }
-                categoryNames = pairs.map { it.second }
-            } else {
-                categoryNames = runCatching { neteaseClient.fetchPlaylistCategories() }.getOrDefault(emptyList())
+            when (platform) {
+                MusicPlatform.QQ -> {
+                    val pairs = runCatching { qqClient.fetchPlaylistCategories() }.getOrDefault(emptyList())
+                    platformCategoryIds = pairs.associate { it.second to it.first }
+                    categoryNames = pairs.map { it.second }
+                }
+                MusicPlatform.KUGOU -> {
+                    val pairs = runCatching { kugouClient.fetchPlaylistCategories() }.getOrDefault(emptyList())
+                    platformCategoryIds = pairs.associate { it.second to it.first }
+                    categoryNames = pairs.map { it.second }
+                }
+                MusicPlatform.BODIAN -> {
+                    val pairs = runCatching { bodianClient.fetchPlaylistCategories() }.getOrDefault(emptyList())
+                    platformCategoryIds = pairs.associate { it.second to it.first }
+                    categoryNames = pairs.map { it.second }
+                }
+                else -> {
+                    platformCategoryIds = emptyMap()
+                    categoryNames = runCatching { neteaseClient.fetchPlaylistCategories() }.getOrDefault(emptyList())
+                }
             }
         }
     }
 
+    val tabDisplayTitle = tabs.firstOrNull { it.id == selectedTab }?.label ?: "发现音乐"
     val catalogRevision by PlaylistCatalog.revision.collectAsState()
-    LaunchedEffect(platform, selectedTab, category, catalogRevision) {
+    LaunchedEffect(platform, selectedTab, category, catalogRevision, refreshSeed) {
         remoteEntries = emptyList()
         remoteMore = false
         remotePage = 1
@@ -4939,7 +5339,12 @@ private fun DiscoverTabHost(
             .getOrElse { emptyList<DiscoverEntry>() to false }
         remoteEntries = list
         remoteMore = hasMore
-        remoteStatus = if (list.isEmpty()) "暂无内容" else "已载入 ${list.size} 条"
+        remoteStatus = when {
+            list.isNotEmpty() -> "已载入 ${list.size} 条"
+            selectedTab in setOf("daily", "guess", "my", "fav") && !isLoggedInForTab ->
+                "请先登录 ${platform.displayName} 查看$tabDisplayTitle"
+            else -> "暂无内容"
+        }
         remoteLoading = false
     }
 
@@ -4960,7 +5365,12 @@ private fun DiscoverTabHost(
     val entryTracks = remember(entries) { entries.mapNotNull { it.track } }
     // 分类页的工具 chip 常驻：选择器打开时变成「← 返回列表」（上游同一 discover:categories 动作）。
     val tools = when {
-        selectedTab == "daily" || selectedTab == "radar" -> listOf(DiscoverTool("open", "在资料库打开 ↗"))
+        selectedTab == "daily" || selectedTab == "radar" || selectedTab == "new-songs" ->
+            listOf(DiscoverTool("open", "在资料库打开 ↗"))
+        selectedTab == "guess" -> listOf(
+            DiscoverTool("refresh", "换一批 ↻"),
+            DiscoverTool("open", "在资料库打开 ↗"),
+        )
         selectedTab == "categories" ->
             listOf(DiscoverTool("categories", if (categoryPicker) "← 返回列表" else "分类：$category ↓"))
         else -> emptyList()
@@ -4971,16 +5381,8 @@ private fun DiscoverTabHost(
     }
     val title = when (selectedTab) {
         "playlists" -> if (tabs.firstOrNull()?.label == "排行榜") "发现 · 排行榜" else "发现音乐"
-        "charts" -> "排行榜"
-        "albums" -> "新专辑"
-        "categories" -> "分类歌单"
-        "daily" -> "每日推荐"
-        "radar" -> "雷达歌单"
-        "my" -> "我的歌单"
-        "fav" -> "收藏歌单"
         "history" -> "播放历史"
-        "catalog" -> "全部档案"
-        else -> "发现音乐"
+        else -> tabDisplayTitle
     }
     val status = if (remoteTab) remoteStatus else if (entries.isEmpty()) "暂无内容" else "已载入 ${entries.size} 条"
 
@@ -4989,6 +5391,7 @@ private fun DiscoverTabHost(
         key: String,
         columnTitle: String,
         accountPlaylist: Boolean = false,
+        switchTab: Boolean = true,
     ) {
         if (tracks.isEmpty()) return
         onOpenCustomColumn(tracks, key, columnTitle, accountPlaylist)
@@ -4996,7 +5399,7 @@ private fun DiscoverTabHost(
         onActiveArchiveKey(archiveSlotAfterPlaylistLoad())
         onSelectedIdx(0)
         controller.selectTrack(0)
-        onActiveNavTab(MainNavTab.ARCHIVE)
+        if (switchTab) onActiveNavTab(MainNavTab.ARCHIVE)
     }
 
     fun playFrom(tracks: List<MusicTrack>, index: Int) {
@@ -5036,7 +5439,7 @@ private fun DiscoverTabHost(
         loadCover = loadCover,
         onSelectTab = { id ->
             selectedTab = id
-            overviewRequestTab = id.takeIf { it == "my" || it == "fav" || it == "albums" }
+            overviewRequestTab = id.takeIf { it == "fav" || it == "albums" }
         },
         onOpenEntry = { entry ->
             val playlist = entry.playlist
@@ -5053,18 +5456,26 @@ private fun DiscoverTabHost(
                             "custom:${playlist.platform.id}:pl:${playlist.id}",
                             playlist.title,
                             playlist.accountPlaylist,
+                            switchTab = false,
                         )
                         onLoadAndPlayTrackIn(0, true, tracks)
+                        onOpenDetailForPlayback()
                     }
                 }
                 album != null -> scope.launch {
-                    val tracks = runCatching { neteaseClient.fetchAlbumTracks(album.id) }.getOrDefault(emptyList())
-                    openInArchive(tracks, "custom:${album.platform.id}:album:${album.id}", album.title)
-                    if (tracks.isNotEmpty()) onLoadAndPlayTrackIn(0, true, tracks)
+                    val tracks = runCatching {
+                        fetchAlbumTracksOf(album, neteaseClient, qqClient, kugouClient, bodianClient, sirenClient)
+                    }.getOrDefault(emptyList())
+                    if (tracks.isEmpty()) {
+                        remoteStatus = "专辑「${album.title}」暂无可播曲目"
+                    } else {
+                        openInArchive(tracks, "custom:${album.platform.id}:album:${album.id}", album.title, switchTab = false)
+                        onLoadAndPlayTrackIn(0, true, tracks)
+                        onOpenDetailForPlayback()
+                    }
                 }
                 track != null -> {
-                    val index = entryTracks.indexOfFirst { it.cacheKey == track.cacheKey }.coerceAtLeast(0)
-                    playFrom(entryTracks, index)
+                    onPlayFromList(track, entryTracks)
                 }
             }
         },
@@ -5075,7 +5486,15 @@ private fun DiscoverTabHost(
                     if (tracks.isEmpty()) {
                         remoteStatus = "歌单「${playlist.title}」暂无可播曲目"
                     } else {
-                        playFrom(tracks, 0)
+                        openInArchive(
+                            tracks,
+                            "custom:${playlist.platform.id}:pl:${playlist.id}",
+                            playlist.title,
+                            playlist.accountPlaylist,
+                            switchTab = false,
+                        )
+                        onLoadAndPlayTrackIn(0, true, tracks)
+                        onOpenDetailForPlayback()
                     }
                 }
             }
@@ -5092,6 +5511,7 @@ private fun DiscoverTabHost(
         onSelectTool = { tool ->
             when (tool.id) {
                 "open" -> openInArchive(entryTracks, "custom:${platform.id}:discover:$selectedTab", title)
+                "refresh" -> refreshSeed++
                 "categories" -> categoryPicker = !categoryPicker
             }
         },
@@ -5121,12 +5541,8 @@ private fun DiscoverTabHost(
  * 塞壬与本地不需要登录，保持「全部档案 + 历史」。
  */
 /**
- * 发现页首标签的数据源。
- *
- * 网易云的首标签名为「推荐歌单」，展示的必须是个性化推荐（[recommended]，`fetchPersonalizedPlaylists`，
- * 未登录也能取）；登录后的自建 / 收藏歌单分别有「我的歌单」「收藏歌单」两个标签页，不再顶替首标签
- * —— 那是 V2.7 记录的 D6「标签名与内容不符」。推荐为空时才回落账号歌单，避免整页空白。
- * 酷狗 / QQ / 波点的首标签是「排行榜」，直接用各自的榜单列表。
+ * 发现页首标签的数据源：
+ * 各平台首标签均优先使用各自推荐歌单，为空时回退账号歌单 / 榜单列表，避免整页空白。
  */
 internal fun discoverPlaylistsFor(
     platform: MusicPlatform,
@@ -5143,7 +5559,7 @@ internal fun discoverPlaylistsFor(
     else -> emptyList()
 }
 
-/** 发现页标签页：雷达歌单只对网易云提供（D5，见 `fetchRadarEntries`）。 */
+/** 发现页标签页（按平台真实能力与术语适配；雷达歌单仅对网易云提供）。 */
 internal fun discoverTabsFor(platform: MusicPlatform): List<DiscoverTab> = when (platform) {
     MusicPlatform.NETEASE -> listOf(
         DiscoverTab("playlists", "推荐歌单"),
@@ -5156,23 +5572,45 @@ internal fun discoverTabsFor(platform: MusicPlatform): List<DiscoverTab> = when 
         DiscoverTab("fav", "收藏歌单"),
         DiscoverTab("history", "历史"),
     )
-    MusicPlatform.KUGOU -> listOf(
-        DiscoverTab("playlists", "排行榜"),
-        DiscoverTab("daily", "每日推荐"),
+    MusicPlatform.QQ -> listOf(
+        DiscoverTab("playlists", "推荐歌单"),
+        DiscoverTab("daily", "每日 30 首"),
+        DiscoverTab("guess", "猜你喜欢"),
+        DiscoverTab("new-songs", "新歌速递"),
+        DiscoverTab("charts", "排行榜"),
         DiscoverTab("albums", "新专辑"),
         DiscoverTab("categories", "分类歌单"),
         DiscoverTab("my", "我的歌单"),
         DiscoverTab("fav", "收藏歌单"),
         DiscoverTab("history", "历史"),
     )
-    MusicPlatform.QQ, MusicPlatform.BODIAN -> listOf(
-        DiscoverTab("playlists", "排行榜"),
+    MusicPlatform.KUGOU -> listOf(
+        DiscoverTab("playlists", "推荐歌单"),
+        DiscoverTab("daily", "每日推荐"),
+        DiscoverTab("charts", "排行榜"),
+        DiscoverTab("albums", "新专辑"),
+        DiscoverTab("categories", "分类歌单"),
         DiscoverTab("my", "我的歌单"),
         DiscoverTab("fav", "收藏歌单"),
         DiscoverTab("history", "历史"),
     )
-    MusicPlatform.SIREN, MusicPlatform.LOCAL -> listOf(
-        DiscoverTab("catalog", "全部档案"),
+    MusicPlatform.BODIAN -> listOf(
+        DiscoverTab("playlists", "推荐歌单"),
+        DiscoverTab("daily", "每日推荐"),
+        DiscoverTab("guess", "猜你想听"),
+        DiscoverTab("charts", "排行榜"),
+        DiscoverTab("categories", "分类歌单"),
+        DiscoverTab("my", "我的歌单"),
+        DiscoverTab("fav", "收藏歌单"),
+        DiscoverTab("history", "历史"),
+    )
+    MusicPlatform.SIREN -> listOf(
+        DiscoverTab("catalog", "全部曲目"),
+        DiscoverTab("albums", "全部专辑"),
+        DiscoverTab("history", "历史"),
+    )
+    MusicPlatform.LOCAL -> listOf(
+        DiscoverTab("catalog", "本地音乐"),
         DiscoverTab("history", "历史"),
     )
 }
@@ -5357,6 +5795,7 @@ private fun SettingsTabHost(
     onNeteaseLikedIds: (Set<String>) -> Unit,
     onNeteaseLikedTracks: (List<MusicTrack>) -> Unit,
     onNeteaseUserPlaylists: (List<MusicPlaylistSummary>) -> Unit,
+    onLogoutPlatform: () -> Unit,
     onUpdateSettings: ((RhineAppSettings) -> RhineAppSettings) -> Unit,
     onLoadPlatformData: (MusicPlatform) -> Unit,
     onStartQrFlow: (MusicPlatform) -> Unit,
@@ -5422,31 +5861,7 @@ private fun SettingsTabHost(
                 onShowLoginOverlay()
                 onStartQrFlow(settings.platform)
             },
-            onLogout = {
-                when (settings.platform) {
-                    MusicPlatform.NETEASE -> {
-                        neteaseClient.setCookieString("")
-                        onUpdateSettings { it.copy(neteaseCookie = "", neteaseAccount = null) }
-                        onNeteaseLikedTracks(emptyList())
-                        onNeteaseUserPlaylists(emptyList())
-                    }
-                    MusicPlatform.QQ -> {
-                        qqClient.setCredentialCookie("")
-                        onUpdateSettings { it.copy(qqCookie = "") }
-                    }
-                    MusicPlatform.KUGOU -> {
-                        kugouClient.setCredentialCookie("")
-                        onUpdateSettings { it.copy(kugouCookie = "") }
-                    }
-                    MusicPlatform.BODIAN -> {
-                        bodianClient.setCredentialString("")
-                        onUpdateSettings { it.copy(bodianCookie = "") }
-                    }
-                    else -> Unit
-                }
-                onNeteaseLikedIds(emptySet())
-                onLoadPlatformData(settings.platform)
-            },
+            onLogout = { onLogoutPlatform() },
             onOpenPlaylistManager = {
                 onRefreshUserPlaylists()
                 onShowPlaylistManager()
@@ -5516,6 +5931,10 @@ private fun SettingsTabHost(
             },
             onSelectShowAlbums = { enabled -> onUpdateSettings { it.copy(showAlbumsTab = enabled) } },
             onSelectSearchSlot = { mode -> onUpdateSettings { it.copy(searchSlotMode = mode) } },
+            onSelectArchiveTrackLoop = { enabled ->
+                onUpdateSettings { it.copy(archiveTrackLoop = enabled) }
+                onSettingsBanner(if (enabled) "资料库歌曲滚动：首尾循环" else "资料库歌曲滚动：滑到底停住")
+            },
             onSelectAutoCollectionOverview = { enabled ->
                 onUpdateSettings { it.copy(autoCollectionOverview = enabled) }
                 onSettingsBanner(if (enabled) "进入歌单/专辑目录时自动打开选择专辑" else "选择专辑改为手动切换")
@@ -5591,13 +6010,13 @@ private fun SettingsTabHost(
             onSelectMotionMode = { next ->
                 onUpdateSettings { it.copy(motionMode = next) }
             },
-            onSelectAnimationSpeed = { next ->
-                onUpdateSettings { it.copy(animationSpeed = next) }
-                onSettingsBanner("其他动画播放速度已切换为 ${next.label}")
+            onChangeAnimationSpeed = { next ->
+                val normalized = AnimationSpeed.normalize(next)
+                onUpdateSettings { it.copy(animationSpeed = normalized) }
             },
-            onSelectCdRotationSpeed = { next ->
-                onUpdateSettings { it.copy(cdRotationSpeed = next) }
-                onSettingsBanner("CD 与暂停键圆圈旋转速度已切换为 ${next.label}")
+            onChangeCdRotationSpeed = { next ->
+                val normalized = AnimationSpeed.normalize(next)
+                onUpdateSettings { it.copy(cdRotationSpeed = normalized) }
             },
             onSelectDiscRotation = { enabled ->
                 onUpdateSettings { it.copy(discRotation = enabled) }
@@ -5694,6 +6113,7 @@ private fun BottomPlayerHost(
     onDetailTargetPlaying: (Boolean) -> Unit,
     onAlignArchiveToPlaying: () -> Unit,
     onIsDetail: (Boolean) -> Unit,
+    onBeforeOpenDetail: () -> Unit = {},
     onShowQueue: () -> Unit,
     onActiveNavTab: (MainNavTab) -> Unit,
     onLoadAndPlayTrack: (Int, Boolean) -> Unit,
@@ -5710,6 +6130,7 @@ private fun BottomPlayerHost(
         positionMs = positionMs,
         durationMs = durationMs,
         onOpenDetail = {
+            onBeforeOpenDetail()
             onDetailTargetPlaying(true)
             // 对齐当前栏到正在播放的曲目；对不上就切回它的播放队列，避免序号 / 3D 唱片指向别的歌。
             onAlignArchiveToPlaying()
@@ -5756,6 +6177,7 @@ private fun WidePlayerBarHost(
     onDetailTargetPlaying: (Boolean) -> Unit,
     onAlignArchiveToPlaying: () -> Unit,
     onIsDetail: (Boolean) -> Unit,
+    onBeforeOpenDetail: () -> Unit = {},
     onLoadAndPlayTrack: (Int, Boolean) -> Unit,
     onStepPlayback: (Int) -> Unit,
     onPositionMs: (Long) -> Unit,
@@ -5777,6 +6199,7 @@ private fun WidePlayerBarHost(
         playbackMode = playbackMode,
         statusText = statusText,
         onOpenDetail = {
+            onBeforeOpenDetail()
             onDetailTargetPlaying(true)
             onAlignArchiveToPlaying()
             onIsDetail(true)
@@ -5907,6 +6330,7 @@ private fun QueueOverlayHost(
     onSelectedIdx: (Int) -> Unit,
     onLoadAndPlayTrack: (Int, Boolean) -> Unit,
     onShowQueue: (Boolean) -> Unit,
+    onOpenFromOtherPage: () -> Unit = {},
     onRemoveFromQueue: (Int) -> Unit,
     onMoveTrack: (Int, Int) -> Unit = { _, _ -> },
 ) {
@@ -5935,6 +6359,7 @@ private fun QueueOverlayHost(
             controller.selectTrack(idx)
             onLoadAndPlayTrack(idx, true)
             onShowQueue(false)
+            onOpenFromOtherPage()
         },
         onRemoveTrack = { idx -> onRemoveFromQueue(idx) },
         onMoveTrack = onMoveTrack,
@@ -6515,14 +6940,43 @@ private suspend fun fetchPlaylistTracksOf(
     bodian: BodianApiClient,
 ): List<MusicTrack> = when (playlistTrackRoute(playlist)) {
     PlaylistTrackRoute.NETEASE_PLAYLIST -> netease.fetchPlaylistTracks(playlist.id)
-    PlaylistTrackRoute.QQ_CHART -> qq.fetchToplistTracks(playlist.id.toIntOrNull() ?: 26, 30)
+    PlaylistTrackRoute.QQ_CHART -> qq.fetchToplistTracks(playlist.id.toIntOrNull() ?: 26, 300)
     PlaylistTrackRoute.QQ_PLAYLIST -> qq.fetchPlaylistTracks(playlist.id)
-    PlaylistTrackRoute.KUGOU_CHART -> kugou.fetchRankTracks(playlist.id, 30)
+    PlaylistTrackRoute.KUGOU_CHART -> kugou.fetchRankTracks(playlist.id, 300)
     PlaylistTrackRoute.KUGOU_PLAYLIST -> kugou.fetchPublicPlaylistTracks(playlist.id, playlist.specialId)
     PlaylistTrackRoute.KUGOU_ACCOUNT_PLAYLIST -> kugou.fetchCloudPlaylistTracks(playlist.id)
-    PlaylistTrackRoute.BODIAN_CHART -> bodian.fetchChartTracks(playlist.id, 30)
+    PlaylistTrackRoute.BODIAN_CHART -> bodian.fetchChartTracks(playlist.id, 300)
     PlaylistTrackRoute.BODIAN_PLAYLIST -> bodian.fetchPlaylistTracks(playlist.id)
     PlaylistTrackRoute.NONE -> emptyList()
+}
+
+private suspend fun fetchAlbumTracksOf(
+    album: MusicAlbum,
+    netease: NeteaseApiClient,
+    qq: QqMusicApiClient,
+    kugou: KugouApiClient,
+    bodian: BodianApiClient,
+    siren: SirenApiClient,
+): List<MusicTrack> = when (album.platform) {
+    MusicPlatform.QQ -> qq.fetchAlbumTracks(album.id)
+    MusicPlatform.KUGOU -> kugou.fetchAlbumTracks(album.id)
+    MusicPlatform.BODIAN -> bodian.fetchAlbumTracks(album.id)
+    MusicPlatform.SIREN -> siren.fetchAlbumTracks(album.id)
+    else -> netease.fetchAlbumTracks(album.id)
+}
+
+internal fun platformLikedCountFor(
+    platform: MusicPlatform,
+    isLoggedIn: Boolean,
+    likedKeys: Set<String>,
+    platformLikedTracksCount: Int,
+): Int {
+    val prefixCount = likedKeys.count { it.startsWith("${platform.id}:") }
+    return if (platform.supportsLogin) {
+        if (!isLoggedIn) 0 else maxOf(platformLikedTracksCount, prefixCount)
+    } else {
+        prefixCount
+    }
 }
 
 /** 酷狗云歌单 → 发现页 / 资料库用的歌单条目（账号歌单，取轨走 listid 接口）。 */

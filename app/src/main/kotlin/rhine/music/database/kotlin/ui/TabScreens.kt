@@ -71,6 +71,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -972,6 +973,7 @@ private fun SettingSliderRow(
     onFraction: (Float) -> Unit,
 ) {
     val clamped = fraction.coerceIn(0f, 1f)
+    val currentOnFraction by rememberUpdatedState(onFraction)
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -1002,12 +1004,13 @@ private fun SettingSliderRow(
                         .height(24.dp)
                         .pointerInput(Unit) {
                             detectTapGestures { offset ->
-                                onFraction((offset.x / size.width).coerceIn(0f, 1f))
+                                currentOnFraction((offset.x / size.width).coerceIn(0f, 1f))
                             }
                         }
                         .pointerInput(Unit) {
                             detectHorizontalDragGestures { change, _ ->
-                                onFraction((change.position.x / size.width).coerceIn(0f, 1f))
+                                change.consume()
+                                currentOnFraction((change.position.x / size.width).coerceIn(0f, 1f))
                             }
                         },
                 ) {
@@ -1163,6 +1166,7 @@ data class SettingsCallbacks(
     val onSelectLane3: (ArchiveLane3Mode) -> Unit,
     val onSelectShowAlbums: (Boolean) -> Unit,
     val onSelectSearchSlot: (ArchiveSearchSlotMode) -> Unit,
+    val onSelectArchiveTrackLoop: (Boolean) -> Unit,
     val onSelectAutoCollectionOverview: (Boolean) -> Unit,
     val onSelectThemeMode: (ThemeMode) -> Unit,
     val onSelectArchiveTheme: (ArchiveTheme) -> Unit,
@@ -1182,8 +1186,8 @@ data class SettingsCallbacks(
     val onStepFsrSharpness: (Int) -> Unit,
     val onSelectCdDetailScope: (CdDetailScope) -> Unit,
     val onSelectMotionMode: (MotionMode) -> Unit,
-    val onSelectAnimationSpeed: (AnimationSpeed) -> Unit,
-    val onSelectCdRotationSpeed: (AnimationSpeed) -> Unit,
+    val onChangeAnimationSpeed: (Float) -> Unit,
+    val onChangeCdRotationSpeed: (Float) -> Unit,
     val onSelectDiscRotation: (Boolean) -> Unit,
     val onSelectAudioCacheLimit: (Int) -> Unit,
     val onClearAudioCache: () -> Unit,
@@ -2963,12 +2967,66 @@ fun SettingsScreen(
                 }
 
                 if (section == "archive") {
+                    val curPlatform = settings.platform
+                    val lane2Label = when (curPlatform) {
+                        MusicPlatform.SIREN -> "全部曲目"
+                        MusicPlatform.LOCAL -> "本地音乐"
+                        else -> curPlatform.dailyLabel
+                    }
+                    val lane2Options = when (curPlatform) {
+                        MusicPlatform.SIREN, MusicPlatform.LOCAL -> listOf("显示 · $lane2Label", "隐藏此栏")
+                        else -> listOf("显示 · ${curPlatform.dailyLabel}", "显示 · 我的歌单", "隐藏此栏")
+                    }
+                    val lane2SelectedIndex = when (curPlatform) {
+                        MusicPlatform.SIREN, MusicPlatform.LOCAL -> if (settings.lane2Mode == ArchiveLane2Mode.OFF) 1 else 0
+                        else -> settings.lane2Mode.ordinal
+                    }
+                    val lane2Subtitle = when (curPlatform) {
+                        MusicPlatform.SIREN -> "当前平台展示全部官网曲目"
+                        MusicPlatform.LOCAL -> "当前平台展示本地扫描曲目"
+                        else -> "${curPlatform.dailyLabel} / 我的歌单 / 隐藏"
+                    }
+                    val lane3PrimaryLabel = when (curPlatform) {
+                        MusicPlatform.QQ -> "飙升榜"
+                        MusicPlatform.KUGOU -> "酷狗飙升"
+                        MusicPlatform.BODIAN -> "猜你想听"
+                        else -> "雷达歌单"
+                    }
+                    val lane3Supported = curPlatform != MusicPlatform.SIREN && curPlatform != MusicPlatform.LOCAL
+                    val lane3Options = if (lane3Supported) {
+                        listOf("显示 · $lane3PrimaryLabel", "显示 · 收藏歌单", "隐藏此栏")
+                    } else {
+                        listOf("自动隐藏")
+                    }
+                    val lane3SelectedIndex = if (lane3Supported) settings.lane3Mode.ordinal else 0
+                    val lane3ValueLabel = if (lane3Supported) {
+                        lane3Options.getOrElse(lane3SelectedIndex) { lane3Options.first() }
+                    } else {
+                        "自动隐藏"
+                    }
+                    val lane3Subtitle = when (curPlatform) {
+                        MusicPlatform.QQ -> "飙升榜 / 收藏歌单 / 隐藏"
+                        MusicPlatform.KUGOU -> "酷狗飙升 / 收藏歌单 / 隐藏"
+                        MusicPlatform.BODIAN -> "猜你想听 / 收藏歌单 / 隐藏"
+                        MusicPlatform.SIREN, MusicPlatform.LOCAL -> "当前平台不支持此栏（自动隐藏）"
+                        else -> "雷达歌单 / 收藏歌单 / 隐藏"
+                    }
+                    val albumSubtitle = when {
+                        curPlatform == MusicPlatform.SIREN -> "塞壬唱片全部专辑"
+                        curPlatform.supportsCollectedAlbums -> "收藏专辑"
+                        else -> "${curPlatform.displayName} 暂不支持收藏专辑（自动隐藏）"
+                    }
+                    val searchSlotOptions = if (curPlatform == MusicPlatform.LOCAL) {
+                        listOf("显示 · 本地检索", "替换为 · 当前歌单", "隐藏此栏")
+                    } else {
+                        ArchiveSearchSlotMode.entries.map { it.label }
+                    }
                     TerminalSectionHeader(colors, fonts, "04", "资料库显示", "ARCHIVE DISPLAY")
                     SettingDropdownRow(
                         colors = colors,
                         fonts = fonts,
                         title = "第 1 栏 · 喜欢的歌曲",
-                        subtitle = "本地音乐平台下显示全部扫描曲目",
+                        subtitle = if (curPlatform == MusicPlatform.LOCAL) "本地红心收藏歌曲" else "账号「我喜欢」或本地红心",
                         valueLabel = if (settings.showLikedTab) "显示" else "隐藏此栏",
                         options = listOf("显示", "隐藏此栏"),
                         selectedIndex = if (settings.showLikedTab) 0 else 1,
@@ -2977,28 +3035,36 @@ fun SettingsScreen(
                     SettingDropdownRow(
                         colors = colors,
                         fonts = fonts,
-                        title = "第 2 栏",
-                        subtitle = "每日推荐 / 我的歌单 / 隐藏",
-                        valueLabel = settings.lane2Mode.label,
-                        options = ArchiveLane2Mode.entries.map { it.label },
-                        selectedIndex = settings.lane2Mode.ordinal,
-                        onSelect = { callbacks.onSelectLane2(ArchiveLane2Mode.entries[it]) },
+                        title = "第 2 栏 · $lane2Label",
+                        subtitle = lane2Subtitle,
+                        valueLabel = lane2Options.getOrElse(lane2SelectedIndex) { lane2Options.first() },
+                        options = lane2Options,
+                        selectedIndex = lane2SelectedIndex,
+                        onSelect = { idx ->
+                            val nextMode = when (curPlatform) {
+                                MusicPlatform.SIREN, MusicPlatform.LOCAL -> if (idx == 0) ArchiveLane2Mode.DAILY else ArchiveLane2Mode.OFF
+                                else -> ArchiveLane2Mode.entries[idx]
+                            }
+                            callbacks.onSelectLane2(nextMode)
+                        },
                     )
                     SettingDropdownRow(
                         colors = colors,
                         fonts = fonts,
                         title = "第 3 栏",
-                        subtitle = "雷达歌单 / 收藏歌单 / 隐藏",
-                        valueLabel = settings.lane3Mode.label,
-                        options = ArchiveLane3Mode.entries.map { it.label },
-                        selectedIndex = settings.lane3Mode.ordinal,
-                        onSelect = { callbacks.onSelectLane3(ArchiveLane3Mode.entries[it]) },
+                        subtitle = lane3Subtitle,
+                        valueLabel = lane3ValueLabel,
+                        options = lane3Options,
+                        selectedIndex = lane3SelectedIndex,
+                        onSelect = { idx ->
+                            if (lane3Supported) callbacks.onSelectLane3(ArchiveLane3Mode.entries[idx])
+                        },
                     )
                     SettingDropdownRow(
                         colors = colors,
                         fonts = fonts,
-                        title = "第 4 栏 · 收藏专辑",
-                        subtitle = "收藏专辑 / 全部专辑",
+                        title = if (curPlatform == MusicPlatform.SIREN) "第 4 栏 · 全部专辑" else "第 4 栏 · 收藏专辑",
+                        subtitle = albumSubtitle,
                         valueLabel = if (settings.showAlbumsTab) "显示" else "隐藏此栏",
                         options = listOf("显示", "隐藏此栏"),
                         selectedIndex = if (settings.showAlbumsTab) 0 else 1,
@@ -3019,10 +3085,20 @@ fun SettingsScreen(
                         fonts = fonts,
                         title = "搜索栏",
                         subtitle = "「当前歌单」把这一栏换成正在播放的歌单",
-                        valueLabel = settings.searchSlotMode.label,
-                        options = ArchiveSearchSlotMode.entries.map { it.label },
+                        valueLabel = searchSlotOptions.getOrElse(settings.searchSlotMode.ordinal) { settings.searchSlotMode.label },
+                        options = searchSlotOptions,
                         selectedIndex = settings.searchSlotMode.ordinal,
                         onSelect = { callbacks.onSelectSearchSlot(ArchiveSearchSlotMode.entries[it]) },
+                    )
+                    SettingDropdownRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "歌曲滑动边界",
+                        subtitle = "资料库浏览歌曲到达顶部或底部时，首尾循环或停住",
+                        valueLabel = if (settings.archiveTrackLoop) "首尾循环" else "滑到底停住",
+                        options = listOf("首尾循环", "滑到底停住"),
+                        selectedIndex = if (settings.archiveTrackLoop) 0 else 1,
+                        onSelect = { callbacks.onSelectArchiveTrackLoop(it == 0) },
                     )
 
                     // 05 终端偏好 / TERMINAL PREFERENCES
@@ -3261,25 +3337,23 @@ fun SettingsScreen(
                         selectedIndex = settings.motionMode.ordinal,
                         onSelect = { callbacks.onSelectMotionMode(MotionMode.entries[it]) },
                     )
-                    SettingDropdownRow(
+                    SettingSliderRow(
                         colors = colors,
                         fonts = fonts,
                         title = "其他动画播放速度",
-                        subtitle = "2× 为现有动画速度；作用于 3D 场景动效、开场动画与界面动效（不含唱片旋转）",
-                        valueLabel = settings.animationSpeed.label,
-                        options = AnimationSpeed.entries.map { it.label },
-                        selectedIndex = settings.animationSpeed.ordinal,
-                        onSelect = { callbacks.onSelectAnimationSpeed(AnimationSpeed.entries[it]) },
+                        subtitle = "1.0× 为默认速度，0.25× ~ 4.0× 无级调节；作用于 3D 场景动效与界面动效（不含唱片旋转）",
+                        valueLabel = AnimationSpeed.formatLabel(settings.animationSpeed),
+                        fraction = AnimationSpeed.toFraction(settings.animationSpeed),
+                        onFraction = { callbacks.onChangeAnimationSpeed(AnimationSpeed.fromFraction(it)) },
                     )
-                    SettingDropdownRow(
+                    SettingSliderRow(
                         colors = colors,
                         fonts = fonts,
                         title = "CD 与暂停键圆圈旋转速度",
-                        subtitle = "2× 为现有旋转速度；作用于 3D 唱片内盘与详情页暂停键圆圈",
-                        valueLabel = settings.cdRotationSpeed.label,
-                        options = AnimationSpeed.entries.map { it.label },
-                        selectedIndex = settings.cdRotationSpeed.ordinal,
-                        onSelect = { callbacks.onSelectCdRotationSpeed(AnimationSpeed.entries[it]) },
+                        subtitle = "0.25× ~ 4.0× 无级调节；作用于 3D 唱片内盘与详情页暂停键圆圈",
+                        valueLabel = AnimationSpeed.formatLabel(settings.cdRotationSpeed),
+                        fraction = AnimationSpeed.toFraction(settings.cdRotationSpeed),
+                        onFraction = { callbacks.onChangeCdRotationSpeed(AnimationSpeed.fromFraction(it)) },
                     )
 
                     // 07 实验性功能 / EXPERIMENTAL FEATURES

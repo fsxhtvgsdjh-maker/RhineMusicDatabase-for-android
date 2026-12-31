@@ -40,6 +40,7 @@ import rhine.music.database.kotlin.data.RhineAppSettings
 import rhine.music.database.kotlin.protocol.ArchiveLane2Mode
 import rhine.music.database.kotlin.protocol.ArchiveLane3Mode
 import rhine.music.database.kotlin.protocol.ArchiveSearchSlotMode
+import rhine.music.database.kotlin.protocol.MusicPlatform
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -152,41 +153,71 @@ data class ArchiveTabSlot(
 )
 
 /**
- * 资料库页签。[revealCurrentPlaylist] 为真时，即使搜索栏被设为「隐藏此栏」也补出「当前歌单」栏：
+ * 资料库页签（按平台能力与术语适配）。
+ * [revealCurrentPlaylist] 为真时，即使搜索栏被设为「隐藏此栏」也补出「当前歌单」栏：
  * 载入歌单必须有一栏能显示它，但不改用户的选择（只在内存生效）。
  */
 fun buildArchiveTabs(settings: RhineAppSettings, revealCurrentPlaylist: Boolean = false): List<ArchiveTabSlot> {
+    val platform = settings.platform
     val list = mutableListOf<ArchiveTabSlot>()
     if (settings.showLikedTab) {
         list += ArchiveTabSlot(ArchiveSlotKey.LIKED, "喜欢的歌曲", "liked")
     }
-    when (settings.lane2Mode) {
-        // 歌单语境下第 2 栏按「我的歌单」呈现（上游第 2 栏本就是每日推荐 / 我的歌单二选一）。
-        ArchiveLane2Mode.DAILY -> list += if (settings.playlistContext) {
-            ArchiveTabSlot(ArchiveSlotKey.LANE2, "我的歌单", "my_playlists")
-        } else {
-            ArchiveTabSlot(ArchiveSlotKey.LANE2, "每日推荐", "daily")
+    when (platform) {
+        MusicPlatform.SIREN -> if (settings.lane2Mode != ArchiveLane2Mode.OFF) {
+            list += ArchiveTabSlot(ArchiveSlotKey.LANE2, "全部曲目", "daily")
         }
-        ArchiveLane2Mode.PLAYLISTS -> list += ArchiveTabSlot(ArchiveSlotKey.LANE2, "我的歌单", "my_playlists")
-        ArchiveLane2Mode.OFF -> Unit
+        MusicPlatform.LOCAL -> if (settings.lane2Mode != ArchiveLane2Mode.OFF) {
+            list += ArchiveTabSlot(ArchiveSlotKey.LANE2, "本地音乐", "daily")
+        }
+        else -> when (settings.lane2Mode) {
+            // 歌单语境下第 2 栏按「我的歌单」呈现（上游第 2 栏本就是每日推荐 / 我的歌单二选一）。
+            ArchiveLane2Mode.DAILY -> list += if (settings.playlistContext) {
+                ArchiveTabSlot(ArchiveSlotKey.LANE2, "我的歌单", "my_playlists")
+            } else {
+                ArchiveTabSlot(ArchiveSlotKey.LANE2, platform.dailyLabel, "daily")
+            }
+            ArchiveLane2Mode.PLAYLISTS -> list += ArchiveTabSlot(ArchiveSlotKey.LANE2, "我的歌单", "my_playlists")
+            ArchiveLane2Mode.OFF -> Unit
+        }
     }
-    when (settings.lane3Mode) {
-        ArchiveLane3Mode.RADAR -> list += ArchiveTabSlot(ArchiveSlotKey.LANE3, "雷达歌单", "radar")
-        ArchiveLane3Mode.PLAYLISTS -> list += ArchiveTabSlot(ArchiveSlotKey.LANE3, "收藏歌单", "sub_playlists")
-        ArchiveLane3Mode.OFF -> Unit
+    if (platform != MusicPlatform.SIREN && platform != MusicPlatform.LOCAL) {
+        val lane3RadarTitle = when (platform) {
+            MusicPlatform.QQ -> "飙升榜"
+            MusicPlatform.KUGOU -> "酷狗飙升"
+            MusicPlatform.BODIAN -> "猜你想听"
+            else -> "雷达歌单"
+        }
+        when (settings.lane3Mode) {
+            ArchiveLane3Mode.RADAR -> list += ArchiveTabSlot(ArchiveSlotKey.LANE3, lane3RadarTitle, "radar")
+            ArchiveLane3Mode.PLAYLISTS -> list += ArchiveTabSlot(ArchiveSlotKey.LANE3, "收藏歌单", "sub_playlists")
+            ArchiveLane3Mode.OFF -> Unit
+        }
     }
     if (settings.showAlbumsTab) {
-        list += ArchiveTabSlot(ArchiveSlotKey.ALBUMS, "收藏专辑", "albums")
+        when {
+            platform == MusicPlatform.SIREN -> list += ArchiveTabSlot(ArchiveSlotKey.ALBUMS, "全部专辑", "albums")
+            platform.supportsCollectedAlbums -> list += ArchiveTabSlot(ArchiveSlotKey.ALBUMS, "收藏专辑", "albums")
+        }
     }
     when (settings.searchSlotMode) {
-        ArchiveSearchSlotMode.SEARCH -> list += ArchiveTabSlot(ArchiveSlotKey.SEARCH, "搜索结果", "search")
+        ArchiveSearchSlotMode.SEARCH -> list += ArchiveTabSlot(
+            ArchiveSlotKey.SEARCH,
+            if (platform == MusicPlatform.LOCAL) "本地检索" else "搜索结果",
+            "search",
+        )
         ArchiveSearchSlotMode.CURRENT_PLAYLIST -> list += ArchiveTabSlot(ArchiveSlotKey.SEARCH, "当前歌单", "current_playlist")
         ArchiveSearchSlotMode.OFF -> if (revealCurrentPlaylist) {
             list += ArchiveTabSlot(ArchiveSlotKey.SEARCH, "当前歌单", "current_playlist")
         }
     }
     return list.ifEmpty {
-        listOf(ArchiveTabSlot(ArchiveSlotKey.LANE2, "每日推荐", "daily"))
+        val fallbackTitle = when (platform) {
+            MusicPlatform.SIREN -> "全部曲目"
+            MusicPlatform.LOCAL -> "本地音乐"
+            else -> platform.dailyLabel
+        }
+        listOf(ArchiveTabSlot(ArchiveSlotKey.LANE2, fallbackTitle, "daily"))
     }
 }
 

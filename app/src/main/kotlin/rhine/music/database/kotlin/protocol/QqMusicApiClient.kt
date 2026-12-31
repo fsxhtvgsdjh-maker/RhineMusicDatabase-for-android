@@ -212,18 +212,197 @@ class QqMusicApiClient(
         out
     }
 
-    suspend fun fetchToplistTracks(topId: Int = 26, limit: Int = 30): List<MusicTrack> = withContext(Dispatchers.IO) {
-        val resp = callMusicu(
-            module = "musicToplist.ToplistInfoServer",
-            method = "GetDetail",
-            param = JSONObject()
-                .put("topid", topId)
-                .put("offset", 0)
-                .put("num", limit)
-                .put("period", ""),
-        )
-        val songList = resp.optJSONArray("songInfoList") ?: return@withContext emptyList()
-        parseMusicuSongs(songList)
+    suspend fun fetchToplistTracks(topId: Int = 26, limit: Int = 300): List<MusicTrack> = withContext(Dispatchers.IO) {
+        val target = limit.coerceAtLeast(1)
+        val out = ArrayList<MusicTrack>()
+        val seen = HashSet<String>()
+        var offset = 0
+        for (page in 0 until 20) {
+            val fetchNum = minOf(100, target - out.size)
+            if (fetchNum <= 0) break
+            val resp = callMusicu(
+                module = "musicToplist.ToplistInfoServer",
+                method = "GetDetail",
+                param = JSONObject()
+                    .put("topid", topId)
+                    .put("offset", offset)
+                    .put("num", fetchNum)
+                    .put("period", ""),
+            )
+            val songList = resp.optJSONArray("songInfoList") ?: break
+            if (songList.length() == 0) break
+            val parsed = parseMusicuSongs(songList)
+            var added = 0
+            parsed.forEach { if (seen.add(it.id)) { out += it; added++ } }
+            offset += songList.length()
+            val total = resp.optJSONObject("data")?.optInt("totalNum", 0) ?: 0
+            if (out.size >= target || added == 0 || (total > 0 && offset >= total) || songList.length() < fetchNum) break
+        }
+        out
+    }
+
+    /** QQ 每日 30 首（`music.srfDissInfo.aiDissInfo / uniform_get_Dissinfo`，dirid=202）。 */
+    suspend fun fetchDailySongs(): List<MusicTrack> = withContext(Dispatchers.IO) {
+        if (!hasCredential()) return@withContext emptyList()
+        val param = JSONObject()
+            .put("dirid", 202)
+            .put("optype", 3)
+            .put("tag", 1)
+            .put("userinfo", 0)
+            .put("pic_dpi", 300)
+        val androidData = runCatching {
+            callMusicuRaw("music.srfDissInfo.aiDissInfo", "uniform_get_Dissinfo", param, androidAuth = true)
+                .optJSONObject("data")
+        }.getOrNull()
+        val androidSongs = androidData?.optJSONArray("songlist")?.let { parseMusicuSongs(it) }.orEmpty()
+        if (androidSongs.isNotEmpty()) return@withContext androidSongs
+        val webData = runCatching {
+            callMusicuWeb("music.srfDissInfo.aiDissInfo", "uniform_get_Dissinfo", param)
+        }.getOrNull()
+        webData?.optJSONArray("songlist")?.let { parseMusicuSongs(it) }.orEmpty()
+    }
+
+    /** QQ 猜你喜欢（`music.radioProxy.MbTrackRadioSvr / get_radio_track`）。 */
+    suspend fun fetchGuessYouLikeTracks(): List<MusicTrack> = withContext(Dispatchers.IO) {
+        if (!hasCredential()) return@withContext emptyList()
+        val resp = runCatching {
+            callMusicuRaw(
+                "music.radioProxy.MbTrackRadioSvr",
+                "get_radio_track",
+                JSONObject().put("id", 99).put("firstplay", 1).put("num", 15),
+                androidAuth = true,
+            ).optJSONObject("data")
+        }.getOrNull() ?: return@withContext emptyList()
+        val arr = resp.optJSONArray("tracks") ?: return@withContext emptyList()
+        parseMusicuSongs(arr)
+    }
+
+    /** QQ 推荐歌单（`music.playlist.PlaylistSquare / GetRecommendFeed`）。 */
+    suspend fun fetchRecommendedPlaylists(limit: Int = 30): List<MusicPlaylistSummary> = withContext(Dispatchers.IO) {
+        val resp = runCatching {
+            callMusicu(
+                "music.playlist.PlaylistSquare",
+                "GetRecommendFeed",
+                JSONObject().put("From", 0).put("Size", limit.coerceIn(1, 60)),
+            )
+        }.getOrNull() ?: return@withContext emptyList()
+        val list = resp.optJSONArray("List") ?: return@withContext emptyList()
+        val out = ArrayList<MusicPlaylistSummary>(list.length())
+        for (i in 0 until list.length()) {
+            val basic = list.optJSONObject(i)?.optJSONObject("Playlist")?.optJSONObject("basic") ?: continue
+            val tid = basic.optLong("tid", 0L)
+            if (tid <= 0L) continue
+            val cover = basic.optJSONObject("cover")
+            val coverUrl = listOf("default_url", "big_url", "medium_url", "small_url")
+                .firstNotNullOfOrNull { key -> cover?.optString(key)?.takeIf { it.isNotBlank() } }
+                .orEmpty()
+                .replace("http://", "https://")
+            val creatorNick = basic.optJSONObject("creator")?.optString("nick").orEmpty().ifBlank { "QQ 音乐推荐" }
+            out += MusicPlaylistSummary(
+                id = tid.toString(),
+                title = basic.optString("title").ifBlank { "未命名歌单" },
+                creator = creatorNick,
+                coverUrl = coverUrl,
+                trackCount = basic.optInt("song_cnt", 0),
+                platform = MusicPlatform.QQ,
+            )
+        }
+        out
+    }
+
+    /** QQ 新歌速递（`newsong.NewSongServer / get_new_song_info`，默认 area=5 最新）。 */
+    suspend fun fetchNewSongs(area: Int = 5): List<MusicTrack> = withContext(Dispatchers.IO) {
+        val resp = runCatching {
+            callMusicu(
+                "newsong.NewSongServer",
+                "get_new_song_info",
+                JSONObject().put("type", area),
+            )
+        }.getOrNull() ?: return@withContext emptyList()
+        val arr = resp.optJSONArray("songlist") ?: return@withContext emptyList()
+        parseMusicuSongs(arr)
+    }
+
+    /** QQ 新专辑（`newalbum.NewAlbumServer / get_new_album_info`）。 */
+    suspend fun fetchNewAlbums(page: Int = 1, pageSize: Int = 20, area: Int = 1): List<MusicAlbum> =
+        withContext(Dispatchers.IO) {
+            val start = (page - 1).coerceAtLeast(0) * pageSize
+            val resp = runCatching {
+                callMusicu(
+                    "newalbum.NewAlbumServer",
+                    "get_new_album_info",
+                    JSONObject().put("area", area).put("sin", 0).put("start", start).put("num", pageSize.coerceIn(1, 40)),
+                )
+            }.getOrNull() ?: return@withContext emptyList()
+            val arr = resp.optJSONArray("albums") ?: return@withContext emptyList()
+            parseFavoriteAlbums(arr)
+        }
+
+    /** QQ 歌单分类列表（`music.web_category_svr / get_hot_category`）。 */
+    suspend fun fetchPlaylistCategories(): List<Pair<String, String>> = withContext(Dispatchers.IO) {
+        val resp = runCatching {
+            callMusicu(
+                "music.web_category_svr",
+                "get_hot_category",
+                JSONObject().put("qq", ""),
+            )
+        }.getOrNull() ?: return@withContext emptyList()
+        val groups = resp.optJSONArray("category") ?: return@withContext emptyList()
+        val out = LinkedHashMap<String, String>()
+        for (g in 0 until groups.length()) {
+            val items = groups.optJSONObject(g)?.optJSONArray("items") ?: continue
+            for (i in 0 until items.length()) {
+                val item = items.optJSONObject(i) ?: continue
+                val id = item.optInt("item_id", 0)
+                val name = item.optString("item_name").trim()
+                if (id > 0 && name.isNotEmpty()) out[id.toString()] = name
+            }
+        }
+        out.entries.map { it.key to it.value }
+    }
+
+    /** QQ 分类歌单（`music.playlist.PlayListCategory / get_category_content`）。 */
+    suspend fun fetchCategoryPlaylists(
+        categoryId: String,
+        page: Int = 1,
+        pageSize: Int = 30,
+    ): List<MusicPlaylistSummary> = withContext(Dispatchers.IO) {
+        val cid = categoryId.toIntOrNull()
+        if (cid == null || cid <= 0) return@withContext fetchRecommendedPlaylists(pageSize)
+        val resp = runCatching {
+            callMusicu(
+                "music.playlist.PlayListCategory",
+                "get_category_content",
+                JSONObject()
+                    .put("caller", "0")
+                    .put("category_id", cid)
+                    .put("page", (page - 1).coerceAtLeast(0))
+                    .put("size", pageSize.coerceIn(1, 40))
+                    .put("use_page", 1),
+            )
+        }.getOrNull() ?: return@withContext emptyList()
+        val items = resp.optJSONObject("content")?.optJSONArray("v_item") ?: return@withContext emptyList()
+        val out = ArrayList<MusicPlaylistSummary>(items.length())
+        for (i in 0 until items.length()) {
+            val basic = items.optJSONObject(i)?.optJSONObject("basic") ?: continue
+            val tid = basic.optLong("tid", 0L)
+            if (tid <= 0L) continue
+            val cover = basic.optJSONObject("cover")
+            val coverUrl = listOf("big_url", "medium_url", "small_url", "default_url")
+                .firstNotNullOfOrNull { key -> cover?.optString(key)?.takeIf { it.isNotBlank() } }
+                .orEmpty()
+                .replace("http://", "https://")
+            val creator = basic.optJSONObject("creator")?.optString("nick").orEmpty().ifBlank { "QQ 音乐" }
+            out += MusicPlaylistSummary(
+                id = tid.toString(),
+                title = basic.optString("title").ifBlank { "未命名歌单" },
+                creator = creator,
+                coverUrl = coverUrl,
+                trackCount = basic.optInt("song_cnt", 0),
+                platform = MusicPlatform.QQ,
+            )
+        }
+        out
     }
 
     /**
@@ -291,32 +470,48 @@ class QqMusicApiClient(
     }
 
     /**
-     * 歌单曲目：走 `music.srfDissInfo.aiDissInfo / uniform_get_Dissinfo`（按 tid 分页读取）。
-     * 旧的 `fcg_v8_playlist_read.fcg` 已下线，表现为「歌单打开是 0 首」。
+     * 歌单曲目：走 `music.srfDissInfo.aiDissInfo / uniform_get_Dissinfo`（按 tid 分页读取，无 500 首上限）。
+     * 旧的 `fcg_v8_playlist_read.fcg` 已下线；`hasmore` 实为整型 0/1，必须用 [parseHasMore] 解析。
      */
     override suspend fun fetchPlaylistTracks(playlistId: String): List<MusicTrack> = withContext(Dispatchers.IO) {
         val tid = playlistId.trim().toLongOrNull() ?: return@withContext emptyList()
         val out = ArrayList<MusicTrack>()
+        val seen = HashSet<String>()
         var begin = 0
-        while (true) {
-            val data = runCatching {
-                callMusicuWeb(
-                    "music.srfDissInfo.aiDissInfo",
-                    "uniform_get_Dissinfo",
-                    JSONObject()
-                        .put("disstid", tid)
-                        .put("song_begin", begin)
-                        .put("song_num", 500)
-                        .put("ctx", 1)
-                        .put("tag", 1),
-                )
-            }.getOrNull() ?: break
+        for (pageIdx in 0 until 200) {
+            val param = JSONObject()
+                .put("disstid", tid)
+                .put("userinfo", 1)
+                .put("tag", 1)
+                .put("orderlist", 1)
+                .put("song_begin", begin)
+                .put("song_num", 1000)
+                .put("onlysonglist", 0)
+                .put("enc_host_uin", "")
+            val data = if (hasCredential()) {
+                runCatching {
+                    callMusicuRaw("music.srfDissInfo.aiDissInfo", "uniform_get_Dissinfo", param, androidAuth = true)
+                        .optJSONObject("data")
+                }.getOrNull()?.takeIf { it.optJSONArray("songlist") != null }
+                    ?: runCatching {
+                        callMusicuWeb("music.srfDissInfo.aiDissInfo", "uniform_get_Dissinfo", param)
+                    }.getOrNull()
+            } else {
+                runCatching {
+                    callMusicuWeb("music.srfDissInfo.aiDissInfo", "uniform_get_Dissinfo", param)
+                }.getOrNull()
+            } ?: break
             val page = data.optJSONArray("songlist") ?: break
             if (page.length() == 0) break
-            out += parseMusicuSongs(page)
+            val parsed = parseMusicuSongs(page)
+            var added = 0
+            parsed.forEach { if (seen.add(it.id)) { out += it; added++ } }
             begin += page.length()
             val total = data.optInt("total_song_num", 0)
-            if (!data.optBoolean("hasmore", false) || (total > 0 && begin >= total)) break
+            val hasMore = parseHasMore(data, "hasmore")
+            if (added == 0 || (total > 0 && out.size >= total) || (!hasMore && (total <= 0 || out.size >= total))) {
+                break
+            }
         }
         out
     }
@@ -351,7 +546,7 @@ class QqMusicApiClient(
     suspend fun fetchMyPlaylists(): List<MusicPlaylistSummary> =
         (fetchCreatedPlaylists() + fetchFavedPlaylists()).distinctBy { it.id }
 
-    /** 自建歌单（`PlaylistBaseRead/GetPlaylistByUin`）。统一用 tid 作 id，详情接口要的是 `disstid`。 */
+    /** 自建歌单（`PlaylistBaseRead/GetPlaylistByUin`）。统一用 tid 作 id，跳过 dirId=201「我喜欢」。 */
     suspend fun fetchCreatedPlaylists(): List<MusicPlaylistSummary> = withContext(Dispatchers.IO) {
         if (!hasCredential()) return@withContext emptyList()
         val arr = runCatching {
@@ -365,45 +560,108 @@ class QqMusicApiClient(
         for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue
             val tid = item.optLong("tid", 0L)
-            if (tid <= 0L) continue
+            val dirId = item.optInt("dirId", 0)
+            if (tid <= 0L || dirId == FAV_DIR_ID) continue
+            val cover = listOf("bigpicUrl", "picUrl", "picurl", "coverUrl", "logo", "albumPicUrl")
+                .firstNotNullOfOrNull { key -> item.optString(key).takeIf { it.isNotBlank() } }
+                .orEmpty()
+                .replace("http://", "https://")
             out += MusicPlaylistSummary(
                 id = tid.toString(),
                 title = item.optString("dirName").ifBlank { "未命名歌单" },
                 creator = "QQ 音乐 · 自建歌单",
-                coverUrl = item.optString("picUrl").replace("http://", "https://"),
+                coverUrl = cover,
                 trackCount = item.optInt("songNum", 0),
                 platform = MusicPlatform.QQ,
+                subscribed = false,
+                special = dirId in 201..206,
+                accountPlaylist = dirId in 1..199,
             )
         }
         out
     }
 
-    /** 收藏的歌单（`PlaylistFavRead/CgiGetPlaylistFavInfo`，需要登录时的 `euin`）。 */
+    /** 收藏的歌单（`PlaylistFavRead/CgiGetPlaylistFavInfo`，分页取全并标注 `subscribed = true`）。 */
     suspend fun fetchFavedPlaylists(): List<MusicPlaylistSummary> = withContext(Dispatchers.IO) {
-        if (!hasCredential() || euin.isBlank()) return@withContext emptyList()
-        val arr = runCatching {
-            callMusicuWeb(
-                "music.musicasset.PlaylistFavRead",
-                "CgiGetPlaylistFavInfo",
-                JSONObject().put("uin", euin).put("offset", 0).put("size", 100),
-            )
-        }.getOrNull()?.optJSONArray("v_list") ?: return@withContext emptyList()
-        val out = ArrayList<MusicPlaylistSummary>(arr.length())
-        for (i in 0 until arr.length()) {
-            val item = arr.optJSONObject(i) ?: continue
-            val tid = item.optLong("tid", 0L).takeIf { it > 0L } ?: item.optLong("id", 0L)
-            if (tid <= 0L) continue
-            out += MusicPlaylistSummary(
-                id = tid.toString(),
-                title = item.optString("name").ifBlank { item.optString("dirName") }.ifBlank { "未命名歌单" },
-                creator = item.optString("creator").ifBlank { "QQ 音乐 · 收藏歌单" },
-                coverUrl = item.optString("picUrl").ifBlank { item.optString("cover") }
-                    .replace("http://", "https://"),
-                trackCount = item.optInt("songNum", item.optInt("songnum", 0)),
-                platform = MusicPlatform.QQ,
-            )
+        if (!hasCredential()) return@withContext emptyList()
+        val favUin = euin.ifBlank { uin }
+        if (favUin.isBlank()) return@withContext emptyList()
+        val out = LinkedHashMap<String, MusicPlaylistSummary>()
+        var offset = 0
+        val pageSize = 100
+        for (page in 0 until 50) {
+            val data = runCatching {
+                callMusicuWeb(
+                    "music.musicasset.PlaylistFavRead",
+                    "CgiGetPlaylistFavInfo",
+                    JSONObject().put("uin", favUin).put("offset", offset).put("size", pageSize),
+                )
+            }.getOrNull() ?: break
+            val arr = data.optJSONArray("v_list") ?: break
+            if (arr.length() == 0) break
+            val before = out.size
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val tid = item.optLong("tid", 0L).takeIf { it > 0L } ?: item.optLong("id", 0L)
+                if (tid <= 0L) continue
+                val cover = listOf("bigpicUrl", "picUrl", "picurl", "coverUrl", "logo", "albumPicUrl", "cover")
+                    .firstNotNullOfOrNull { key -> item.optString(key).takeIf { it.isNotBlank() } }
+                    .orEmpty()
+                    .replace("http://", "https://")
+                val id = tid.toString()
+                out[id] = MusicPlaylistSummary(
+                    id = id,
+                    title = item.optString("name").ifBlank { item.optString("dirName") }.ifBlank { "未命名歌单" },
+                    creator = item.optString("creator").ifBlank { "QQ 音乐 · 收藏歌单" },
+                    coverUrl = cover,
+                    trackCount = item.optInt("songNum", item.optInt("songnum", 0)),
+                    platform = MusicPlatform.QQ,
+                    subscribed = true,
+                    accountPlaylist = false,
+                )
+            }
+            offset += arr.length()
+            val hasMore = parseHasMore(data, "hasmore")
+            val total = data.optInt("total", 0)
+            if (out.size == before || (!hasMore && (total <= 0 || offset >= total))) break
         }
-        out
+        out.values.toList()
+    }
+
+    /** 收藏的专辑（`fcg_get_profile_order_asset.fcg`, `reqtype=2`，分页取全）。 */
+    suspend fun fetchFavoriteAlbums(pageSize: Int = 50): List<MusicAlbum> = withContext(Dispatchers.IO) {
+        if (!hasCredential()) return@withContext emptyList()
+        val limit = pageSize.coerceIn(1, 100)
+        val out = LinkedHashMap<String, MusicAlbum>()
+        var offset = 0
+        for (page in 0 until 50) {
+            val ein = offset + limit - 1
+            val url = "https://c.y.qq.com/fav/fcgi-bin/fcg_get_profile_order_asset.fcg" +
+                "?ct=20&cid=205360956&userid=$uin&reqtype=2&sin=$offset&ein=$ein&format=json"
+            val req = Request.Builder()
+                .url(url)
+                .header("Referer", "https://y.qq.com/")
+                .header("Cookie", "uin=$uin; qqmusic_uin=$uin; qm_keyst=$musicKey; qqmusic_key=$musicKey")
+                .header("User-Agent", WEB_USER_AGENT)
+                .build()
+            val raw = runCatching {
+                client.newCall(req).execute().use { it.body?.string().orEmpty() }
+            }.getOrDefault("")
+            if (!raw.trimStart().startsWith("{")) break
+            val root = runCatching { JSONObject(raw) }.getOrNull() ?: break
+            if (root.optInt("code", -1) != 0) break
+            val data = root.optJSONObject("data") ?: break
+            val arr = data.optJSONArray("albumlist") ?: break
+            if (arr.length() == 0) break
+            val parsed = parseFavoriteAlbums(arr)
+            val before = out.size
+            parsed.forEach { out[it.id] = it }
+            offset += arr.length()
+            val total = data.optInt("totalalbum", 0)
+            val hasMore = parseHasMore(data, "has_more") || (total > 0 && offset < total)
+            if (!hasMore || out.size == before) break
+        }
+        out.values.toList()
     }
 
     /** 收藏 / 取消收藏歌单（`PlaylistFavWrite` 的 FavPlaylist / CancelFavPlaylist，写接口走官方 Android 身份）。 */
@@ -505,18 +763,46 @@ class QqMusicApiClient(
     }
 
     /**
-     * 专辑曲目（fcg_v8_album_info_cp 接口）。
+     * 专辑曲目（fcg_v8_album_info_cp 接口；空结果回退 music.musichallAlbum.AlbumSongList 分页读取）。
      */
     override suspend fun fetchAlbumTracks(albumId: String): List<MusicTrack> = withContext(Dispatchers.IO) {
         val id = albumId.trim()
         if (id.isEmpty()) return@withContext emptyList()
-        val url = "https://c.y.qq.com/v8/fcg-bin/fcg_v8_album_info_cp.fcg?albummid=$id&format=json"
+        val url = "https://c.y.qq.com/v8/fcg-bin/fcg_v8_album_info_cp.fcg?albummid=$id&format=json&outCharset=utf-8"
         val body = runCatching { getJsonText(url) }.getOrDefault("")
-        if (body.isBlank()) return@withContext emptyList()
-        val data = runCatching { JSONObject(body).optJSONObject("data") }.getOrNull()
-            ?: return@withContext emptyList()
-        val arr = data.optJSONArray("list") ?: return@withContext emptyList()
-        parseMusicuSongs(arr)
+        val legacyTracks = if (body.isNotBlank()) {
+            runCatching {
+                JSONObject(body).optJSONObject("data")?.optJSONArray("list")?.let { parseMusicuSongs(it) }.orEmpty()
+            }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        if (legacyTracks.isNotEmpty()) return@withContext legacyTracks
+        val out = ArrayList<MusicTrack>()
+        val seen = HashSet<String>()
+        var begin = 0
+        for (page in 0 until 50) {
+            val data = runCatching {
+                callMusicu(
+                    "music.musichallAlbum.AlbumSongList",
+                    "GetAlbumSongList",
+                    JSONObject().put("albumMid", id).put("begin", begin).put("num", 100).put("order", 2),
+                )
+            }.getOrNull() ?: break
+            val list = data.optJSONArray("songList") ?: break
+            if (list.length() == 0) break
+            val unwrapped = JSONArray()
+            for (i in 0 until list.length()) {
+                val item = list.optJSONObject(i) ?: continue
+                unwrapped.put(item.optJSONObject("songInfo") ?: item)
+            }
+            var added = 0
+            parseMusicuSongs(unwrapped).forEach { if (seen.add(it.id)) { out += it; added++ } }
+            begin += list.length()
+            val total = data.optInt("totalNum", 0)
+            if (added == 0 || (total > 0 && begin >= total) || list.length() < 100) break
+        }
+        out
     }
 
     /**
@@ -940,6 +1226,65 @@ class QqMusicApiClient(
          */
         internal fun pickFavoriteTid(rows: List<Pair<Long, Int>>): Long? =
             rows.firstOrNull { it.first > 0L && it.second == FAV_DIR_ID }?.first
+
+        /** 解析 QQ musicu/fcg 的 `hasmore` / `has_more` 字段（兼容整型 1/0、布尔与字符串）。 */
+        internal fun parseHasMore(obj: JSONObject, key: String = "hasmore"): Boolean {
+            if (!obj.has(key)) return false
+            return when (val v = obj.opt(key)) {
+                is Boolean -> v
+                is Number -> v.toInt() != 0
+                is String -> v == "1" || v.equals("true", ignoreCase = true)
+                else -> false
+            }
+        }
+
+        /** 解析 QQ 收藏专辑（`fcg_get_profile_order_asset.fcg`）与新专辑（`get_new_album_info`）数组。 */
+        internal fun parseFavoriteAlbums(arr: JSONArray?): List<MusicAlbum> {
+            if (arr == null) return emptyList()
+            val out = ArrayList<MusicAlbum>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val mid = obj.optString("albummid")
+                    .ifBlank { obj.optString("album_mid") }
+                    .ifBlank { obj.optString("albumMid") }
+                    .ifBlank { obj.optString("mid") }
+                if (mid.isBlank()) continue
+                val title = obj.optString("albumname")
+                    .ifBlank { obj.optString("album_name") }
+                    .ifBlank { obj.optString("albumName") }
+                    .ifBlank { obj.optString("name") }
+                    .ifBlank { "未命名专辑" }
+                val singersArr = obj.optJSONArray("singers") ?: obj.optJSONArray("singer")
+                val artist = obj.optString("singername")
+                    .ifBlank { obj.optString("singerName") }
+                    .ifBlank {
+                        if (singersArr != null && singersArr.length() > 0) {
+                            (0 until singersArr.length()).mapNotNull {
+                                singersArr.optJSONObject(it)?.optString("name")?.takeIf { n -> n.isNotBlank() }
+                            }.joinToString(" / ")
+                        } else {
+                            ""
+                        }
+                    }
+                    .ifBlank { "未知艺术家" }
+                val cover = obj.optString("picUrl")
+                    .ifBlank { obj.optString("albumPic") }
+                    .ifBlank { "https://y.gtimg.cn/music/photo_new/T002R500x500M000$mid.jpg" }
+                    .replace("http://", "https://")
+                val exCount = obj.optJSONObject("ex")?.optInt("track_nums", 0) ?: 0
+                val trackCount = exCount.takeIf { it > 0 }
+                    ?: obj.optInt("songnum", obj.optInt("songNum", obj.optInt("trackCount", 0)))
+                out += MusicAlbum(
+                    id = mid,
+                    title = title,
+                    artist = artist,
+                    coverUrl = cover,
+                    platform = MusicPlatform.QQ,
+                    trackCount = trackCount,
+                )
+            }
+            return out
+        }
 
         private const val FAV_WRITE_MODULE = "music.musicasset.PlaylistDetailWrite"
         private const val WEB_USER_AGENT =

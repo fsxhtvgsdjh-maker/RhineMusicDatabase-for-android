@@ -29,18 +29,36 @@ class DiscoverTabsTest {
     }
 
     @Test
-    fun kugouKeepsItsOwnDailyRecommendTab() {
-        assertTrue(ids(MusicPlatform.KUGOU).contains("daily"))
-        assertFalse(ids(MusicPlatform.QQ).contains("daily"))
-        assertFalse(ids(MusicPlatform.BODIAN).contains("daily"))
+    fun qqAdaptsDaily30AndUpstreamDiscoverTabs() {
+        val qqTabs = discoverTabsFor(MusicPlatform.QQ)
+        assertEquals(
+            listOf("playlists", "daily", "guess", "new-songs", "charts", "albums", "categories", "my", "fav", "history"),
+            qqTabs.map { it.id },
+        )
+        assertEquals("推荐歌单", qqTabs.first().label)
+        assertEquals("每日 30 首", qqTabs.first { it.id == "daily" }.label)
     }
 
     @Test
-    fun chartStaysTheFirstTabForTheThree() {
-        assertEquals("playlists", discoverTabsFor(MusicPlatform.QQ).first().id)
-        assertEquals("playlists", discoverTabsFor(MusicPlatform.KUGOU).first().id)
-        assertEquals("playlists", discoverTabsFor(MusicPlatform.BODIAN).first().id)
-        assertEquals("排行榜", discoverTabsFor(MusicPlatform.QQ).first().label)
+    fun kugouBodianSirenAndLocalAdaptTabs() {
+        assertEquals(
+            listOf("playlists", "daily", "charts", "albums", "categories", "my", "fav", "history"),
+            ids(MusicPlatform.KUGOU),
+        )
+        assertEquals(
+            listOf("playlists", "daily", "guess", "charts", "categories", "my", "fav", "history"),
+            ids(MusicPlatform.BODIAN),
+        )
+        assertEquals(
+            listOf("catalog", "albums", "history"),
+            ids(MusicPlatform.SIREN),
+        )
+        assertEquals("全部曲目", discoverTabsFor(MusicPlatform.SIREN).first().label)
+        assertEquals(
+            listOf("catalog", "history"),
+            ids(MusicPlatform.LOCAL),
+        )
+        assertEquals("本地音乐", discoverTabsFor(MusicPlatform.LOCAL).first().label)
     }
 
     @Test

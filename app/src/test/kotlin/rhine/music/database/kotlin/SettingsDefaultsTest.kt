@@ -18,7 +18,9 @@ class SettingsDefaultsTest {
         assertEquals(ThemeMode.SYSTEM, defaults.themeMode)
         assertFalse(defaults.isDark)
         assertEquals(0, defaults.archiveMaskPercent)
-        assertEquals(AnimationSpeed.NORMAL, defaults.cdRotationSpeed)
+        assertEquals(1.0f, defaults.animationSpeed, 0.0001f)
+        assertEquals(0.5f, defaults.cdRotationSpeed, 0.0001f)
+        assertTrue(defaults.archiveTrackLoop)
         assertFalse(defaults.autoCollectionOverview)
         // 用户锁定的默认项保持不变
         assertFalse(defaults.alternateSource)
@@ -37,7 +39,9 @@ class SettingsDefaultsTest {
             volume = 0.42f,
             archiveMaskPercent = 70,
             themeMode = ThemeMode.DARK,
-            cdRotationSpeed = AnimationSpeed.FASTEST,
+            animationSpeed = 3.25f,
+            cdRotationSpeed = 2.0f,
+            archiveTrackLoop = false,
             autoCollectionOverview = true,
             hiddenArchiveCollections = setOf("netease:pl:123"),
         )
@@ -45,7 +49,9 @@ class SettingsDefaultsTest {
         assertEquals(0.42f, restored.volume, 0.0001f)
         assertEquals(0, restored.archiveMaskPercent)
         assertEquals(ThemeMode.SYSTEM, restored.themeMode)
-        assertEquals(AnimationSpeed.NORMAL, restored.cdRotationSpeed)
+        assertEquals(1.0f, restored.animationSpeed, 0.0001f)
+        assertEquals(0.5f, restored.cdRotationSpeed, 0.0001f)
+        assertTrue(restored.archiveTrackLoop)
         assertFalse(restored.autoCollectionOverview)
         assertEquals(setOf("netease:pl:123"), restored.hiddenArchiveCollections)
         assertTrue(restored.autoPerformanceTuned)

@@ -249,38 +249,76 @@ class NeteaseApiClient(
 
     /**
      * 账号歌单：自建与收藏混在同一个接口里，用 [subscribed] 区分（null = 不过滤）。
+     * 按 offset 分页取全，避免长账号歌单列表被截断。
      */
     suspend fun fetchUserPlaylists(
         uid: Long,
-        limit: Int = 2000,
+        limit: Int = 200,
         subscribed: Boolean? = null,
     ): List<MusicPlaylistSummary> = withContext(Dispatchers.IO) {
         if (uid <= 0L) return@withContext emptyList()
-        val resp = weapiPost(
-            "/api/user/playlist",
-            JSONObject().put("uid", uid).put("limit", limit).put("offset", 0).put("includeVideo", false),
-        )
-        val arr = resp.optJSONArray("playlist") ?: return@withContext emptyList()
-        val out = ArrayList<MusicPlaylistSummary>(arr.length())
-        for (i in 0 until arr.length()) {
-            val item = arr.optJSONObject(i) ?: continue
-            if (subscribed != null && item.optBoolean("subscribed", false) != subscribed) continue
-            val creatorName = item.optJSONObject("creator")?.optString("nickname").orEmpty()
-            val specialType = item.optInt("specialType", 0)
-            out += MusicPlaylistSummary(
-                id = item.optLong("id").toString(),
-                title = item.optString("name"),
-                creator = creatorName,
-                coverUrl = item.optString("coverImgUrl"),
-                trackCount = item.optInt("trackCount", 0),
-                platform = MusicPlatform.NETEASE,
-                subscribed = item.optBoolean("subscribed", false),
-                special = specialType != 0,
-                // 收藏来的歌单服务端只读，增删曲目一律失败。
-                accountPlaylist = !item.optBoolean("subscribed", false),
+        val pageSize = limit.coerceIn(1, 200)
+        val out = LinkedHashMap<String, MusicPlaylistSummary>()
+        var offset = 0
+        for (page in 0 until 50) {
+            val resp = weapiPost(
+                "/api/user/playlist",
+                JSONObject().put("uid", uid).put("limit", pageSize).put("offset", offset).put("includeVideo", false),
             )
+            val arr = resp.optJSONArray("playlist") ?: break
+            if (arr.length() == 0) break
+            val before = out.size
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val id = item.optLong("id", 0L)
+                if (id <= 0L) continue
+                val isSub = item.optBoolean("subscribed", false)
+                if (subscribed != null && isSub != subscribed) continue
+                val creatorName = item.optJSONObject("creator")?.optString("nickname").orEmpty()
+                val specialType = item.optInt("specialType", 0)
+                val key = id.toString()
+                out[key] = MusicPlaylistSummary(
+                    id = key,
+                    title = item.optString("name"),
+                    creator = creatorName,
+                    coverUrl = normalizeCoverUrl(item.optString("coverImgUrl")),
+                    trackCount = item.optInt("trackCount", 0),
+                    platform = MusicPlatform.NETEASE,
+                    subscribed = isSub,
+                    special = specialType != 0,
+                    // 收藏来的歌单服务端只读，增删曲目一律失败。
+                    accountPlaylist = !isSub,
+                )
+            }
+            offset += arr.length()
+            if (!resp.optBoolean("more", false) || out.size == before) break
         }
-        out
+        out.values.toList()
+    }
+
+    /**
+     * 拉取用户收藏的专辑（`/api/album/sublist`，分页取全）。
+     */
+    suspend fun fetchSubscribedAlbums(pageSize: Int = 100): List<MusicAlbum> = withContext(Dispatchers.IO) {
+        if (!hasLoginCookie()) return@withContext emptyList()
+        val limit = pageSize.coerceIn(1, 100)
+        val out = LinkedHashMap<String, MusicAlbum>()
+        var offset = 0
+        for (page in 0 until 50) {
+            val resp = runCatching {
+                weapiPost(
+                    "/api/album/sublist",
+                    JSONObject().put("limit", limit).put("offset", offset).put("total", true),
+                )
+            }.getOrNull() ?: break
+            val (albums, hasMore) = parseSubscribedAlbumsPage(resp)
+            if (albums.isEmpty()) break
+            val before = out.size
+            albums.forEach { out[it.id] = it }
+            offset += albums.size
+            if (!hasMore || out.size == before) break
+        }
+        out.values.toList()
     }
 
     suspend fun fetchNewAlbumTracks(): List<MusicTrack> = withContext(Dispatchers.IO) {
@@ -325,31 +363,55 @@ class NeteaseApiClient(
             val slice = allIds.drop(offset).take(pageSize)
             if (slice.isEmpty()) return@withContext emptyList()
             val out = ArrayList<MusicTrack>(slice.size)
-            slice.chunked(50).forEach { chunk ->
+            slice.chunked(400).forEach { chunk ->
                 out += runCatching { fetchSongDetails(chunk) }.getOrDefault(emptyList())
             }
             out
         }
 
+    /**
+     * 拉取用户「我喜欢的音乐」全部曲目（不设 50 首截断，按 400 条分批补齐）。
+     */
+    suspend fun fetchAllLikedSongs(uid: Long): List<MusicTrack> = withContext(Dispatchers.IO) {
+        val allIds = fetchLikedSongIds(uid)
+        if (allIds.isEmpty()) return@withContext emptyList()
+        val fetchedById = HashMap<String, MusicTrack>(allIds.size)
+        allIds.chunked(400).forEach { chunk ->
+            runCatching { fetchSongDetails(chunk) }
+                .onSuccess { list -> list.forEach { fetchedById[it.id] = it } }
+                .onFailure { Log.w("RhineNetease", "fetchAllLikedSongs chunk failed: ${it.message}") }
+        }
+        allIds.mapNotNull { fetchedById[it] }
+    }
+
     override suspend fun fetchPlaylistTracks(playlistId: String): List<MusicTrack> = withContext(Dispatchers.IO) {
         val resp = weapiPost(
             "/api/v6/playlist/detail",
-            // 插件用 n=100000 一次拿全量曲目；n 太小会把长歌单截断。
+            // 插件用 n=100000 一次拿全量曲目；服务端仍可能只回前 500 条到 tracks，完整 id 在 trackIds。
             JSONObject().put("id", playlistId).put("n", 100000).put("s", 8),
         )
         val playlist = resp.optJSONObject("playlist") ?: return@withContext emptyList()
         val directTracks = playlist.optJSONArray("tracks")?.let { parseSongArray(it) }.orEmpty()
         val trackIds = playlist.optJSONArray("trackIds")
-        if (trackIds == null || trackIds.length() <= directTracks.size) {
-            return@withContext directTracks
+        val (allIds, missingIds) = collectMissingTrackIds(directTracks, trackIds)
+        if (allIds.isEmpty()) return@withContext directTracks
+        val directById = LinkedHashMap<String, MusicTrack>(directTracks.size)
+        directTracks.forEach { directById[it.id] = it }
+        if (missingIds.isEmpty()) {
+            val ordered = allIds.mapNotNull { directById[it] }
+            val extra = directTracks.filterNot { it.id in allIds.toHashSet() }
+            return@withContext ordered + extra
         }
-        val extraIds = ArrayList<String>()
-        for (i in directTracks.size until minOf(50, trackIds.length())) {
-            val tid = trackIds.optJSONObject(i)?.optLong("id", 0L) ?: 0L
-            if (tid > 0L) extraIds += tid.toString()
+        val fetchedById = HashMap<String, MusicTrack>(missingIds.size)
+        missingIds.chunked(400).forEach { chunk ->
+            runCatching { fetchSongDetails(chunk) }
+                .onSuccess { list -> list.forEach { fetchedById[it.id] = it } }
+                .onFailure { Log.w("RhineNetease", "fetchPlaylistTracks chunk failed for $playlistId: ${it.message}") }
         }
-        if (extraIds.isEmpty()) return@withContext directTracks
-        directTracks + fetchSongDetails(extraIds)
+        val allIdSet = allIds.toHashSet()
+        val ordered = allIds.mapNotNull { directById[it] ?: fetchedById[it] }
+        val extra = directTracks.filterNot { it.id in allIdSet }
+        ordered + extra
     }
 
     suspend fun fetchSongDetails(ids: List<String>): List<MusicTrack> = withContext(Dispatchers.IO) {
@@ -1271,6 +1333,44 @@ class NeteaseApiClient(
             .put("like", liked)
             .put("alg", "itembased")
             .put("time", "3")
+
+        /**
+         * 提取歌单 `trackIds` 的完整顺序与尚未出现在 `directTracks` 中的缺失 ID（不做 50/500 条截断）。
+         * 返回 `(allOrderedIds, missingIds)`。
+         */
+        internal fun collectMissingTrackIds(
+            directTracks: List<MusicTrack>,
+            trackIds: JSONArray?,
+        ): Pair<List<String>, List<String>> {
+            if (trackIds == null || trackIds.length() == 0) return emptyList<String>() to emptyList()
+            val directIds = HashSet<String>(directTracks.size * 2 + 1)
+            directTracks.forEach { directIds += it.id }
+            val allIds = ArrayList<String>(trackIds.length())
+            val seenAll = HashSet<String>(trackIds.length() * 2 + 1)
+            val missingIds = ArrayList<String>()
+            for (i in 0 until trackIds.length()) {
+                val tid = trackIds.optJSONObject(i)?.optLong("id", 0L) ?: 0L
+                if (tid <= 0L) continue
+                val idText = tid.toString()
+                if (!seenAll.add(idText)) continue
+                allIds += idText
+                if (idText !in directIds) missingIds += idText
+            }
+            return allIds to missingIds
+        }
+
+        /** 解析 `/api/album/sublist` 单页结果，返回 `(albums, hasMore)`。 */
+        internal fun parseSubscribedAlbumsPage(resp: JSONObject): Pair<List<MusicAlbum>, Boolean> {
+            val arr = resp.optJSONArray("data") ?: return emptyList<MusicAlbum>() to false
+            val albums = parseAlbumArray(arr)
+            val total = resp.optInt("count", 0)
+            val hasMore = if (resp.has("hasMore")) {
+                resp.optBoolean("hasMore", false)
+            } else {
+                total > 0 && albums.size < total
+            }
+            return albums to hasMore
+        }
 
         fun parseSongArray(arr: JSONArray): List<MusicTrack> {
             val out = ArrayList<MusicTrack>(arr.length())

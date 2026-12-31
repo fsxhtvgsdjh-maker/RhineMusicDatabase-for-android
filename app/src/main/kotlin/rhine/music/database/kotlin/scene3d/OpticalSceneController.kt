@@ -409,7 +409,7 @@ class OpticalSceneController {
     @Volatile
     private var animationSpeedState: Float = 1f
 
-    /** 其他动画的时间步倍率：1f 为现有动画速度（设置项「2×」），0.5f 为「1×」。 */
+    /** 其他动画的时间步倍率：1.0f 为默认速度（1.0×，等同原 2×），支持 0.25× ~ 4.0× 无级调节。 */
     var animationSpeed: Float
         get() = animationSpeedState
         set(value) {
@@ -422,7 +422,7 @@ class OpticalSceneController {
     @Volatile
     private var cdRotationSpeedState: Float = 1f
 
-    /** CD 内盘旋转速度倍率：与 [animationSpeed] 分开设置（1f 为现有旋转速度）。 */
+    /** CD 内盘旋转速度倍率：与 [animationSpeed] 分开设置（0.25× ~ 4.0× 无级调节）。 */
     var cdRotationSpeed: Float
         get() = cdRotationSpeedState
         set(value) {
@@ -431,6 +431,41 @@ class OpticalSceneController {
                 requestInvalidate()
             }
         }
+
+    @Volatile
+    private var trackLoopEnabledState: Boolean = true
+
+    /** 资料库歌曲行滚动边界：true = 首尾循环，false = 滑到底/顶停住。 */
+    var trackLoopEnabled: Boolean
+        get() = trackLoopEnabledState
+        set(value) {
+            var changed = false
+            synchronized(lock) {
+                if (trackLoopEnabledState != value) {
+                    trackLoopEnabledState = value
+                    if (!value) {
+                        reanchorColumnsForClampedLocked()
+                    }
+                    changed = true
+                }
+            }
+            if (changed) requestInvalidate()
+        }
+
+    /** 立即把镜头与轨道对齐到当前选中 CD，便于跨页点击播放时直接弹出 CD 进入详情。 */
+    fun snapCameraToSelection() {
+        synchronized(lock) {
+            momentum = null
+            returning.clear()
+            actorReturnY = null
+            columnCamera.reset((actorLane - 2) * LANE_PITCH.toDouble())
+            rail.reset(-2.17 - (actorRow - 15.5) * ROW_PITCH.toDouble() - OVERVIEW_RAIL_SHIFT_Z * overview)
+            shoulder.reset(actorRow.toDouble())
+            laneFocus.reset(actorLane.toDouble())
+            if (detail < 0.1) actorLift.reset(PREVIEW_LIFT)
+        }
+        requestInvalidate()
+    }
 
     // ------------------------------------------------------------------
     // 按需渲染：失效通知 + 「是否还需要下一帧」
@@ -938,6 +973,10 @@ class OpticalSceneController {
     /** 俯瞰态单击已选中的 3D 排位时触发：宿主可直接确认进入该歌单/专辑。 */
     var onOverviewTappedSelected: (() -> Unit)? = null
 
+    /** 详情态在 3D 唱片区域垂直上滑时触发：宿主据此打开歌词页。 */
+    @Volatile
+    var onDetailSwipeUp: (() -> Unit)? = null
+
     private var overviewTarget = false
     private var overview = 0.0
     private var overviewPlaylists = true
@@ -984,6 +1023,8 @@ class OpticalSceneController {
     private var captured = false
     private var browsing = false
     private var inspecting = false
+    private var detailSwipeActive = false
+    private var detailSwipeTriggered = false
     private var holding = false
     private var moved = false
     private var downX = 0f
@@ -1073,7 +1114,11 @@ class OpticalSceneController {
                     Column(nextColumnId++, spec.key, spec.title, count, actorRow, actorRow, spec.isAlbum, spec.folder)
                 } else {
                     // 曲目数变化：记住的格位不动，重新锚定 firstRow
-                    val selected = wrapIndex(existing.focusRow - existing.firstRow, count)
+                    val selected = if (trackLoopEnabledState) {
+                        wrapIndex(existing.focusRow - existing.firstRow, count)
+                    } else {
+                        (existing.focusRow - existing.firstRow).coerceIn(0, count - 1)
+                    }
                     Column(existing.id, spec.key, spec.title, count, existing.focusRow - selected, existing.focusRow, spec.isAlbum, spec.folder)
                 }
             }
@@ -1117,7 +1162,14 @@ class OpticalSceneController {
                 val fresh = previous[target.key] == null
                 val gestureScrolling = drag.active || holding || momentum != null || dragTrackActive
                 val lane = nearestCopy(laneIndexLocked(target.key), actorLane.toDouble(), columns.size)
-                val row = nearestCopy(target.focusRow, actorRow.toDouble(), target.count)
+                val row = if (trackLoopEnabledState) {
+                    nearestCopy(target.focusRow, actorRow.toDouble(), target.count)
+                } else {
+                    val sel = (target.focusRow - target.firstRow).coerceIn(0, target.count - 1)
+                    target.firstRow = actorRow - sel
+                    target.focusRow = actorRow
+                    actorRow
+                }
                 momentum = null
                 dragTrackActive = false
                 // 集合切换：手机竖屏直接降到低档，横屏 / 平板沿用上限档直到停稳。
@@ -1142,8 +1194,13 @@ class OpticalSceneController {
     fun selectTrack(index: Int) {
         synchronized(lock) {
             val column = activeColumnLocked() ?: return@synchronized
-            val clamped = wrapIndex(index, column.count)
-            val row = nearestCopy(column.firstRow + clamped, actorRow.toDouble(), column.count)
+            val row = if (trackLoopEnabledState) {
+                val clamped = wrapIndex(index, column.count)
+                nearestCopy(column.firstRow + clamped, actorRow.toDouble(), column.count)
+            } else {
+                val clamped = index.coerceIn(0, column.count - 1)
+                column.firstRow + clamped
+            }
             selectCellLocked(CellCoord(actorLane, row), notify = false)
         }
         requestInvalidate()
@@ -1154,9 +1211,19 @@ class OpticalSceneController {
         var event: Pair<String, Int>? = null
         synchronized(lock) {
             val column = activeColumnLocked() ?: return@synchronized
+            val current = selectedIndexLocked()
+            val next = if (trackLoopEnabledState) {
+                wrapIndex(current + delta, column.count)
+            } else {
+                (current + delta).coerceIn(0, column.count - 1)
+            }
+            if (!trackLoopEnabledState && next == current) return@synchronized
             if (delta != 0) recordArchiveScrollLocked(delta.toDouble(), nowMs())
-            val next = wrapIndex(selectedIndexLocked() + delta, column.count)
-            val row = nearestCopy(column.firstRow + next, actorRow.toDouble(), column.count)
+            val row = if (trackLoopEnabledState) {
+                nearestCopy(column.firstRow + next, actorRow.toDouble(), column.count)
+            } else {
+                column.firstRow + next
+            }
             selectCellLocked(CellCoord(actorLane, row), notify = false)
             event = activeKey to next
         }
@@ -1556,10 +1623,18 @@ class OpticalSceneController {
         synchronized(lock) { themeWave.set(next, simTimeSec, actorLane, actorRow) }
     }
 
-    fun setThemeDark(dark: Boolean) {
-        if (dark == targetDarkTheme) return
-        targetDarkTheme = dark
-        synchronized(lock) { themeWave.set(dark, simTimeSec, actorLane, actorRow) }
+    fun setThemeDark(dark: Boolean, immediate: Boolean = false) {
+        var changed = false
+        synchronized(lock) {
+            val applyImmediate = immediate || bootActive || simTimeSec <= 0.0001
+            if (dark == targetDarkThemeState && (!applyImmediate || themeWave.settled(simTimeSec))) {
+                return
+            }
+            targetDarkThemeState = dark
+            themeWave.set(dark, simTimeSec, actorLane, actorRow, immediate = applyImmediate)
+            changed = true
+        }
+        if (changed) requestInvalidate()
     }
 
     /**
@@ -1573,6 +1648,9 @@ class OpticalSceneController {
             bootElapsed = 0.0
             bootDuration = if (style == BootAnimationStyle.FULL) FullBootTimeline.DURATION else BootTimeline.DURATION
             bootRevealStart = if (style == BootAnimationStyle.FULL) FullBootTimeline.REVEAL_START else BootTimeline.REVEAL_START
+            if (!themeWave.settled(simTimeSec)) {
+                themeWave.set(targetDarkThemeState, simTimeSec, actorLane, actorRow, immediate = true)
+            }
             reveal = 0.0
             scanTime = 29.1
             scanBlend = 0.0
@@ -1594,6 +1672,9 @@ class OpticalSceneController {
             if (!bootActive) return@synchronized
             bootActive = false
             bootElapsed = bootDuration
+            if (!themeWave.settled(simTimeSec)) {
+                themeWave.set(targetDarkThemeState, simTimeSec, actorLane, actorRow, immediate = true)
+            }
         }
         requestInvalidate()
     }
@@ -1626,7 +1707,8 @@ class OpticalSceneController {
                 requestInvalidate()
                 return@synchronized
             }
-            if (!canBrowseLocked() && !canInspect) return@synchronized
+            val allowDetailSwipe = targetDetailMode && !bootActive && !overviewTarget
+            if (!canBrowseLocked() && !canInspect && !allowDetailSwipe) return@synchronized
             captured = true
             moved = momentum != null
             downX = x
@@ -1642,6 +1724,8 @@ class OpticalSceneController {
             }
             holding = browsing
             inspecting = !browsing && canInspect
+            detailSwipeActive = allowDetailSwipe
+            detailSwipeTriggered = false
             dragTrackActive = false
             if (browsing) beginArchiveScrollLocked()
             startTrackLane = columnCamera.value
@@ -1654,6 +1738,7 @@ class OpticalSceneController {
 
     fun onPointerMove(x: Float, y: Float) {
         var event: Pair<String, Int>? = null
+        var swipeUpLyrics = false
         synchronized(lock) {
             if (!captured) return@synchronized
             if (overviewDragActive) {
@@ -1692,6 +1777,19 @@ class OpticalSceneController {
                 return@synchronized
             }
             if (hypot(x - downX, y - downY) > TAP_SLOP_PX) moved = true
+            if (detailSwipeActive && !detailSwipeTriggered) {
+                val dx = x - downX
+                val dy = y - downY
+                val threshold = (lastHeight * 0.06f).coerceIn(80f, 160f)
+                if (dy <= -threshold && abs(dy) > abs(dx) * 1.4f) {
+                    detailSwipeTriggered = true
+                    inspecting = false
+                    targetRotation = 0.0
+                    swipeUpLyrics = true
+                    requestInvalidate()
+                    return@synchronized
+                }
+            }
             if (browsing) {
                 if (!canBrowseLocked()) {
                     resetPointerLocked()
@@ -1708,6 +1806,7 @@ class OpticalSceneController {
             }
         }
         event?.let { onCellChanged?.invoke(it.first, it.second) }
+        if (swipeUpLyrics) onDetailSwipeUp?.invoke()
         requestInvalidate()
     }
 
@@ -1756,13 +1855,31 @@ class OpticalSceneController {
             if (browsing && canBrowseLocked() && !cancelled) {
                 moveArchiveLocked(x, y)
                 if (drag.active && !reducedMotion) {
-                    val (laneVelocity, rowVelocity) = drag.releaseVelocity(nowMs(), false)
-                    momentum = PlaneMomentum(
+                    var (laneVelocity, rowVelocity) = drag.releaseVelocity(nowMs(), false)
+                    val currentRowPos = (-rail.value - 2.17) / ROW_PITCH + 15.5
+                    val activeCol = activeColumnLocked()
+                    if (!trackLoopEnabledState && activeCol != null) {
+                        val minRow = activeCol.firstRow.toDouble()
+                        val maxRow = (activeCol.firstRow + activeCol.count - 1).toDouble()
+                        if ((currentRowPos <= minRow && rowVelocity < 0.0) ||
+                            (currentRowPos >= maxRow && rowVelocity > 0.0) ||
+                            currentRowPos < minRow || currentRowPos > maxRow
+                        ) {
+                            rowVelocity = 0.0
+                        }
+                    }
+                    val created = PlaneMomentum(
                         columnCamera.value / LANE_PITCH + 2.0,
-                        (-rail.value - 2.17) / ROW_PITCH + 15.5,
+                        currentRowPos,
                         laneVelocity,
                         rowVelocity,
                     )
+                    if (!trackLoopEnabledState && activeCol != null) {
+                        val minRow = activeCol.firstRow.toDouble()
+                        val maxRow = (activeCol.firstRow + activeCol.count - 1).toDouble()
+                        created.rowAxis.target = created.rowAxis.target.coerceIn(minRow, maxRow)
+                    }
+                    momentum = created
                 } else if (!drag.active && !moved) {
                     val cell = pickLocked(x, y)
                     if (cell != null) {
@@ -1907,6 +2024,26 @@ class OpticalSceneController {
         if (!canBrowseLocked() && (holding || momentum != null)) resetPointerLocked()
         momentum?.let { active ->
             active.step(seconds)
+            if (!trackLoopEnabledState) {
+                val activeCol = activeColumnLocked()
+                if (activeCol != null) {
+                    val minRow = activeCol.firstRow.toDouble()
+                    val maxRow = (activeCol.firstRow + activeCol.count - 1).toDouble()
+                    if (active.rowAxis.motion.value <= minRow) {
+                        active.rowAxis.motion.value = minRow
+                        active.rowAxis.motion.velocity = 0.0
+                        active.rowAxis.target = minRow
+                        active.rowAxis.phase = MomentumPhase.Idle
+                    } else if (active.rowAxis.motion.value >= maxRow) {
+                        active.rowAxis.motion.value = maxRow
+                        active.rowAxis.motion.velocity = 0.0
+                        active.rowAxis.target = maxRow
+                        active.rowAxis.phase = MomentumPhase.Idle
+                    } else if (active.rowAxis.phase == MomentumPhase.Snapping) {
+                        active.rowAxis.target = active.rowAxis.target.coerceIn(minRow, maxRow)
+                    }
+                }
+            }
             navigatePlaneLocked(active.laneAxis.motion.value, active.rowAxis.motion.value)
             lastInteraction = simTimeSec
         }
@@ -2214,6 +2351,11 @@ class OpticalSceneController {
         for (cell in cells) {
             if (cell == actorCell || cell in returningCells) continue
             val column = columnAtLaneLocked(cell.lane) ?: continue
+            if (!overviewTarget && !trackLoopEnabledState && cell.lane == actorLane &&
+                (cell.row < column.firstRow || cell.row >= column.firstRow + column.count)
+            ) {
+                continue
+            }
             val position = Vec3(
                 ((cell.lane - 2) * LANE_PITCH - trackX).toFloat(),
                 (-4.6 + fieldHeight(cell.row.toDouble(), cell.lane.toDouble()) +
@@ -2598,9 +2740,29 @@ class OpticalSceneController {
         else -> columns.values.elementAtOrNull(wrapIndex(lane, columns.size))
     }
 
+    private fun rowIndexForColumnLocked(row: Int, column: Column): Int =
+        if (trackLoopEnabledState) {
+            wrapIndex(row - column.firstRow, column.count)
+        } else {
+            (row - column.firstRow).coerceIn(0, column.count - 1)
+        }
+
+    private fun reanchorColumnsForClampedLocked() {
+        for (column in columns.values) {
+            val sel = wrapIndex(column.focusRow - column.firstRow, column.count)
+            column.firstRow = column.focusRow - sel
+        }
+        val active = activeColumnLocked()
+        if (active != null) {
+            val sel = wrapIndex(actorRow - active.firstRow, active.count)
+            active.firstRow = actorRow - sel
+            active.focusRow = actorRow
+        }
+    }
+
     private fun selectedIndexLocked(): Int {
         val column = activeColumnLocked() ?: return 0
-        return wrapIndex(actorRow - column.firstRow, column.count)
+        return rowIndexForColumnLocked(actorRow, column)
     }
 
     private fun coverIdOf(column: Column, trackIndex: Int): Int = column.id * 10000 + trackIndex
@@ -2625,6 +2787,8 @@ class OpticalSceneController {
         captured = false
         browsing = false
         inspecting = false
+        detailSwipeActive = false
+        detailSwipeTriggered = false
         holding = false
         dragTrackActive = false
         overviewDragActive = false
@@ -2651,6 +2815,20 @@ class OpticalSceneController {
         lastInteraction = simTimeSec
         dragTrackLane = startTrackLane + drag.valueLane * LANE_PITCH
         dragTrackRow = startTrackRow - drag.valueRow * ROW_PITCH
+        if (!trackLoopEnabledState) {
+            val activeCol = activeColumnLocked()
+            if (activeCol != null) {
+                val rawRow = (-dragTrackRow - 2.17) / ROW_PITCH + 15.5
+                val minRow = activeCol.firstRow.toDouble()
+                val maxRow = (activeCol.firstRow + activeCol.count - 1).toDouble()
+                val boundedRow = when {
+                    rawRow < minRow -> minRow - (1.0 - exp(-(minRow - rawRow) * 1.2)) * 0.55
+                    rawRow > maxRow -> maxRow + (1.0 - exp(-(rawRow - maxRow) * 1.2)) * 0.55
+                    else -> rawRow
+                }
+                dragTrackRow = -2.17 - (boundedRow - 15.5) * ROW_PITCH
+            }
+        }
         dragTrackActive = true
         val laneTravel = (dragTrackLane - columnCamera.value) / LANE_PITCH
         val rowTravel = (rail.value - dragTrackRow) / ROW_PITCH
@@ -2676,7 +2854,13 @@ class OpticalSceneController {
         val steps = min(MAX_NAVIGATE_STEPS, max(abs(goalLane - fromLane), abs(goalRow - fromRow)))
         for (index in 1..steps) {
             val cellLane = floor(fromLane + (goalLane - fromLane).toDouble() * index / steps + 0.5).toInt()
-            val cellRow = floor(fromRow + (goalRow - fromRow).toDouble() * index / steps + 0.5).toInt()
+            var cellRow = floor(fromRow + (goalRow - fromRow).toDouble() * index / steps + 0.5).toInt()
+            if (!trackLoopEnabledState && cellLane == actorLane) {
+                val activeCol = activeColumnLocked()
+                if (activeCol != null) {
+                    cellRow = cellRow.coerceIn(activeCol.firstRow, activeCol.firstRow + activeCol.count - 1)
+                }
+            }
             if (cellLane != actorLane || cellRow != actorRow) {
                 selectCellLocked(CellCoord(cellLane, cellRow), notify = true)
             }
@@ -2685,7 +2869,19 @@ class OpticalSceneController {
 
     /** NativeScene::selectCell：复制旧主体为归位卡片、接管同格归位状态、发出脉冲。 */
     private fun selectCellLocked(cell: CellCoord, notify: Boolean) {
-        val changed = cell.lane != actorLane || cell.row != actorRow
+        val destCol = columnAtLaneLocked(cell.lane)
+        var effectiveRow = cell.row
+        if (!trackLoopEnabledState && destCol != null) {
+            if (destCol.key != activeKey) {
+                val sel = (destCol.focusRow - destCol.firstRow).coerceIn(0, destCol.count - 1)
+                destCol.firstRow = cell.row - sel
+                destCol.focusRow = cell.row
+            } else {
+                effectiveRow = cell.row.coerceIn(destCol.firstRow, destCol.firstRow + destCol.count - 1)
+            }
+        }
+        val effectiveCell = CellCoord(cell.lane, effectiveRow)
+        val changed = effectiveCell.lane != actorLane || effectiveCell.row != actorRow
         if (changed && actorLift.value > 0.0001) {
             // 同一格只留一份归位：去掉旧格已有的副本，再追加本次副本
             returning.removeAll { it.cell.lane == actorLane && it.cell.row == actorRow }
@@ -2703,19 +2899,19 @@ class OpticalSceneController {
             while (returning.size > MAX_RETURNING) returning.removeAt(0)
             actorLift.reset(0.0)
         }
-        actorLane = cell.lane
-        actorRow = cell.row
-        val column = columnAtLaneLocked(cell.lane)
+        actorLane = effectiveCell.lane
+        actorRow = effectiveCell.row
+        val column = columnAtLaneLocked(effectiveCell.lane)
         if (column != null) {
             activeKey = column.key
-            column.focusRow = cell.row
+            column.focusRow = effectiveCell.row
         }
         if (!changed) return
         lastInteraction = simTimeSec
         decryption.select()
         actorRotation = 0.0
         actorReturnY = null
-        val resumedIndex = returning.indexOfFirst { it.cell == cell }
+        val resumedIndex = returning.indexOfFirst { it.cell == effectiveCell }
         if (resumedIndex >= 0) {
             // 反向选中尚在归位的卡片：继续其真实抬升与角度
             val resumed = returning.removeAt(resumedIndex)
@@ -2726,7 +2922,7 @@ class OpticalSceneController {
             decryption.select(resumed.clarity)
         }
         if (targetDetailMode) decryption.enter(false)
-        pulseLocked(cell)
+        pulseLocked(effectiveCell)
         targetRotation = 0.0
         if (notify) pendingCellChange = activeKey to selectedIndexLocked()
     }

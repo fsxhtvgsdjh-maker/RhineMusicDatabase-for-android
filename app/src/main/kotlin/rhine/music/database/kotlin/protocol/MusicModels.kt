@@ -12,6 +12,14 @@ enum class MusicPlatform(val id: String, val displayName: String, val supportsLo
     LOCAL("local", "本地音乐", false),
     ;
 
+    /** 是否支持账号「收藏专辑」（对齐 Rhine-Plugin-Market 各插件 manifest capabilities.likedAlbums）。 */
+    val supportsCollectedAlbums: Boolean
+        get() = this == NETEASE || this == QQ || this == BODIAN
+
+    /** 每日推荐栏在各平台下的标准名称。 */
+    val dailyLabel: String
+        get() = if (this == QQ) "每日 30 首" else "每日推荐"
+
     companion object {
         fun fromId(id: String?): MusicPlatform = entries.firstOrNull { it.id == id } ?: NETEASE
     }
@@ -154,8 +162,9 @@ enum class MotionMode(val id: String, val label: String) {
 }
 
 /**
- * 动画播放速度。倍率以现有实现速度为基准：2× 即现有动画速度，1× 为其一半。
- * scale 直接乘在动画时间步上（1f = 现有速度）。
+ * 动画播放速度。
+ * 原先的 2×（scale = 1.0f）现重定义为新的默认基准 1.0×，支持 0.25× ~ 4.0× 无级调节。
+ * 保留旧版枚举项仅用于迁移既有 SharedPreferences 字符串配置。
  */
 enum class AnimationSpeed(val id: String, val label: String, val scale: Float) {
     HALF("0.5x", "0.5×", 0.25f),
@@ -165,7 +174,39 @@ enum class AnimationSpeed(val id: String, val label: String, val scale: Float) {
     ;
 
     companion object {
+        const val MIN_SCALE: Float = 0.25f
+        const val MAX_SCALE: Float = 4.0f
+        const val STEP: Float = 0.05f
+        const val DEFAULT_ANIMATION_SPEED: Float = 1.0f
+        const val DEFAULT_CD_ROTATION_SPEED: Float = 0.5f
+
         fun fromId(id: String?): AnimationSpeed = entries.firstOrNull { it.id == id } ?: NORMAL
+
+        fun normalize(scale: Float): Float {
+            if (!scale.isFinite()) return DEFAULT_ANIMATION_SPEED
+            val clamped = scale.coerceIn(MIN_SCALE, MAX_SCALE)
+            return (Math.round(clamped / STEP) * STEP).coerceIn(MIN_SCALE, MAX_SCALE)
+        }
+
+        fun fromFraction(fraction: Float): Float =
+            normalize(MIN_SCALE + fraction.coerceIn(0f, 1f) * (MAX_SCALE - MIN_SCALE))
+
+        fun toFraction(scale: Float): Float =
+            ((scale.coerceIn(MIN_SCALE, MAX_SCALE) - MIN_SCALE) / (MAX_SCALE - MIN_SCALE)).coerceIn(0f, 1f)
+
+        fun formatLabel(scale: Float): String {
+            val v = normalize(scale)
+            val hundredths = Math.round(v * 100f)
+            return if (hundredths % 10 == 0) "%.1f×".format(v) else "%.2f×".format(v)
+        }
+
+        fun parseLegacyOrFloat(raw: String?, fallback: Float): Float {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty()) return normalize(fallback)
+            entries.firstOrNull { it.id == trimmed }?.let { return normalize(it.scale) }
+            val numeric = trimmed.replace("×", "").replace("x", "", ignoreCase = true).toFloatOrNull()
+            return if (numeric != null) normalize(numeric) else normalize(fallback)
+        }
     }
 }
 

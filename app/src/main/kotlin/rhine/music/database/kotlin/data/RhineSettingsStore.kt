@@ -74,6 +74,8 @@ data class RhineAppSettings(
     /** 进入歌单/专辑目录时自动打开「选择专辑」俯瞰（默认关闭，避免发现页切换标签时意外跳出 3D 俯瞰）。 */
     val autoCollectionOverview: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    /** 资料库歌曲滑动边界：true = 首尾循环，false = 滑到底停住。 */
+    val archiveTrackLoop: Boolean = true,
     /** 归档 3D 场景主题（莱茵 / 透明）；与 themeMode 相互独立。 */
     val archiveTheme: ArchiveTheme = ArchiveTheme.RHINE,
     /** 透明主题 CD 盒透明度（百分比）：数值越高盒体越通透，60 为默认观感。 */
@@ -98,8 +100,8 @@ data class RhineAppSettings(
     val fsrSharpnessPercent: Int = 50,
     val cdDetailScope: CdDetailScope = CdDetailScope.EXTENDED,
     val motionMode: MotionMode = MotionMode.FULL,
-    val animationSpeed: AnimationSpeed = AnimationSpeed.FASTEST,
-    val cdRotationSpeed: AnimationSpeed = AnimationSpeed.NORMAL,
+    val animationSpeed: Float = AnimationSpeed.DEFAULT_ANIMATION_SPEED,
+    val cdRotationSpeed: Float = AnimationSpeed.DEFAULT_CD_ROTATION_SPEED,
     val discRotation: Boolean = true,
     val showPerformanceHud: Boolean = false,
     /** 渲染剖析：每段绘制后 glFinish 计时并输出到 logcat（会拖慢帧率，仅测量用）。 */
@@ -208,6 +210,7 @@ class RhineSettingsStore(context: Context) {
             lane3Mode = ArchiveLane3Mode.fromId(prefs.getString(KEY_LANE3, ArchiveLane3Mode.RADAR.id)),
             showAlbumsTab = prefs.getBoolean(KEY_SHOW_ALBUMS, true),
             autoCollectionOverview = prefs.getBoolean(KEY_AUTO_COLLECTION_OVERVIEW, false),
+            archiveTrackLoop = prefs.getBoolean(KEY_ARCHIVE_TRACK_LOOP, true),
             // 旧版只存了「显示 / 隐藏」布尔值，首次读取时迁移到三态。
             searchSlotMode = prefs.getString(KEY_SEARCH_SLOT_MODE, null)?.let { ArchiveSearchSlotMode.fromId(it) }
                 ?: if (prefs.getBoolean(KEY_SHOW_SEARCH, true)) {
@@ -234,8 +237,22 @@ class RhineSettingsStore(context: Context) {
             fsrSharpnessPercent = prefs.getInt(KEY_FSR_SHARPNESS, 50).coerceIn(0, 100),
             cdDetailScope = CdDetailScope.fromId(prefs.getString(KEY_CD_DETAIL_SCOPE, CdDetailScope.EXTENDED.id)),
             motionMode = MotionMode.fromId(prefs.getString(KEY_MOTION_MODE, MotionMode.FULL.id)),
-            animationSpeed = AnimationSpeed.fromId(prefs.getString(KEY_ANIMATION_SPEED, AnimationSpeed.FASTEST.id)),
-            cdRotationSpeed = AnimationSpeed.fromId(prefs.getString(KEY_CD_ROTATION_SPEED, AnimationSpeed.NORMAL.id)),
+            animationSpeed = if (prefs.contains(KEY_ANIMATION_SPEED_SCALE)) {
+                AnimationSpeed.normalize(prefs.getFloat(KEY_ANIMATION_SPEED_SCALE, AnimationSpeed.DEFAULT_ANIMATION_SPEED))
+            } else {
+                AnimationSpeed.parseLegacyOrFloat(
+                    prefs.getString(KEY_ANIMATION_SPEED, null),
+                    AnimationSpeed.DEFAULT_ANIMATION_SPEED,
+                )
+            },
+            cdRotationSpeed = if (prefs.contains(KEY_CD_ROTATION_SPEED_SCALE)) {
+                AnimationSpeed.normalize(prefs.getFloat(KEY_CD_ROTATION_SPEED_SCALE, AnimationSpeed.DEFAULT_CD_ROTATION_SPEED))
+            } else {
+                AnimationSpeed.parseLegacyOrFloat(
+                    prefs.getString(KEY_CD_ROTATION_SPEED, null),
+                    AnimationSpeed.DEFAULT_CD_ROTATION_SPEED,
+                )
+            },
             discRotation = prefs.getBoolean(KEY_DISC_ROTATION, true),
             showPerformanceHud = prefs.getBoolean(KEY_PERFORMANCE_HUD, false),
             renderProfiling = prefs.getBoolean(KEY_RENDER_PROFILING, false),
@@ -319,6 +336,7 @@ class RhineSettingsStore(context: Context) {
             .putString(KEY_LANE3, settings.lane3Mode.id)
             .putBoolean(KEY_SHOW_ALBUMS, settings.showAlbumsTab)
             .putBoolean(KEY_AUTO_COLLECTION_OVERVIEW, settings.autoCollectionOverview)
+            .putBoolean(KEY_ARCHIVE_TRACK_LOOP, settings.archiveTrackLoop)
             .putString(KEY_SEARCH_SLOT_MODE, settings.searchSlotMode.id)
             .putString(KEY_THEME_MODE, settings.themeMode.id)
             .putString(KEY_ARCHIVE_THEME, settings.archiveTheme.id)
@@ -337,8 +355,8 @@ class RhineSettingsStore(context: Context) {
             .putInt(KEY_FSR_SHARPNESS, settings.fsrSharpnessPercent)
             .putString(KEY_CD_DETAIL_SCOPE, settings.cdDetailScope.id)
             .putString(KEY_MOTION_MODE, settings.motionMode.id)
-            .putString(KEY_ANIMATION_SPEED, settings.animationSpeed.id)
-            .putString(KEY_CD_ROTATION_SPEED, settings.cdRotationSpeed.id)
+            .putFloat(KEY_ANIMATION_SPEED_SCALE, AnimationSpeed.normalize(settings.animationSpeed))
+            .putFloat(KEY_CD_ROTATION_SPEED_SCALE, AnimationSpeed.normalize(settings.cdRotationSpeed))
             .putBoolean(KEY_DISC_ROTATION, settings.discRotation)
             .putBoolean(KEY_PERFORMANCE_HUD, settings.showPerformanceHud)
             .putBoolean(KEY_RENDER_PROFILING, settings.renderProfiling)
@@ -432,13 +450,16 @@ class RhineSettingsStore(context: Context) {
         private const val KEY_DYNAMIC_RESOLUTION = "dynamic_resolution"
         private const val KEY_DYNAMIC_RESOLUTION_PERCENT = "dynamic_resolution_percent"
         private const val KEY_AUTO_COLLECTION_OVERVIEW = "auto_collection_overview"
+        private const val KEY_ARCHIVE_TRACK_LOOP = "archive_track_loop"
         private const val KEY_AA_MODE = "aa_mode"
         private const val KEY_AA_SCALE = "aa_scale_percent"
         private const val KEY_FSR_SHARPNESS = "fsr_sharpness_percent"
         private const val KEY_CD_DETAIL_SCOPE = "cd_detail_scope"
         private const val KEY_MOTION_MODE = "motion_mode"
         private const val KEY_ANIMATION_SPEED = "animation_speed"
+        private const val KEY_ANIMATION_SPEED_SCALE = "animation_speed_scale"
         private const val KEY_CD_ROTATION_SPEED = "cd_rotation_speed"
+        private const val KEY_CD_ROTATION_SPEED_SCALE = "cd_rotation_speed_scale"
         private const val KEY_DISC_ROTATION = "disc_rotation"
         private const val KEY_PERFORMANCE_HUD = "performance_hud"
         private const val KEY_RENDER_PROFILING = "render_profiling"

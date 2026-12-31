@@ -39,9 +39,11 @@ class SirenApiClient(
     private val origin = "https://monster-siren.hypergryph.com"
     private val albumMap = mutableMapOf<String, Pair<String, String>>() // albumCid -> (name, coverUrl)
 
-    /** 已拉取的曲目目录（懒加载，避免每次搜索都打网络）。 */
+    /** 已拉取的曲目目录与专辑目录（懒加载，避免每次搜索/打开都打网络）。 */
     @Volatile
     private var cachedCatalog: List<MusicTrack> = emptyList()
+    @Volatile
+    private var cachedAlbums: List<MusicAlbum> = emptyList()
 
     private data class Cached<T>(val at: Long, val value: T)
 
@@ -71,13 +73,35 @@ class SirenApiClient(
     suspend fun fetchCatalog(): List<SirenTrack> = withContext(Dispatchers.IO) {
         val albumsBody = getJson("$origin/api/albums")
         val albums = albumsBody.getJSONArray("data")
+        val albumList = ArrayList<MusicAlbum>(albums.length())
         synchronized(albumMap) {
             albumMap.clear()
             for (i in 0 until albums.length()) {
                 val a = albums.getJSONObject(i)
-                albumMap[a.optString("cid")] = a.optString("name") to a.optString("coverUrl")
+                val cid = a.optString("cid")
+                val name = a.optString("name")
+                val cover = a.optString("coverUrl")
+                albumMap[cid] = name to cover
+                if (cid.isNotBlank()) {
+                    val artistesArr = a.optJSONArray("artistes")
+                    val artistText = if (artistesArr != null && artistesArr.length() > 0) {
+                        (0 until artistesArr.length()).mapNotNull {
+                            artistesArr.optString(it).takeIf { s -> s.isNotBlank() }
+                        }.joinToString(" / ")
+                    } else {
+                        "塞壬唱片-MSR"
+                    }
+                    albumList += MusicAlbum(
+                        id = cid,
+                        title = name.ifBlank { "未知专辑" },
+                        artist = artistText.ifBlank { "塞壬唱片-MSR" },
+                        coverUrl = cover,
+                        platform = MusicPlatform.SIREN,
+                    )
+                }
             }
         }
+        cachedAlbums = albumList
 
         val songsBody = getJson("$origin/api/songs")
         val list = songsBody.getJSONObject("data").getJSONArray("list")
@@ -115,7 +139,17 @@ class SirenApiClient(
             )
         }
         cachedCatalog = tracks
+        val countsByAlbum = tracks.groupingBy { it.albumId }.eachCount()
+        cachedAlbums = cachedAlbums.map { al -> al.copy(trackCount = countsByAlbum[al.id] ?: al.trackCount) }
         return tracks
+    }
+
+    /** 获取塞壬唱片全部专辑（若未缓存先拉取完整目录）。 */
+    suspend fun fetchAlbums(): List<MusicAlbum> = withContext(Dispatchers.IO) {
+        if (cachedAlbums.isEmpty() || cachedCatalog.isEmpty()) {
+            runCatching { fetchMusicCatalog() }
+        }
+        cachedAlbums
     }
 
     /**
@@ -148,10 +182,13 @@ class SirenApiClient(
     }
 
     /**
-     * 塞壬无专辑目录接口，返回空列表。
+     * 塞壬专辑内的全部曲目（从已缓存或刚拉取的完整目录按 albumCid 过滤）。
      */
     override suspend fun fetchAlbumTracks(albumId: String): List<MusicTrack> = withContext(Dispatchers.IO) {
-        emptyList()
+        val id = albumId.trim()
+        if (id.isEmpty()) return@withContext emptyList()
+        val catalog = cachedCatalog.ifEmpty { runCatching { fetchMusicCatalog() }.getOrDefault(emptyList()) }
+        catalog.filter { it.albumId == id }
     }
 
     /**

@@ -217,13 +217,114 @@ class OpticalSceneControllerTest {
     }
 
     @Test
-    fun animationSpeedEnumAnchorsCurrentSpeedAtTwoX() {
-        assertEquals(AnimationSpeed.FASTEST, RhineAppSettings().animationSpeed)
-        assertEquals(AnimationSpeed.NORMAL, RhineAppSettings().cdRotationSpeed)
-        assertEquals(1f, AnimationSpeed.FASTEST.scale, 1e-6f)
-        assertEquals(0.5f, AnimationSpeed.NORMAL.scale, 1e-6f)
+    fun animationSpeedEnumAnchorsCurrentSpeedAtOneXWithFourXMax() {
+        assertEquals(1.0f, RhineAppSettings().animationSpeed, 1e-6f)
+        assertEquals(0.5f, RhineAppSettings().cdRotationSpeed, 1e-6f)
+        assertEquals(4.0f, AnimationSpeed.MAX_SCALE, 1e-6f)
+        assertEquals(4.0f, AnimationSpeed.fromFraction(1f), 1e-6f)
+        assertEquals(0.25f, AnimationSpeed.fromFraction(0f), 1e-6f)
+        assertEquals("1.0×", AnimationSpeed.formatLabel(1.0f))
+        assertEquals("1.25×", AnimationSpeed.formatLabel(1.25f))
+        assertEquals(1.0f, AnimationSpeed.parseLegacyOrFloat("2x", 0.5f), 1e-6f)
+        assertEquals(0.5f, AnimationSpeed.parseLegacyOrFloat("1x", 1.0f), 1e-6f)
         assertEquals(AnimationSpeed.NORMAL, AnimationSpeed.fromId("unknown"))
         assertEquals(AnimationSpeed.FASTEST, AnimationSpeed.fromId("2x"))
+    }
+
+    @Test
+    fun trackLoopDisabledClampsStepAndDragAndHidesOutOfBoundsActiveCards() {
+        val controller = controllerWith("a" to 10)
+        controller.trackLoopEnabled = false
+        controller.settleEntry()
+        val events = mutableListOf<Pair<String, Int>>()
+        controller.onCellChanged = { key, idx -> events += key to idx }
+        controller.stepTrack(-5)
+        assertEquals(0, controller.selectedTrackIndex)
+        assertTrue("首项再往上应停住且不回调", events.isEmpty())
+
+        controller.stepTrack(100)
+        assertEquals(9, controller.selectedTrackIndex)
+        controller.fastForwardForTest(1.5)
+        val basis = controller.dragBasisForTest()
+        controller.onPointerDown(720f, 1280f)
+        controller.onPointerMove(720f + basis[2] * 20f, 1280f + basis[3] * 20f)
+        controller.onPointerUp(720f + basis[2] * 20f, 1280f + basis[3] * 20f, cancelled = false)
+        controller.fastForwardForTest(1.5)
+        assertEquals(9, controller.selectedTrackIndex)
+
+        val frame = controller.stepAndBuildFrame(1440, 2560)
+        val activeLaneCards = frame.heroActors.filter { it.cell.lane == 0 }
+        assertTrue(
+            "停住模式下当前栏不应出现越界循环卡片",
+            activeLaneCards.all { it.cell.row in OpticalSceneController.FIRST_ROW..(OpticalSceneController.FIRST_ROW + 9) },
+        )
+
+        // 先切回循环并滚到越界位置，再关回停住应保持选中曲目索引不变
+        controller.trackLoopEnabled = true
+        controller.stepTrack(5)
+        val beforeClamp = controller.selectedTrackIndex
+        controller.trackLoopEnabled = false
+        assertEquals(beforeClamp, controller.selectedTrackIndex)
+    }
+
+    @Test
+    fun snapCameraToSelectionUnblocksDetailPopOutImmediately() {
+        val controller = controllerWith("a" to 30)
+        controller.settleEntry()
+        val restY = controller.stepAndBuildFrame(1440, 2560).heroActors.first { it.isSelected }.model.m[13]
+        controller.selectTrack(20)
+        controller.targetDetailMode = true
+        controller.snapCameraToSelection()
+        controller.fastForwardForTest(0.6)
+        val raised = controller.stepAndBuildFrame(1440, 2560)
+        assertTrue("立即对齐后 CD 应开始抬起", raised.heroActors.first { it.isSelected }.model.m[13] > restY)
+        assertTrue("详情过渡进度应推进", controller.detailVisualProgress > 0f)
+    }
+
+    @Test
+    fun occludedReturnsFalseWhenOpeningDetailFromNonArchiveTab() {
+        assertTrue(
+            isArchiveSceneOccluded(
+                wideNow = false,
+                isGlassTheme = false,
+                activeNavTab = MainNavTab.DISCOVER,
+                showInitOverlay = false,
+                showQueue = false,
+                showLyricsPage = false,
+                showCachedPage = false,
+                showComments = false,
+                showPlaylistManager = false,
+                hasPlaylistPicker = false,
+                hasArtistOverlay = false,
+                hasAlbumOverlay = false,
+                showPlatformPicker = false,
+                showLoginOverlay = false,
+                collectionOverviewActive = false,
+                detailUiProgress = 0f,
+                isDetail = false,
+            ),
+        )
+        assertFalse(
+            isArchiveSceneOccluded(
+                wideNow = false,
+                isGlassTheme = false,
+                activeNavTab = MainNavTab.DISCOVER,
+                showInitOverlay = false,
+                showQueue = false,
+                showLyricsPage = false,
+                showCachedPage = false,
+                showComments = false,
+                showPlaylistManager = false,
+                hasPlaylistPicker = false,
+                hasArtistOverlay = false,
+                hasAlbumOverlay = false,
+                showPlatformPicker = false,
+                showLoginOverlay = false,
+                collectionOverviewActive = false,
+                detailUiProgress = 0f,
+                isDetail = true,
+            ),
+        )
     }
 
     private fun OpticalSceneController.selectedActorZ(): Float =
@@ -500,6 +601,57 @@ class OpticalSceneControllerTest {
         }
         assertFalse("暂停状态下等待 2.5s 呼吸冷却期时不应提前停帧死锁", stoppedEarly)
         assertTrue("暂停静止 3s~6s 后 CD 应自动恢复呼吸跃动（span=${maxY - minY}）", maxY - minY > 0.05f)
+    }
+
+    @Test
+    fun skipBootInLightThemeHasNoDarkCdFrames() {
+        val controller = OpticalSceneController().apply { setThemeDark(false, immediate = true) }
+        controller.syncColumns(listOf(SceneColumnSpec("a", "a", 30)), "a")
+        controller.startBoot(BootAnimationStyle.FULL)
+        controller.fastForwardForTest(1.0)
+        controller.skipBoot()
+        for (dt in listOf(0.02, 0.1, 0.3, 0.6)) {
+            controller.advanceForTest(dt, dt)
+            val frame = controller.stepAndBuildFrame(1216, 2688)
+            assertEquals("浅色跳过开屏后背景主题应立即为 0", 0f, frame.theme, 1e-5f)
+            for (i in 0 until frame.rackInstances.instanceCount) {
+                assertEquals(
+                    "浅色跳过开屏后机架 CD #$i 不应出现黑/暗过渡",
+                    0f,
+                    frame.rackInstances.states[i * 4 + 2],
+                    1e-5f,
+                )
+            }
+            for (actor in frame.heroActors) {
+                assertEquals("浅色跳过开屏后前景 CD 不应出现黑/暗过渡", 0f, actor.theme, 1e-5f)
+            }
+        }
+    }
+
+    @Test
+    fun detailSwipeUpTriggersLyricsCallbackAndHorizontalDragStillRotates() {
+        val controller = controllerWith("a" to 30)
+        controller.settleEntry()
+        controller.targetDetailMode = true
+        controller.fastForwardForTest(3.0)
+        controller.stepAndBuildFrame(1216, 2688)
+
+        var swipeCount = 0
+        controller.onDetailSwipeUp = { swipeCount++ }
+
+        // 横向拖拽应旋转 CD，不触发上滑歌词
+        controller.onPointerDown(608f, 900f)
+        controller.onPointerMove(768f, 910f)
+        controller.onPointerUp(768f, 910f, cancelled = false)
+        controller.stepAndBuildFrame(1216, 2688)
+        assertEquals("横向拖拽不应触发上滑进歌词", 0, swipeCount)
+
+        // 垂直上滑应触发一次回调且不再维持旋转目标
+        controller.onPointerDown(608f, 1000f)
+        controller.onPointerMove(618f, 740f)
+        controller.onPointerMove(620f, 680f)
+        controller.onPointerUp(620f, 680f, cancelled = false)
+        assertEquals("垂直上滑应触发一次歌词回调", 1, swipeCount)
     }
 
     @Test
