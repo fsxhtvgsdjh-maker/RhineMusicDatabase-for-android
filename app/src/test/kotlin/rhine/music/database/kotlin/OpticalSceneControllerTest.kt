@@ -796,4 +796,29 @@ class OpticalSceneControllerTest {
         assertTrue(occluded(hasArtistOverlay = true))
         assertTrue(occluded(hasAlbumOverlay = true))
     }
+
+    @Test
+    fun syncColumnsRealignsActorLaneAndCoverIdWhenNewColumnsInsertedBeforeActiveKey() {
+        val controller = OpticalSceneController()
+        // 初始只有 "session" 一栏（actorLane 位于 0）。
+        val initialSpecs = listOf(SceneColumnSpec("session", "上次播放", 10))
+        controller.syncColumns(initialSpecs, "session")
+        controller.selectTrack(3)
+        controller.settleEntry()
+        val expectedCoverId = controller.coverId("session", 3)
+        assertTrue("初始 session 封面 id 应有效", expectedCoverId >= 0)
+
+        // 冷启动数据就绪：在 "session" 之前插入新栏，同时 activeColumnKey 仍是 "session"。
+        val expandedSpecs = listOf(
+            SceneColumnSpec("liked", "喜欢", 10),
+            SceneColumnSpec("daily", "每日推荐", 10),
+            SceneColumnSpec("session", "上次播放", 10),
+        )
+        controller.syncColumns(expandedSpecs, "session")
+        val snap = controller.stepAndBuildFrame(1216, 2688)
+        val selectedActor = snap.heroActors.first { it.isSelected }
+        assertEquals("主 CD 应仍指向 session 栏对应曲目的 coverId", expectedCoverId, selectedActor.coverId)
+        val wrappedLane = ((selectedActor.cell.lane % expandedSpecs.size) + expandedSpecs.size) % expandedSpecs.size
+        assertEquals("主 CD 应映射到重排后的 session 栏（取模 3 等于 2，实际循环副本 lane=${selectedActor.cell.lane}）", 2, wrappedLane)
+    }
 }

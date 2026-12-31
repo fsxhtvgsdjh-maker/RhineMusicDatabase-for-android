@@ -12,6 +12,7 @@ import rhine.music.database.kotlin.protocol.MusicTrack
 import rhine.music.database.kotlin.protocol.NeteaseApiClient
 import rhine.music.database.kotlin.protocol.QqMusicApiClient
 import rhine.music.database.kotlin.protocol.SirenApiClient
+import rhine.music.database.kotlin.protocol.isPlayableAudioContentType
 
 class ProtocolAuditAndPaginationTest {
     @Test
@@ -187,5 +188,17 @@ class ProtocolAuditAndPaginationTest {
         assertEquals((11..20).map(Int::toString), page2.map { it.id })
         assertEquals((21..25).map(Int::toString), page3.map { it.id })
         assertTrue(page4.isEmpty())
+    }
+
+    @Test
+    fun neteasePlayableAudioContentTypeRejectsHtmlAndAcceptsAudio() {
+        assertTrue(isPlayableAudioContentType("audio/mpeg"))
+        assertTrue(isPlayableAudioContentType("audio/mp4; codecs=\"mp4a.40.2\""))
+        assertTrue(isPlayableAudioContentType("application/ogg"))
+        assertTrue(isPlayableAudioContentType("application/octet-stream"))
+        assertFalse(isPlayableAudioContentType("text/html; charset=utf-8"))
+        assertFalse(isPlayableAudioContentType("application/json"))
+        assertFalse(isPlayableAudioContentType(""))
+        assertFalse(isPlayableAudioContentType(null))
     }
 }

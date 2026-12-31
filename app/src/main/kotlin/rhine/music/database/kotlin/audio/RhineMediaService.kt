@@ -121,18 +121,18 @@ class RhineMediaService : MediaSessionService() {
          * 走服务侧而不是界面侧媒体控制器：控制器的曲目数与播放意图是异步同步的，
          * 界面刚连上时常常还读不到真实状态。返回是否真的下了暂停。
          */
-        fun pauseLegacyPlayback(uiDestroyedAtMs: Long): Boolean {
+        fun pauseLegacyPlayback(uiDestroyedAtMs: Long, uiCreatedAtMs: Long = 0L): Boolean {
             val service = activeService
             val player = service?.mediaSession?.player
             val playing = player?.let { runCatching { it.mediaItemCount > 0 && it.playWhenReady }.getOrDefault(false) } ?: false
             Log.i(
                 "RhineStartup",
                 "legacyPlayback service=${service != null} player=${player != null} playing=$playing " +
-                    "playReadyAt=$lastPlayReadyAtMs uiDestroyedAt=$uiDestroyedAtMs",
+                    "playReadyAt=$lastPlayReadyAtMs uiDestroyedAt=$uiDestroyedAtMs uiCreatedAt=$uiCreatedAtMs",
             )
             if (service == null || player == null) return false
             if (!playing) return false
-            if (lastPlayReadyAtMs !in 1..uiDestroyedAtMs) return false
+            if (!shouldPauseLegacyPlayback(lastPlayReadyAtMs, uiDestroyedAtMs, uiCreatedAtMs)) return false
             mainHandler.post {
                 fadeProcessor.triggerFadeOut(160L)
                 mainHandler.postDelayed({
@@ -1073,4 +1073,19 @@ class RhineMediaService : MediaSessionService() {
             if (callback != null) callback.invoke() else super.seekToPreviousMediaItem()
         }
     }
+}
+
+/**
+ * 判定服务内是否还留着「上次界面关闭/被杀前就在播」的遗留播放，供冷启动时暂停使用（顶层纯函数以便 JVM 单测）。
+ * - 正常销毁：仅当起播早于 [uiDestroyedAtMs] 时暂停，保留用户在通知栏新起的播放；
+ * - 进程被系统/强停直接终止（[uiDestroyedAtMs] 为 0）：早于本次界面创建时刻 [uiCreatedAtMs] 的播放视为遗留。
+ */
+internal fun shouldPauseLegacyPlayback(
+    lastPlayReadyAtMs: Long,
+    uiDestroyedAtMs: Long,
+    uiCreatedAtMs: Long,
+): Boolean {
+    if (lastPlayReadyAtMs <= 0L) return false
+    if (uiDestroyedAtMs > 0L) return lastPlayReadyAtMs <= uiDestroyedAtMs
+    return uiCreatedAtMs > 0L && lastPlayReadyAtMs <= uiCreatedAtMs
 }

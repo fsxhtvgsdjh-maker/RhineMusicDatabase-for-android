@@ -28,6 +28,8 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -298,6 +300,7 @@ fun BootOverlay(
             modifier = Modifier
                 .offset((buttonX * stageScale).dp, (buttonY * stageScale).dp)
                 .size((buttonWidth * stageScale).dp, (buttonHeight * stageScale).dp)
+                .semantics { contentDescription = "ENTER SYSTEM ↗" }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,

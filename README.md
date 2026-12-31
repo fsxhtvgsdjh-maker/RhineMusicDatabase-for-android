@@ -66,7 +66,7 @@ Android `V4.6` 实机截图（竖屏）：
 
 ## 下载与安装
 
-前往 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载最新的 `RMDKOTLIN-V4.8.apk` 侧载安装（已安装旧版亦可直接通过应用内检查更新）。
+前往 **[GitHub Releases](https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android/releases)** 下载最新的 `RMDKOTLIN-V5.0.apk` 侧载安装（已安装旧版亦可直接通过应用内检查更新）。
 
 - **系统要求**：Android 9.0（API 28）及以上、`arm64-v8a`、OpenGL ES 3.0+。
 - **音频后端**：Media3 / ExoPlayer 1.5.1 + `RhineDspAudioProcessor`；`RhineMediaService` 前台服务维护通知栏、锁屏元数据与音频焦点调度。
@@ -168,7 +168,7 @@ git clone https://github.com/fsxhtvgsdjh-maker/RhineMusicDatabase-for-android.gi
 cd RhineMusicDatabase-for-android
 
 export JAVA_HOME="<你的 JDK 21 路径>"
-./gradlew :app:testDebugUnitTest      # 单元测试（34 套件 / 250 项）
+./gradlew :app:testDebugUnitTest      # 单元测试（34 套件 / 262 项）
 ./gradlew :app:assembleRelease        # 正式签名包
 ```
 
@@ -187,7 +187,24 @@ Qt 实现收在 `legacy-qt/`，**当前布局下无法直接构建**：`CMakeLis
 
 完整逐版记录见 [HANDOVER.md](HANDOVER.md)。近期：
 
-### `V4.8`（当前发布版）
+### `V5.0`（当前发布版）
+
+- **播放队列删除 / 排序 / 插队修复**：
+  - 抽取 `commitEditedQueue()` 统一处理队列删除、拖动排序与插队；修复「当前歌单」栏启用时队列修改未切至可见队列栏及本地平台被拦截的问题，编辑内置栏位队列时清理旧歌单归属上下文，并支持立即落盘会话；4 处队列入口打开前自动对齐当前播放曲目。
+  - `QueueListBody` 改用 `rememberUpdatedState` 防止手势闭包捕获过期状态，放大 `×` 移除热区至 `36.dp × 36.dp` 并补齐无障碍描述。
+- **冷启动会话恢复 3D CD 封面与贴标同步**：
+  - `syncColumns` 在栏位增删/重排导致 `actorLane` 漂移时重新对齐并复位镜头，主体改用 `activeColumnLocked()`；GL 上下文重建前保留冷启动早期 `pendingLabels` 请求；会话恢复与 `alignArchiveToPlaying()` 同步推送贴标与封面。
+- **网易云不可播外链探测与替代音源重试**：
+  - 回退 `outer/url` 前通过 `GET` + `Range: bytes=0-0` 校验音频 MIME 并过滤 `/404`；`alternateSource` 跨平台回退覆盖重试路径，无可用流时明确提示错误并取消重试。
+- **冷启动遗留播放判定与体验细节**：
+  - 抽出 `shouldPauseLegacyPlayback()` 覆盖强停未走 `onDestroy` 的边界场景；`BootOverlay` 跳过按钮补齐 `contentDescription = "ENTER SYSTEM ↗"`，`BackHandler` 关闭开屏浮层时同步调用 `controller.skipBoot()`。
+- **安装包命名**：Release 安装包为 `RMDKOTLIN-V5.0.apk`，兼容旧版应用内直接升级。
+
+### `V4.9`
+
+- **全面缺陷治理与稳定性加固**：修复淡出暂停切歌竞态、`FadeAudioProcessor` 复位、`RhineAudioPlayer.release()` 回调清理与缓存导出资源释放；统一退出登录/切平台状态清理与搜索/歌单/歌手异步代际守卫；加固 `CredentialVault` 解密异常保护、`RhineSessionStore` 索引重映射与 `CachedSongsStore` 原子写入；补齐 `MineScreen` 滚动记忆、`DetailSheet` 拖动 seek 预览以及网易云歌单分页/塞壬切片与歌词解析修复。
+
+### `V4.8`
 
 - **多平台资料库与发现页全面适配**：
   - 针对 QQ 音乐（「每日 30 首 / 飙升榜 / 猜你喜欢 / 新歌速递 / 收藏专辑」）、酷狗音乐（隐藏不支持的收藏专辑）、波点音乐（「猜你想听 / 推荐歌单封面与收藏专辑」）、塞壬唱片（「全部曲目 / 全部专辑」）及本地音乐（「本地音乐 / 本地检索」）全面适配资料库与发现页标签，同步设置 04 平台文案。

@@ -1300,7 +1300,11 @@ class OpticalArchiveRenderer(
     private fun resetLabelTexturesForNewContext() {
         activeLabelTex = 0
         labelTexBySong.clear()
-        pendingLabels.clear()
+        // 保留上下文建好前刚入队的新标签请求，避免冷启动初期的 setActiveLabel / setLabelForId 被清空丢失。
+        val earlyRequests = ArrayList<LabelRequest>()
+        while (true) {
+            earlyRequests.add(pendingLabels.poll() ?: break)
+        }
         // 旧 GL 上下文里的封条曲名纹理句柄与缓存全部作废，由后续标签/封面请求重新生成。
         spineTexBySong.clear()
         spineKeyBySong.clear()
@@ -1310,6 +1314,7 @@ class OpticalArchiveRenderer(
         activeLabelContent?.let { content ->
             pendingLabels.add(LabelRequest(ACTIVE_LABEL_ID, content.title, content.artist, content.kind, content.id))
         }
+        earlyRequests.forEach { pendingLabels.add(it) }
     }
 
     private fun ensureOverview3dResources(): Boolean {

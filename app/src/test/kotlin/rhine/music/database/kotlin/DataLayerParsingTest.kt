@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import rhine.music.database.kotlin.audio.shouldPauseLegacyPlayback
 import rhine.music.database.kotlin.data.SessionTrack
 import rhine.music.database.kotlin.data.UpdateChecker
 import rhine.music.database.kotlin.data.decodePlaybackSessionJson
@@ -142,5 +143,17 @@ class DataLayerParsingTest {
         val session2 = decodePlaybackSessionJson(droppedSelected)
         assertEquals(1, session2?.index)
         assertEquals("20", session2?.tracks?.get(session2.index)?.id)
+    }
+
+    @Test
+    fun shouldPauseLegacyPlaybackHandlesCleanDestroyNotificationStartAndProcessKill() {
+        // 无起播记录：不暂停
+        org.junit.Assert.assertFalse(shouldPauseLegacyPlayback(0L, 1000L, 2000L))
+        // 正常销毁后重启：起播早于销毁时刻 -> 暂停；晚于销毁（通知栏新起播）-> 保留
+        assertTrue(shouldPauseLegacyPlayback(900L, 1000L, 2000L))
+        org.junit.Assert.assertFalse(shouldPauseLegacyPlayback(1500L, 1000L, 2000L))
+        // 进程强停未走 onDestroy（uiDestroyedAtMs == 0）：早于本次界面创建 -> 暂停；晚于 -> 保留
+        assertTrue(shouldPauseLegacyPlayback(1500L, 0L, 2000L))
+        org.junit.Assert.assertFalse(shouldPauseLegacyPlayback(2500L, 0L, 2000L))
     }
 }

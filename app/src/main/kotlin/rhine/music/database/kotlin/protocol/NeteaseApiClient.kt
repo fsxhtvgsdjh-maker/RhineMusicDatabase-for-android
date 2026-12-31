@@ -1179,8 +1179,28 @@ class NeteaseApiClient(
             }
 
             if (streamUrl.isBlank()) {
-                streamUrl = "https://music.163.com/song/media/outer/url?id=${track.id}.mp3"
-                tag = "OUTER MP3"
+                val outerUrl = "https://music.163.com/song/media/outer/url?id=${track.id}.mp3"
+                val playable = runCatching {
+                    val probeReq = Request.Builder()
+                        .url(outerUrl)
+                        .header("User-Agent", webUa)
+                        .header("Range", "bytes=0-0")
+                        .get()
+                        .build()
+                    client.newCall(probeReq).execute().use { resp ->
+                        val finalPath = resp.request.url.encodedPath
+                        resp.isSuccessful &&
+                            !finalPath.endsWith("/404") &&
+                            isPlayableAudioContentType(resp.header("Content-Type"))
+                    }
+                }.getOrDefault(false)
+                if (playable) {
+                    streamUrl = outerUrl
+                    tag = "OUTER MP3"
+                } else {
+                    streamUrl = ""
+                    tag = "UNAVAILABLE"
+                }
             }
 
             val document = runCatching { fetchLyrics(track.id) }.getOrDefault(LyricDocument.EMPTY)
@@ -1598,4 +1618,10 @@ internal fun neteaseSmsSendErrorMessage(code: Int, serverMessage: String): Strin
 internal fun normalizePhone(raw: String): String? {
     val digits = raw.filter { it.isDigit() }.removePrefix("86")
     return if (digits.length == 11 && digits.startsWith("1")) digits else null
+}
+
+/** 外链兜底探测：仅接受音频类 MIME，过滤 404/HTML 错误页，避免 ExoPlayer 陷入 Source error 重试循环。 */
+internal fun isPlayableAudioContentType(contentType: String?): Boolean {
+    val mime = contentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+    return mime.startsWith("audio/") || mime == "application/ogg" || mime == "application/octet-stream"
 }

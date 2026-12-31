@@ -32,6 +32,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -4349,6 +4351,12 @@ fun QueueListBody(
         }
     }
 
+    val currentOnJumpToTrack by rememberUpdatedState(onJumpToTrack)
+    val currentOnMoveTrack by rememberUpdatedState(onMoveTrack)
+    val currentOnRemoveTrack by rememberUpdatedState(onRemoveTrack)
+    val currentTrackCount by rememberUpdatedState(tracks.size)
+    val currentLastIndex by rememberUpdatedState(tracks.lastIndex)
+
     LazyColumn(
         state = listState,
         modifier = modifier.onSizeChanged { viewportHeightPx = it.height },
@@ -4396,11 +4404,11 @@ fun QueueListBody(
                         )
                         .then(
                             if (!current) {
-                                Modifier.pointerInput(index, track.cacheKey, tracks.size) {
+                                Modifier.pointerInput(index, track.cacheKey, currentTrackCount) {
                                     detectHorizontalDragGestures(
                                         onDragEnd = {
                                             if (swipeOffsetX <= -swipeRemoveThresholdPx) {
-                                                onRemoveTrack(index)
+                                                currentOnRemoveTrack(index)
                                             }
                                             swipeOffsetX = 0f
                                         },
@@ -4418,7 +4426,7 @@ fun QueueListBody(
                                 Modifier
                             },
                         )
-                        .clickable { onJumpToTrack(index) },
+                        .clickable { currentOnJumpToTrack(index) },
                 ) {
                     Row(
                         modifier = Modifier
@@ -4452,19 +4460,24 @@ fun QueueListBody(
                             )
                         }
                         if (!current) {
-                            Text(
-                                text = "×",
-                                color = colors.muted,
-                                fontFamily = fonts.regular,
-                                fontSize = 16.sp,
+                            Box(
                                 modifier = Modifier
+                                    .size(36.dp)
+                                    .semantics { contentDescription = "从队列移除" }
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null,
-                                        onClick = { onRemoveTrack(index) },
-                                    )
-                                    .padding(horizontal = 8.dp, vertical = 2.dp),
-                            )
+                                        onClick = { currentOnRemoveTrack(index) },
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "×",
+                                    color = colors.muted,
+                                    fontFamily = fonts.regular,
+                                    fontSize = 18.sp,
+                                )
+                            }
                         }
                         // 右侧拖动排序手柄（支持实时换位与边缘自动滚动）
                         Text(
@@ -4473,7 +4486,7 @@ fun QueueListBody(
                             fontFamily = fonts.bold,
                             fontSize = 16.sp,
                             modifier = Modifier
-                                .pointerInput(tracks.size, index) {
+                                .pointerInput(currentTrackCount, index) {
                                     detectVerticalDragGestures(
                                         onDragStart = {
                                             draggingIdx = index
@@ -4493,9 +4506,9 @@ fun QueueListBody(
                                             dragOffsetY += dragAmount
                                             val steps = (dragOffsetY / rowHeightEstimatePx).toInt()
                                             if (steps != 0) {
-                                                val target = (draggingIdx + steps).coerceIn(0, tracks.lastIndex)
+                                                val target = (draggingIdx + steps).coerceIn(0, currentLastIndex)
                                                 if (target != draggingIdx) {
-                                                    onMoveTrack(draggingIdx, target)
+                                                    currentOnMoveTrack(draggingIdx, target)
                                                     val movedDist = (target - draggingIdx) * rowHeightEstimatePx
                                                     draggingIdx = target
                                                     dragOffsetY -= movedDist

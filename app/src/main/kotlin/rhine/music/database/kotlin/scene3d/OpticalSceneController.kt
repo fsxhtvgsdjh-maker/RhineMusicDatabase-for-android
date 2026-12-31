@@ -1185,6 +1185,28 @@ class OpticalSceneController {
                     // 新出现的栏：镜头直接落到该栏，不横向滑入
                     columnCamera.reset((lane - 2) * LANE_PITCH.toDouble())
                 }
+            } else if (columnAtLaneLocked(actorLane)?.key != target.key) {
+                // activeKey 未变但栏位增删/重排导致 actorLane 漂移：重新对齐到目标栏，避免渲染他栏封面与标签。
+                val gestureScrolling = drag.active || holding || momentum != null || dragTrackActive
+                val lane = nearestCopy(laneIndexLocked(target.key), actorLane.toDouble(), columns.size)
+                val row = if (trackLoopEnabledState) {
+                    nearestCopy(target.focusRow, actorRow.toDouble(), target.count)
+                } else {
+                    val sel = (target.focusRow - target.firstRow).coerceIn(0, target.count - 1)
+                    target.firstRow = actorRow - sel
+                    target.focusRow = actorRow
+                    actorRow
+                }
+                if (!gestureScrolling) {
+                    momentum = null
+                    dragTrackActive = false
+                    selectCellLocked(CellCoord(lane, row), notify = false)
+                    columnCamera.reset((lane - 2) * LANE_PITCH.toDouble())
+                } else {
+                    actorLane = lane
+                    actorRow = row
+                    target.focusRow = row
+                }
             }
         }
         requestInvalidate()
@@ -2421,7 +2443,7 @@ class OpticalSceneController {
         }
 
         // ---- 主体与归位卡片 ----
-        val actorColumn = columnAtLaneLocked(actorLane)
+        val actorColumn = activeColumnLocked() ?: columnAtLaneLocked(actorLane)
         val actorIndex = selectedIndexLocked()
         val actorSlope = (
             fieldHeight(actorRow + 0.5, actorLane.toDouble()) -

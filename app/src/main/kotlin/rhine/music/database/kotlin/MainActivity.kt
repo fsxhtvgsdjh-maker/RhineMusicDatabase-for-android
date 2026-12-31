@@ -269,7 +269,10 @@ class MainActivity : ComponentActivity() {
         // 判定放在 RhineDatabaseApp 的启动 effect 里（先建后拆的顺序下 onCreate 会早于旧实例的 onDestroy）。
         val liveBefore = uiLiveInstances
         uiLiveInstances = liveBefore + 1
-        Log.i("RhineStartup", "onCreate liveBefore=$liveBefore live=$uiLiveInstances")
+        if (liveBefore == 0) {
+            uiCreatedAtMs = System.currentTimeMillis()
+        }
+        Log.i("RhineStartup", "onCreate liveBefore=$liveBefore live=$uiLiveInstances createdAt=$uiCreatedAtMs")
         val regularTf = android.graphics.Typeface.createFromAsset(assets, "RhineMiSans-regular.otf")
         val demiboldTf = android.graphics.Typeface.createFromAsset(assets, "RhineMiSans-demibold.otf")
         val boldTf = android.graphics.Typeface.createFromAsset(assets, "RhineMiSans-bold.otf")
@@ -332,6 +335,10 @@ class MainActivity : ComponentActivity() {
         /** 界面最近一次被真正销毁的时刻（毫秒）；与服务的「准备播放」时刻比较。 */
         @Volatile
         var uiDestroyedAtMs = 0L
+
+        /** 进程内首个界面实例创建的时刻（毫秒）；进程被强停未触发 onDestroy 时作为遗留播放判定基准。 */
+        @Volatile
+        var uiCreatedAtMs = 0L
 
         /** 最近一次销毁是否只是配置变更（旋转等）：配置变更不算「退出界面」。 */
         @Volatile
@@ -1051,8 +1058,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     } else {
         activeArchiveTab.title + " · " + settings.platform.displayName
     }
-    // 列表：本地平台永远显示本地曲目；自定义歌单打开时显示歌单内容，否则显示当前选项的曲目。
-    val archiveTracks = if (settings.platform != MusicPlatform.LOCAL && isCustomColumn) {
+    // 列表：自定义歌单/队列激活时显示自定义列表（含本地平台），否则显示当前选项的曲目。
+    val archiveTracks = if (isCustomColumn) {
         customPlaylistTracks
     } else {
         tracksForTab(activeArchiveTab)
@@ -1109,10 +1116,26 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
      */
     fun alignArchiveToPlaying() {
         val playing = currentPlayingTrack ?: return
+        fun pushPlayingVisuals(columnKey: String, idx: Int) {
+            glViewRef?.renderer?.setActiveLabel(playing.title, playing.artist, "MUSIC", playing.id)
+            val cid = controller.coverId(columnKey, idx)
+            if (cid >= 0) {
+                glViewRef?.renderer?.setLabelForId(cid, playing.title, playing.artist, "MUSIC", playing.id)
+            }
+            val cachedBmp = currentCoverBmp?.takeIf { currentTrackKey == playing.cacheKey }
+            if (cachedBmp != null) {
+                glViewRef?.renderer?.setCoverBitmap(cachedBmp)
+                if (cid >= 0) glViewRef?.renderer?.setCoverForId(cid, cachedBmp)
+            } else {
+                // 封面尚未就绪时触发一次预取与视角对齐（交由后续 LaunchedEffect 完成封面预取）。
+                detailSnapToken++
+            }
+        }
         val inColumn = archiveTracks.indexOfFirst { it.cacheKey == playing.cacheKey }
         if (inColumn >= 0) {
             selectedIdx = inColumn
             controller.selectTrack(inColumn)
+            pushPlayingVisuals(currentColumnKey, inColumn)
             return
         }
         // 播放队列列：搜索结果 / 载入的歌单 / 会话恢复播的曲目都落在这里。
@@ -1121,6 +1144,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             activeArchiveKey = ArchiveSlotKey.SEARCH
             selectedIdx = inQueue
             controller.selectTrack(inQueue)
+            detailSnapToken++
+            pushPlayingVisuals("tab:" + settings.platform.id + ":" + ArchiveSlotKey.SEARCH, inQueue)
             return
         }
         // 再退一步：资料库其它栏里有它就切回那一栏并选中，避免详情页显示别人的唱片。
@@ -1132,6 +1157,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         if (idx >= 0) {
             selectedIdx = idx
             controller.selectTrack(idx)
+            detailSnapToken++
+            pushPlayingVisuals("tab:" + settings.platform.id + ":" + ownerTab.key, idx)
         }
     }
 
@@ -1469,9 +1496,9 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 var resolved = if (cachedHit != null) null else resolvePlaybackFor(track)
                 if (stalePlay()) return@runCatching
 
-                // 开启「替代音源」且主源未解析到可播流时，跨平台回退检索试听/可播直链
+                // 开启「替代音源」且主源未解析到可播流（或重试回落）时，跨平台回退检索试听/可播直链
                 if (autoPlay && settings.alternateSource && cachedHit == null &&
-                    (resolved == null || resolved.streamUrl.isBlank()) &&
+                    (resolved == null || resolved.streamUrl.isBlank() || fromRetry) &&
                     track.platform != MusicPlatform.LOCAL
                 ) {
                     val query = "${track.title} ${track.artist}".trim()
@@ -1568,6 +1595,10 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     playHistory = historyStore.playHistory()
                 } else if (autoPlay && !stalePlay()) {
                     Log.w("RhinePlayback", "Empty streamUrl for ${track.platform}: ${track.title} (${track.id})")
+                    playbackError = "该曲目暂无可用音源（可能受版权或会员限制）"
+                    isPlaying = false
+                    controller.isPlaying = false
+                    PlaybackRetry.cancel()
                 }
 
                 // 塞壬：播放已启动后再补歌词，不占用起播等待时间（详情与歌词文本均有缓存）。
@@ -1611,15 +1642,18 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         }
     }
 
-    fun saveSession() {
+    fun saveSession(
+        overrideList: List<MusicTrack> = archiveTracks,
+        overrideIndex: Int = selectedIdx,
+    ) {
         val track = currentPlayingTrack ?: return
-        val list = archiveTracks
+        val list = overrideList
         if (list.isEmpty()) return
         // 优先保留真实行号，避免重复曲目重启后跳回第一次出现的位置（对齐上游 1b9424e）。
-        val idx = if (selectedIdx in list.indices && list[selectedIdx].cacheKey == track.cacheKey) {
-            selectedIdx
+        val idx = if (overrideIndex in list.indices && list[overrideIndex].cacheKey == track.cacheKey) {
+            overrideIndex
         } else {
-            list.indexOfFirst { it.cacheKey == track.cacheKey }.takeIf { it >= 0 } ?: selectedIdx
+            list.indexOfFirst { it.cacheKey == track.cacheKey }.takeIf { it >= 0 } ?: overrideIndex
         }
         sessionStore.save(
             PlaybackSession(
@@ -2747,6 +2781,31 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         )
     }
 
+    /** 将队列编辑结果统一提交到可见播放队列栏并立即落盘会话。 */
+    fun commitEditedQueue(updated: List<MusicTrack>, nextIdx: Int) {
+        val editingExistingQueue = isCustomColumn || activeArchiveTab.dataSource == "current_playlist"
+        if (!editingExistingQueue || customColumnKey.isBlank()) {
+            customColumnKey = newCustomColumnKey()
+            customColumnTitle = "播放队列"
+            customColumnAccount = false
+            setPlaylistContext(false)
+            PlaylistFavorite.clearQueueSource()
+            PlaylistCatalog.setCurrentKeys(emptySet())
+        }
+        customPlaylistTracks = updated
+        customColumnActive = true
+        if (hasCurrentPlaylistSlot) {
+            activeArchiveKey = archiveSlotAfterPlaylistLoad()
+        } else if (activeArchiveKey == ArchiveSlotKey.SEARCH && searchSlotIsResults) {
+            activeArchiveKey = ArchiveSlotKey.LANE2
+        }
+        if (nextIdx != selectedIdx) {
+            selectedIdx = nextIdx
+            controller.selectTrack(nextIdx)
+        }
+        saveSession(overrideList = updated, overrideIndex = nextIdx)
+    }
+
     /** 批量加入队列或下一首播放：保留传入顺序并在随机模式下优先消费插队行号。 */
     fun enqueueBatchTracks(additions: List<MusicTrack>, playNext: Boolean) {
         if (additions.isEmpty()) return
@@ -2761,18 +2820,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             settingsBanner = "已在播放队列中"
             return
         }
-        if (customColumnKey.isBlank()) {
-            customColumnKey = newCustomColumnKey()
-            customColumnTitle = "播放队列"
-        }
-        customPlaylistTracks = list
-        customColumnActive = true
         if (playNext) shuffleDeck.enqueuePriorityNext(inserted)
-        if (nextIdx != selectedIdx) {
-            selectedIdx = nextIdx
-            controller.selectTrack(nextIdx)
-        }
-        if (activeArchiveKey == ArchiveSlotKey.SEARCH && searchSlotIsResults) activeArchiveKey = ArchiveSlotKey.LANE2
+        commitEditedQueue(list, nextIdx)
         settingsBanner = if (playNext) {
             if (inserted.size == 1) "已设为下一首播放" else "已将 ${inserted.size} 首插入下一首"
         } else {
@@ -2788,18 +2837,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     fun moveQueueItem(from: Int, to: Int) {
         val (moved, nextIdx) = PlaybackQueueOps.moveItem(archiveTracks, selectedIdx, from, to)
         if (moved === archiveTracks) return
-        if (customColumnKey.isBlank()) {
-            customColumnKey = newCustomColumnKey()
-            customColumnTitle = "播放队列"
-        }
-        customPlaylistTracks = moved
-        customColumnActive = true
         shuffleDeck.onItemMoved(from, to)
-        if (nextIdx != selectedIdx) {
-            selectedIdx = nextIdx
-            controller.selectTrack(nextIdx)
-        }
-        if (activeArchiveKey == ArchiveSlotKey.SEARCH && searchSlotIsResults) activeArchiveKey = ArchiveSlotKey.LANE2
+        commitEditedQueue(moved, nextIdx)
     }
 
     fun setVolume(value: Float) {
@@ -2816,18 +2855,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     fun removeFromQueue(index: Int) {
         val removed = PlaybackQueueOps.removeItem(archiveTracks, selectedIdx, index) ?: return
         val (updated, nextIdx) = removed
-        if (customColumnKey.isBlank()) {
-            customColumnKey = newCustomColumnKey()
-            customColumnTitle = "播放队列"
-        }
-        customPlaylistTracks = updated
-        customColumnActive = true
         shuffleDeck.onItemRemoved(index, updated.size)
-        if (activeArchiveKey == ArchiveSlotKey.SEARCH && searchSlotIsResults) activeArchiveKey = ArchiveSlotKey.LANE2
-        if (nextIdx != selectedIdx) {
-            selectedIdx = nextIdx
-            controller.selectTrack(nextIdx)
-        }
+        commitEditedQueue(updated, nextIdx)
     }
 
     fun checkForUpdate(silent: Boolean) {
@@ -3602,7 +3631,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         Log.i("RhineStartup", "effect live=$live configChange=$configChange destroyedAt=${MainActivity.uiDestroyedAtMs}")
         // 还有别的界面实例在跑（不是启动）；只是旋转 / 配置变更（不算退出界面）。
         if (live > 1 || configChange) return@LaunchedEffect
-        if (RhineMediaService.pauseLegacyPlayback(MainActivity.uiDestroyedAtMs)) {
+        if (RhineMediaService.pauseLegacyPlayback(MainActivity.uiDestroyedAtMs, MainActivity.uiCreatedAtMs)) {
             delay(260L)
             isPlaying = false
             controller.isPlaying = false
@@ -3615,6 +3644,12 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             val list = restored.tracks.map { it.toMusicTrack() }
             val idx = restored.index.coerceIn(0, list.lastIndex)
             openCustomColumn(list, "custom:session", "上次播放")
+            val restoredColumnKey = if (hasCurrentPlaylistSlot) {
+                activeArchiveKey = archiveSlotAfterPlaylistLoad()
+                "tab:" + settings.platform.id + ":" + archiveSlotAfterPlaylistLoad()
+            } else {
+                "custom:session"
+            }
             selectedIdx = idx
             controller.selectTrack(idx)
             val track = list[idx]
@@ -3628,6 +3663,20 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             lyricMessage = if (currentLyricDoc.lines.isEmpty()) "暂无歌词 / 纯音乐" else null
             lyricOffsetMs = lyricOffsetStore.get(track.cacheKey)
             glViewRef?.renderer?.setActiveLabel(track.title, track.artist, "MUSIC", track.id)
+            val restoredCoverId = controller.coverId(restoredColumnKey, idx)
+            if (restoredCoverId >= 0) {
+                glViewRef?.renderer?.setLabelForId(restoredCoverId, track.title, track.artist, "MUSIC", track.id)
+            }
+            detailSnapToken++
+            scope.launch {
+                val bmp = fetchTrackCoverBitmap(track) ?: return@launch
+                if (currentTrackKey == track.cacheKey) {
+                    currentCoverBmp = bmp
+                    glViewRef?.renderer?.setCoverBitmap(bmp)
+                    val cid = controller.coverId(activeColumnKey.ifBlank { restoredColumnKey }, idx)
+                    if (cid >= 0) glViewRef?.renderer?.setCoverForId(cid, bmp)
+                }
+            }
             // 启动时不续播：这里只重建队列、选中项与封面/歌词，播放一律留给用户点播放键。
         }
         if (settings.checkUpdateOnStartup) {
@@ -3756,7 +3805,10 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     ) {
         when {
             // 启动动画重播层是最顶层的整屏浮层，先于其它状态处理。
-            showInitOverlay -> showInitOverlay = false
+            showInitOverlay -> {
+                showInitOverlay = false
+                controller.skipBoot()
+            }
             playlistNameEditor != null -> playlistNameEditor = null
             playlistPickerTrack != null -> {
                 playlistPickerTrack = null
@@ -3997,7 +4049,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             currentQualityTag = currentQualityTag, playbackMode = settings.playbackMode, lyricMessage = lyricMessage, lyricOffsetMs = lyricOffsetMs,
             audioPlayer = audioPlayer, detailIdx = detailIdx, uiSounds = uiSounds, onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) },
             onStepPlayback = { delta -> stepPlayback(delta) }, onPositionMs = { value -> positionMs = value }, onToggleLikeTrack = { track -> toggleLike(track) }, likeFailEvents = likeFailEvents,
-            onPlaybackMode = { value -> updateSettings { it.copy(playbackMode = value) } }, onShowQueue = { showQueue = true }, onAdjustLyricOffset = { delta -> adjustLyricOffset(delta) },
+            onPlaybackMode = { value -> updateSettings { it.copy(playbackMode = value) } }, onShowQueue = { alignArchiveToPlaying(); showQueue = true }, onAdjustLyricOffset = { delta -> adjustLyricOffset(delta) },
             onRefetchLyrics = { refetchLyrics() }, onShowLyricsPage = { value -> showLyricsPage = value },
             wideDrawChrome = false,
         )
@@ -4061,7 +4113,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     onRefreshUserPlaylists = { refreshUserPlaylists() }, onEnqueueTrack = { track, playNext -> enqueueTrack(track, playNext) },
                     onOpenArtistForTrack = { track -> openArtistForTrack(track) }, onOpenCommentsTrack = { track -> openComments(track) },
                     onIsDetail = { value -> isDetail = value }, onPlaybackMode = { value -> updateSettings { it.copy(playbackMode = value) } }, onPositionMs = { value -> positionMs = value },
-                    onShowQueue = { showQueue = true }, onShowLyricsPage = { showLyricsPage = true }, onPlaylistPickerTrack = { track -> playlistPickerTrack = track },
+                    onShowQueue = { alignArchiveToPlaying(); showQueue = true }, onShowLyricsPage = { showLyricsPage = true }, onPlaylistPickerTrack = { track -> playlistPickerTrack = track },
                     canCache = detailCanCache, isCached = detailCacheEntry != null, cacheBusy = detailCacheBusy,
                     onToggleCache = { toggleDetailCache(detailTrack, detailCacheEntry) },
                     onRemoveFromPlaylist = { track -> removeTrackFromCurrentPlaylist(track) },
@@ -4444,7 +4496,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     colors = colors, fonts = fonts, currentTrackTitle = currentTrackTitle, currentTrackSubtitle = currentTrackSubtitle, currentCoverBmp = currentCoverBmp,
                     isPlaying = isPlaying, activeNavTab = activeNavTab,
                     selectedIdx = selectedIdx, controller = controller, audioPlayer = audioPlayer, positionMs = positionMs, durationMs = durationMs,
-                    onDetailTargetPlaying = { value -> detailTargetPlaying = value }, onAlignArchiveToPlaying = { alignArchiveToPlaying() }, onIsDetail = { value -> isDetail = value }, onShowQueue = { showQueue = true },
+                    onDetailTargetPlaying = { value -> detailTargetPlaying = value }, onAlignArchiveToPlaying = { alignArchiveToPlaying() }, onIsDetail = { value -> isDetail = value }, onShowQueue = { alignArchiveToPlaying(); showQueue = true },
                     onBeforeOpenDetail = {
                         if (activeNavTab != MainNavTab.ARCHIVE) {
                             detailSnapToken++
@@ -4475,7 +4527,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     else -> "播放已暂停"
                 },
                 selectedIdx = selectedIdx, audioPlayer = audioPlayer, controller = controller,
-                onOpenLyrics = { showLyricsPage = true }, onShowQueue = { showQueue = true },
+                onOpenLyrics = { showLyricsPage = true }, onShowQueue = { alignArchiveToPlaying(); showQueue = true },
                 onDetailTargetPlaying = { value -> detailTargetPlaying = value },
                 onAlignArchiveToPlaying = { alignArchiveToPlaying() },
                 onIsDetail = { value -> isDetail = value },
