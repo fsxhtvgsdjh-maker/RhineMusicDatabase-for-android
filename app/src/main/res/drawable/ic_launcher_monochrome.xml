@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Material You 单色主题图标剪影 -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M54,33.7 A20.3,20.3 0 1,0 54,74.3 A20.3,20.3 0 1,0 54,33.7 Z M54,45.2 A8.8,8.8 0 1,0 54,62.8 A8.8,8.8 0 1,0 54,45.2 Z M54,47.8 A6.2,6.2 0 1,0 54,60.2 A6.2,6.2 0 1,0 54,47.8 Z M54,51.26 A2.74,2.74 0 1,0 54,56.74 A2.74,2.74 0 1,0 54,51.26 Z M65.67,33.9 H69.97 A0.3,0.3 0 0,1 70.27,34.2 V35.62 A0.3,0.3 0 0,1 69.97,35.92 H65.67 A0.3,0.3 0 0,1 65.37,35.62 V34.2 A0.3,0.3 0 0,1 65.67,33.9 Z" />
+</vector>
