@@ -163,9 +163,9 @@ class OpticalSceneController {
         const val LANE_PITCH = 5.2f
         const val ROW_PITCH = 0.62f
 
-        /** 「全视野」精模窗口：左侧 4 张、右侧 10 张。 */
-        const val HERO_MIN = -4
-        const val HERO_MAX = 10
+        /** 「全视野」精模窗口：左侧 7 张、右侧 14 张，覆盖整屏左右边缘并留出滑入提前量。 */
+        const val HERO_MIN = -7
+        const val HERO_MAX = 14
 
         /** 「选择专辑」俯瞰布局（与上游 NativeScene 常量一致）。 */
         const val OVERVIEW_RACKS_PER_SIDE = 4
@@ -189,7 +189,7 @@ class OpticalSceneController {
         private const val RATE_LANE_LIFT = 12.0
         private const val RATE_RETURN_LIFT = 4.5
         private const val RATE_RETURN_ANGLE = 7.0
-        private const val RATE_IDLE_ON = 0.8
+        private const val RATE_IDLE_ON = 1.4
         private const val RATE_IDLE_OFF = 4.0
         private const val RATE_PULSE_GAIN = 8.0
         private const val RATE_SNAP = 10.0
@@ -197,7 +197,7 @@ class OpticalSceneController {
         private const val FRICTION = 2.4
         private const val COAST_MIN_VELOCITY = 0.75
         private const val COAST_END_VELOCITY = 0.6
-        private const val IDLE_DELAY_SECONDS = 2.5
+        private const val IDLE_DELAY_SECONDS = 1.4
         private const val ENTRY_DEPTH = 28.0
         private const val CONVERGED = 0.0001
         private const val SETTLED_LIFT = 0.01
@@ -442,6 +442,20 @@ class OpticalSceneController {
         set(value) {
             if (cdRotationSpeedState != value) {
                 cdRotationSpeedState = value
+                requestInvalidate()
+            }
+        }
+
+    @Volatile
+    private var breathingAmplitudeState: Float = 1.0f
+
+    /** CD 呼吸跃动幅度倍率：0f = 关闭，1.0f = 默认（较旧版增强 2.4×），最高 3.0f。 */
+    var breathingAmplitude: Float
+        get() = breathingAmplitudeState
+        set(value) {
+            val clamped = if (value.isFinite()) value.coerceIn(0f, 3.0f) else 1.0f
+            if (kotlin.math.abs(breathingAmplitudeState - clamped) > 0.0005f) {
+                breathingAmplitudeState = clamped
                 requestInvalidate()
             }
         }
@@ -2136,13 +2150,13 @@ class OpticalSceneController {
         // 对齐上游 v2.3.25 NativeSceneUpdate.cpp:328-336：
         // 普通模式空闲 2.5 秒后进入唱片呼吸；俯瞰模式持续呼吸并放大振幅与节奏（4.2× / 1.85×）。
         val overviewBreathing = overviewTarget
-        val idle = !reducedMotion && reveal > 0.0 && !targetDetailMode && detail < 0.01 &&
+        val idle = !reducedMotion && breathingAmplitudeState > 0.001f && reveal > 0.0 && !targetDetailMode && detail < 0.01 &&
             actorReturnY == null && !aligningCopy &&
             (overviewBreathing || simTimeSec - lastInteraction > IDLE_DELAY_SECONDS)
         val idleRate = if (idle) (if (overviewBreathing) 2.2 else RATE_IDLE_ON) else RATE_IDLE_OFF
         idleGain = lerp(idleGain, if (idle) 1.0 else 0.0, 1.0 - exp(-seconds * idleRate))
-        if (!reducedMotion) {
-            breathingPhase += seconds * lerp(1.0, 1.85, overview)
+        if (!reducedMotion && breathingAmplitudeState > 0.001f) {
+            breathingPhase += seconds * lerp(1.25, 1.85, overview)
         }
         pulseGain = lerp(
             pulseGain,
@@ -2372,6 +2386,9 @@ class OpticalSceneController {
         val cells = if (overviewEmpty) emptyList() else visibleCellsLocked(aspect, projection, view)
         val cameraLane = columnCamera.value / LANE_PITCH + 2.0
         val cameraCenterLane = floor(cameraLane + 0.5).toInt()
+        val cameraCenterRow = floor((-rail.value - 2.17) / ROW_PITCH + 15.5 + 0.5).toInt()
+        val heroRowMin = min(actorRow, cameraCenterRow) + HERO_MIN
+        val heroRowMax = max(actorRow, cameraCenterRow) + HERO_MAX
         val actorCell = CellCoord(actorLane, actorRow)
         val returningCells = if (returning.isEmpty()) emptySet() else returning.mapTo(HashSet(returning.size)) { it.cell }
         val extended = detailScope == CdDetailScope.EXTENDED
@@ -2412,9 +2429,11 @@ class OpticalSceneController {
             val cellTheme = themeWave.sample(cell.lane, cell.row, simTimeSec).toFloat()
             val index = wrapIndex(cell.row - column.firstRow, column.count)
 
-            // 「全视野」：选中栏左 4 右 10 邻卡保留完整盒体与封面细节；「仅显示选中 CD」只留焦点卡。
+            // 「全视野」：选中栏与滑动目标栏在左 7 右 14 邻卡内保留完整盒体与封面细节；「仅显示选中 CD」只留焦点卡。
             // 俯瞰选择态所有格位都走实例化架位，只有选中专辑抬升为精模主体。
-            if (extended && overviewF < 0.5f && cell.lane == actorLane && cell.row - actorRow in HERO_MIN..HERO_MAX) {
+            val inHeroLane = cell.lane == actorLane ||
+                (cameraCenterLane != actorLane && cell.lane == cameraCenterLane)
+            if (extended && overviewF < 0.5f && inHeroLane && cell.row in heroRowMin..heroRowMax) {
                 val heroModel = Mat4.compose(position, rx = slope * tilt)
                 // 邻卡同样参与拾取（drawnCells / drawnMatrices 只用于点击检测，不会重复绘制）
                 drawnCells += cell
@@ -2667,7 +2686,7 @@ class OpticalSceneController {
 
     /** 资料库 / 俯瞰呼吸是否处于活跃期（详情态或减弱动效时不持续出帧）。 */
     private fun ambientBreathingActiveLocked(): Boolean =
-        !reducedMotion && !bootActive && !targetDetailMode && detail < 0.01 && reveal > 0.0 &&
+        !reducedMotion && breathingAmplitudeState > 0.001f && !bootActive && !targetDetailMode && detail < 0.01 && reveal > 0.0 &&
             actorReturnY == null && !returning.any { it.returnY != null }
 
     /**
@@ -3441,7 +3460,9 @@ class OpticalSceneController {
         fieldCache[key]?.let { return it }
         val height = archiveWave(row, lane, scanTime) * scanBlend
         val strength = lerp(0.25 + 0.75 * bell(lane - laneFocus.value, 0.55), 1.0, overview)
-        val breathingScale = lerp(1.0, 4.2, overview)
+        val amp = breathingAmplitudeState.toDouble().coerceIn(0.0, 3.0)
+        val overviewAmp = if (amp <= 1.0) amp else 1.0 + (amp - 1.0) * 0.6
+        val breathingScale = lerp(2.4 * amp, 4.2 * overviewAmp, overview)
         val breathing = (
             0.075 * sin(breathingPhase * 2.0 * PI / 8.0 + row * 0.3 - lane * 0.45) +
                 0.027 * sin(breathingPhase * 2.0 * PI / 13.0 - row * 0.17 + lane * 0.3)

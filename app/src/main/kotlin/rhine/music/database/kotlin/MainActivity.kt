@@ -771,7 +771,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         if (lyricOffsetMs == 0L) currentLyricDoc else currentLyricDoc.withOffset(lyricOffsetMs)
     }
 
-    val coverCache = remember { LruCache<String, Bitmap>(24) }
+    val coverCache = remember { LruCache<String, Bitmap>(72) }
     val inFlightCovers = remember { java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Deferred<Bitmap?>>() }
     var glViewRef by remember { mutableStateOf<OpticalArchiveGlView?>(null) }
 
@@ -821,6 +821,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         controller.reducedMotion = settings.motionMode == MotionMode.REDUCED
         controller.animationSpeed = settings.animationSpeed
         controller.cdRotationSpeed = settings.cdRotationSpeed
+        controller.breathingAmplitude = settings.cdBreathingAmplitudePercent / 100f
         controller.setDynamicResolution(settings.dynamicResolution)
         glViewRef?.renderer?.let { r ->
             r.renderScalePercent = settings.renderScalePercent
@@ -1271,7 +1272,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     suspend fun downloadScaledCover(url: String, maxDim: Int = 512): Bitmap? =
         downloadCoverBitmap(coverHttp, url, maxDim)
 
-    suspend fun fetchTrackCoverBitmap(track: MusicTrack): Bitmap? {
+    suspend fun fetchTrackCoverBitmap(track: MusicTrack, maxDim: Int = 384): Bitmap? {
         val key = track.cacheKey
         coverCache.get(key)?.let { if (!it.isRecycled) return it }
         val holder = arrayOfNulls<kotlinx.coroutines.Deferred<Bitmap?>>(1)
@@ -1281,7 +1282,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     track.platform == MusicPlatform.LOCAL -> localScanner.loadEmbeddedCover(
                         track.localCoverSongId, track.albumId, track.directAudioUrl,
                     )
-                    track.coverUrl.isNotEmpty() -> downloadScaledCover(track.coverUrl)
+                    track.coverUrl.isNotEmpty() -> downloadScaledCover(track.coverUrl, maxDim)
                     else -> null
                 }
                 if (bmp != null) coverCache.put(key, bmp)
@@ -1304,6 +1305,20 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         }
         if (columnKey == activeColumnKey && trackIdx == selectedIdx) {
             glViewRef?.renderer?.setActiveLabel(track.title, track.artist, "MUSIC", track.id)
+        }
+        // 命中内存缓存时同步直投 GL 队列，避免拖动切格时多一次协程调度延迟。
+        val cachedBmp = coverCache.get(track.cacheKey)?.takeIf { !it.isRecycled }
+        if (cachedBmp != null) {
+            if (coverId >= 0) {
+                glViewRef?.renderer?.setCoverForId(coverId, cachedBmp)
+            }
+            if (columnKey == activeColumnKey && trackIdx == selectedIdx) {
+                glViewRef?.renderer?.setCoverBitmap(cachedBmp)
+                if (track.cacheKey == currentTrackKey) {
+                    currentCoverBmp = cachedBmp
+                }
+            }
+            return
         }
         scope.launch {
             val bmp = fetchTrackCoverBitmap(track) ?: return@launch
@@ -3734,24 +3749,34 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                 prefetchCoverForColumn(activeNow.key, selectedIdx, activeNow.tracks[selectedIdx])
             }
         }
-        // 预取推迟到选区稳定后：拖动时每跨一格都会重启本 effect，不推迟的话
-        // 一次快速划过会连续预取几十轮封面与标签。
-        delay(120L)
-        // 当前栏：左 4 右 10 邻卡封面
+        // Tier 1（零延迟）：当前栏精模窗口由中心向外立即投递，避免持续滑动时被 delay(120ms) 饿死。
         val active = sceneColumns.firstOrNull { it.key == currentColumnKey }
         if (active != null && active.tracks.isNotEmpty()) {
-            for (delta in OpticalSceneController.HERO_MIN..OpticalSceneController.HERO_MAX) {
+            for (delta in centerOutDeltas(OpticalSceneController.HERO_MIN, OpticalSceneController.HERO_MAX)) {
                 val rawIdx = selectedIdx + delta
                 if (!settings.archiveTrackLoop && rawIdx !in active.tracks.indices) continue
                 val idx = ((rawIdx) % active.tracks.size + active.tracks.size) % active.tracks.size
                 prefetchCoverForColumn(active.key, idx, active.tracks[idx])
             }
         }
-        // 其它栏：缩小窗口预取，保证每个选项的栏都有封面
+        // Tier 2（滑停后）：扩大前后预取缓冲带与邻栏窗口，提前预热内存与 GPU 纹理。
+        delay(90L)
+        if (active != null && active.tracks.isNotEmpty()) {
+            val lookMin = OpticalSceneController.HERO_MIN - 10
+            val lookMax = OpticalSceneController.HERO_MAX + 14
+            for (delta in centerOutDeltas(lookMin, lookMax)) {
+                if (delta in OpticalSceneController.HERO_MIN..OpticalSceneController.HERO_MAX) continue
+                val rawIdx = selectedIdx + delta
+                if (!settings.archiveTrackLoop && rawIdx !in active.tracks.indices) continue
+                val idx = ((rawIdx) % active.tracks.size + active.tracks.size) % active.tracks.size
+                prefetchCoverForColumn(active.key, idx, active.tracks[idx])
+            }
+        }
+        // 其它栏：扩大窗口预取，保证横向切换栏位时邻栏细节也已就绪
         for (other in sceneColumns) {
             if (other.key == currentColumnKey || other.tracks.isEmpty()) continue
             val focus = selectedIdx.coerceIn(0, other.tracks.lastIndex)
-            for (delta in -2..4) {
+            for (delta in centerOutDeltas(-5, 10)) {
                 val idx = ((focus + delta) % other.tracks.size + other.tracks.size) % other.tracks.size
                 prefetchCoverForColumn(other.key, idx, other.tracks[idx])
             }
@@ -5920,6 +5945,22 @@ internal fun discoverTabsFor(platform: MusicPlatform): List<DiscoverTab> = when 
 }
 
 /** 下载封面并按目标边长降采样；独立于根 composable，避免单方法字节码超限。 */
+private fun centerOutDeltas(minDelta: Int, maxDelta: Int): IntArray {
+    if (minDelta > maxDelta) return IntArray(0)
+    val result = IntArray(maxDelta - minDelta + 1)
+    var count = 0
+    if (0 in minDelta..maxDelta) {
+        result[count++] = 0
+    }
+    var dist = 1
+    while (count < result.size) {
+        if (dist in minDelta..maxDelta) result[count++] = dist
+        if (-dist in minDelta..maxDelta) result[count++] = -dist
+        dist++
+    }
+    return result
+}
+
 private suspend fun downloadCoverBitmap(client: OkHttpClient, url: String, maxDim: Int): Bitmap? =
     withContext(Dispatchers.IO) {
         runCatching {
@@ -6323,6 +6364,10 @@ private fun SettingsTabHost(
             onChangeCdRotationSpeed = { next ->
                 val normalized = AnimationSpeed.normalize(next)
                 onUpdateSettings { it.copy(cdRotationSpeed = normalized) }
+            },
+            onChangeCdBreathingAmplitude = { next ->
+                val normalized = RhineAppSettings.normalizeCdBreathingAmplitudePercent(next)
+                onUpdateSettings { it.copy(cdBreathingAmplitudePercent = normalized) }
             },
             onSelectDiscRotation = { enabled ->
                 onUpdateSettings { it.copy(discRotation = enabled) }

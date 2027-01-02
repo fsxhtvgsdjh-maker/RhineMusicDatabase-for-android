@@ -16,7 +16,6 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ConcurrentLinkedQueue
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.cos
@@ -40,10 +39,11 @@ class OpticalArchiveRenderer(
     companion object {
         private const val TAG = "RhineOpticalGLES3"
 
-        /** 每帧最多上传的封面 / 标签纹理数：把切换栏位时的纹理洪峰摊到后面几帧。 */
-        private const val MAX_COVER_UPLOADS_PER_FRAME = 2
-        private const val MAX_LABEL_UPLOADS_PER_FRAME = 2
-        private const val MAX_SPINE_UPLOADS_PER_FRAME = 2
+        /** 每帧最多上传的封面 / 标签 / 封条纹理数：既保证快速滑过时及时跟上，又控制单帧上传上限。 */
+        private const val MAX_COVER_UPLOADS_PER_FRAME = 6
+        private const val MAX_LABEL_UPLOADS_PER_FRAME = 6
+        private const val MAX_SPINE_UPLOADS_PER_FRAME = 6
+        private const val SONG_TEXTURE_CACHE_LIMIT = 128
         private const val MAX_GLASS_PANELS = 12
         private const val FLOATS_PER_VERTEX = 8
         private const val VERTEX_STRIDE_BYTES = FLOATS_PER_VERTEX * 4
@@ -323,10 +323,10 @@ class OpticalArchiveRenderer(
     private var overviewTileUploadBuf: ByteBuffer =
         ByteBuffer.allocateDirect(Overview3dGlyphs.TILE_WIDTH * Overview3dGlyphs.TILE_HEIGHT)
 
-    /** 封面键 → 封条曲名纹理。超过 64 条淘汰最久未用的并释放纹理。 */
-    private val spineTexBySong = object : LinkedHashMap<Int, Int>(72, 0.75f, true) {
+    /** 封面键 → 封条曲名纹理。超过上限淘汰最久未用的并释放纹理。 */
+    private val spineTexBySong = object : LinkedHashMap<Int, Int>(144, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, Int>): Boolean {
-            if (size > 64) {
+            if (size > SONG_TEXTURE_CACHE_LIMIT) {
                 GLES30.glDeleteTextures(1, intArrayOf(eldest.value), 0)
                 spineKeyBySong.remove(eldest.key)
                 return true
@@ -534,8 +534,9 @@ class OpticalArchiveRenderer(
     private val defaultSealColor = floatArrayOf(239f / 255f, 236f / 255f, 231f / 255f)
 
     /** 封面键 → 由封面平均色算出的封条底色；与 coverTexBySong 同步淘汰。 */
-    private val sealColorBySong = object : LinkedHashMap<Int, FloatArray>(72, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, FloatArray>): Boolean = size > 64
+    private val sealColorBySong = object : LinkedHashMap<Int, FloatArray>(144, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, FloatArray>): Boolean =
+            size > SONG_TEXTURE_CACHE_LIMIT
     }
 
     /** 「当前曲目」封面的封条底色。 */
@@ -547,11 +548,12 @@ class OpticalArchiveRenderer(
     private var whiteTex = 0
     private var placeholderCoverTex = 0
     private var activeCoverTex = 0
-    private val coverTexBySong = object : LinkedHashMap<Int, Int>(72, 0.75f, true) {
+    private val coverTexBySong = object : LinkedHashMap<Int, Int>(144, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, Int>): Boolean {
-            if (size > 64) {
+            if (size > SONG_TEXTURE_CACHE_LIMIT) {
                 GLES30.glDeleteTextures(1, intArrayOf(eldest.value), 0)
                 uploadedCoverRefs.remove(eldest.key)
+                submittedCoverRefs.remove(eldest.key)
                 return true
             }
             return false
@@ -560,7 +562,8 @@ class OpticalArchiveRenderer(
 
     @Volatile
     private var pendingCoverBitmap: Bitmap? = null
-    private val pendingSongCovers = ConcurrentLinkedQueue<Pair<Int, Bitmap>>()
+    private val pendingSongCovers = ConcurrentHashMap<Int, Bitmap>()
+    private val submittedCoverRefs = ConcurrentHashMap<Int, java.lang.ref.WeakReference<Bitmap>>()
 
     /** 封面键 → 已上传位图的弱引用：同一张位图重复投递时不再重传（切换栏位时会重复投递几十张）。 */
     private val uploadedCoverRefs = HashMap<Int, java.lang.ref.WeakReference<Bitmap>>()
@@ -578,12 +581,13 @@ class OpticalArchiveRenderer(
     /** 封面键 → 最近一次登记的标签内容；上下文重建后据此重新生成纹理。 */
     private val labelContentBySong = LinkedHashMap<Int, LabelContent>()
 
-    /** 封面键 → 该曲目的标签纹理。超过 64 条时淘汰最久未用的，并释放对应 GL 纹理。 */
-    private val labelTexBySong = object : LinkedHashMap<Int, Int>(72, 0.75f, true) {
+    /** 封面键 → 该曲目的标签纹理。超过上限时淘汰最久未用的，并释放对应 GL 纹理。 */
+    private val labelTexBySong = object : LinkedHashMap<Int, Int>(144, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, Int>): Boolean {
-            if (size > 64) {
+            if (size > SONG_TEXTURE_CACHE_LIMIT) {
                 GLES30.glDeleteTextures(1, intArrayOf(eldest.value), 0)
                 labelContentBySong.remove(eldest.key)
+                submittedLabelRevisions.remove(eldest.key)
                 return true
             }
             return false
@@ -596,8 +600,9 @@ class OpticalArchiveRenderer(
     @Volatile
     private var clearLabelsRequested = false
 
-    /** UI 线程投递、GL 线程消费的标签生成请求。 */
-    private val pendingLabels = ConcurrentLinkedQueue<LabelRequest>()
+    /** UI 线程投递、GL 线程消费的标签生成请求（按 coverId 去重合并）。 */
+    private val pendingLabels = ConcurrentHashMap<Int, LabelRequest>()
+    private val submittedLabelRevisions = ConcurrentHashMap<Int, String>()
 
     /** 一条标签内容：封面键 + 四段文字。 */
     private class LabelContent(
@@ -751,11 +756,15 @@ class OpticalArchiveRenderer(
 
     /** 按封面键（栏 id × 10000 + 栏内曲目序号）缓存封面纹理，跨栏不冲突。 */
     fun setCoverForId(coverId: Int, bitmap: Bitmap) {
-        pendingSongCovers.add(coverId to bitmap)
+        if (bitmap.isRecycled) return
+        if (!clearCoversRequested && submittedCoverRefs[coverId]?.get() === bitmap) return
+        submittedCoverRefs[coverId] = java.lang.ref.WeakReference(bitmap)
+        pendingSongCovers[coverId] = bitmap
         requestRedraw()
     }
 
     fun clearCoverTextures() {
+        submittedCoverRefs.clear()
         clearCoversRequested = true
         requestRedraw()
     }
@@ -782,12 +791,16 @@ class OpticalArchiveRenderer(
         activeCoverTex = 0
         coverTexBySong.clear()
         uploadedCoverRefs.clear()
+        submittedCoverRefs.clear()
         sealColorBySong.clear()
         activeSealColor = null
         activeCoverRef = null
         clearCoversRequested = false
         coverTexturesLost = true
     }
+
+    private fun labelRevisionOf(title: String, artist: String, kind: String, id: String): String =
+        "$title|$artist|$kind|$id"
 
     /**
      * 登记某个封面键（栏 id × 10000 + 栏内曲目序号）对应的曲目标签。
@@ -796,7 +809,10 @@ class OpticalArchiveRenderer(
      * 这里只入队，真正的位图生成与纹理上传在 GL 线程的 onDrawFrame 里做。
      */
     fun setLabelForId(coverId: Int, title: String, artist: String, kind: String, id: String) {
-        pendingLabels.add(LabelRequest(coverId, title, artist, kind, id))
+        val rev = labelRevisionOf(title, artist, kind, id)
+        if (!clearLabelsRequested && submittedLabelRevisions[coverId] == rev) return
+        submittedLabelRevisions[coverId] = rev
+        pendingLabels[coverId] = LabelRequest(coverId, title, artist, kind, id)
         requestRedraw()
     }
 
@@ -805,12 +821,16 @@ class OpticalArchiveRenderer(
      * 其余卡片没有自己的标签就整块不画，绝不借用别人的文字。
      */
     fun setActiveLabel(title: String, artist: String, kind: String, id: String) {
-        pendingLabels.add(LabelRequest(ACTIVE_LABEL_ID, title, artist, kind, id))
+        val rev = labelRevisionOf(title, artist, kind, id)
+        if (!clearLabelsRequested && submittedLabelRevisions[ACTIVE_LABEL_ID] == rev) return
+        submittedLabelRevisions[ACTIVE_LABEL_ID] = rev
+        pendingLabels[ACTIVE_LABEL_ID] = LabelRequest(ACTIVE_LABEL_ID, title, artist, kind, id)
         requestRedraw()
     }
 
     /** 清空全部标签纹理（换歌单 / 清缓存时调用）。 */
     fun clearLabelTextures() {
+        submittedLabelRevisions.clear()
         clearLabelsRequested = true
         requestRedraw()
     }
@@ -1079,15 +1099,15 @@ class OpticalArchiveRenderer(
         lastRenderWidth = rw
         lastRenderHeight = rh
 
-        uploadPendingCoverIfAny()
-        uploadPendingLabelsIfAny()
-
         val snap = controller.stepAndBuildFrame(viewWidth, viewHeight)
+        val priorityActors = prioritizeHeroActorsCenterOut(snap.heroActors)
+        uploadPendingCoverIfAny(priorityActors)
+        uploadPendingLabelsIfAny(priorityActors)
         lastHeroCount = snap.heroActors.size
         lastRackCount = snap.rackInstances.instanceCount
         val glass = glassAssets
         val useGlass = glassTheme && glass != null && glassProgram != 0
-        if (spineTitlesEnabledState) ensureSpineTextures(snap, useGlass)
+        if (spineTitlesEnabledState) ensureSpineTextures(snap, priorityActors, useGlass)
         val mode = aaMode
         // 可变分辨率低档：场景视口按输出尺寸的 60% 等比缩小并锚定在场景纹理左下角原点。
         val (sceneW, sceneH) = motionRenderViewport(
@@ -1326,7 +1346,22 @@ class OpticalArchiveRenderer(
         return texId
     }
 
-    private fun uploadPendingCoverIfAny() {
+    /** 将可见前景卡片按「选中项 → 同栏由近及远 → 邻栏」排序，让纹理上传优先落在视觉焦点。 */
+    private fun prioritizeHeroActorsCenterOut(actors: List<CardActorState>): List<CardActorState> {
+        if (actors.size <= 1) return actors
+        val selected = actors.firstOrNull { it.isSelected }
+        val centerRow = selected?.cell?.row ?: 0
+        val centerLane = selected?.cell?.lane ?: 0
+        return actors.sortedWith(
+            compareBy<CardActorState>(
+                { if (it.isSelected) 0 else 1 },
+                { if (it.cell.lane == centerLane) 0 else 1 },
+                { kotlin.math.abs(it.cell.row - centerRow) },
+            ),
+        )
+    }
+
+    private fun uploadPendingCoverIfAny(priorityActors: List<CardActorState>) {
         if (clearCoversRequested) {
             clearCoversRequested = false
             pendingSongCovers.clear()
@@ -1341,6 +1376,7 @@ class OpticalArchiveRenderer(
                 coverTexBySong.clear()
             }
             uploadedCoverRefs.clear()
+            submittedCoverRefs.clear()
             sealColorBySong.clear()
             activeSealColor = null
             activeCoverRef = null
@@ -1366,18 +1402,31 @@ class OpticalArchiveRenderer(
                 }
             }
         }
-        // 每帧只上传有限张：切换栏位时的封面洪峰摊到后面几帧，不让单帧卡住。
         var uploads = 0
-        while (uploads < MAX_COVER_UPLOADS_PER_FRAME) {
-            val pair = pendingSongCovers.poll() ?: break
-            val (coverId, bmp) = pair
-            if (bmp.isRecycled) continue
-            if (coverTexBySong.containsKey(coverId) && uploadedCoverRefs[coverId]?.get() === bmp) continue
+        fun uploadOne(coverId: Int, bmp: Bitmap): Boolean {
+            if (bmp.isRecycled) return false
+            if (coverTexBySong.containsKey(coverId) && uploadedCoverRefs[coverId]?.get() === bmp) return false
             val existing = coverTexBySong[coverId] ?: 0
             coverTexBySong[coverId] = uploadBitmapToGlTexture(existing, bmp)
             uploadedCoverRefs[coverId] = java.lang.ref.WeakReference(bmp)
             sealColorBySong[coverId] = averageColor(bmp)
-            uploads++
+            return true
+        }
+        // 第一优先级：当前视野精模 CD 由中心向外上传
+        for (actor in priorityActors) {
+            if (uploads >= MAX_COVER_UPLOADS_PER_FRAME) break
+            if (actor.coverId < 0) continue
+            val bmp = pendingSongCovers.remove(actor.coverId) ?: continue
+            if (uploadOne(actor.coverId, bmp)) uploads++
+        }
+        // 第二优先级：剩余预取封面
+        if (uploads < MAX_COVER_UPLOADS_PER_FRAME && pendingSongCovers.isNotEmpty()) {
+            val iterator = pendingSongCovers.entries.iterator()
+            while (uploads < MAX_COVER_UPLOADS_PER_FRAME && iterator.hasNext()) {
+                val entry = iterator.next()
+                val bmp = pendingSongCovers.remove(entry.key) ?: continue
+                if (uploadOne(entry.key, bmp)) uploads++
+            }
         }
         if (pendingSongCovers.isNotEmpty()) requestRedraw()
     }
@@ -1386,7 +1435,7 @@ class OpticalArchiveRenderer(
      * 消费 UI 线程投递的标签请求：修订号没变就跳过，否则重新生成位图并上传纹理。
      * 全部在 GL 线程做，避免 UI 线程被位图生成与纹理上传卡住。
      */
-    private fun uploadPendingLabelsIfAny() {
+    private fun uploadPendingLabelsIfAny(priorityActors: List<CardActorState>) {
         if (clearLabelsRequested) {
             clearLabelsRequested = false
             pendingLabels.clear()
@@ -1401,6 +1450,7 @@ class OpticalArchiveRenderer(
             }
             activeLabelContent = null
             labelContentBySong.clear()
+            submittedLabelRevisions.clear()
             if (spineTexBySong.isNotEmpty()) {
                 val ids = spineTexBySong.values.toIntArray()
                 GLES30.glDeleteTextures(ids.size, ids, 0)
@@ -1408,26 +1458,45 @@ class OpticalArchiveRenderer(
             }
             spineKeyBySong.clear()
         }
-        // 每帧只生成有限张标签：位图渲染 + 上传 + mip 链都不便宜，切换栏位时不能一帧全做完。
         var renders = 0
-        while (renders < MAX_LABEL_UPLOADS_PER_FRAME) {
-            val request = pendingLabels.poll() ?: break
+        fun renderOne(request: LabelRequest): Boolean {
             val content = LabelContent(request.coverId, request.title, request.artist, request.kind, request.id)
-            if (request.coverId == ACTIVE_LABEL_ID) {
+            return if (request.coverId == ACTIVE_LABEL_ID) {
                 val previous = activeLabelContent
-                if (previous != null && previous.revision == content.revision && activeLabelTex != 0) continue
+                if (previous != null && previous.revision == content.revision && activeLabelTex != 0) return false
                 activeLabelContent = content
                 activeLabelTex = renderLabelTexture(activeLabelTex, content)
+                true
             } else {
                 val previous = labelContentBySong[request.coverId]
                 if (previous != null && previous.revision == content.revision && labelTexBySong.containsKey(request.coverId)) {
-                    continue
+                    return false
                 }
                 labelContentBySong[request.coverId] = content
                 val existing = labelTexBySong[request.coverId] ?: 0
                 labelTexBySong[request.coverId] = renderLabelTexture(existing, content)
+                true
             }
-            renders++
+        }
+        // 最优先处理当前曲目标签
+        pendingLabels.remove(ACTIVE_LABEL_ID)?.let { activeReq ->
+            if (renderOne(activeReq)) renders++
+        }
+        // 第一优先级：当前视野精模 CD 由中心向外生成标签
+        for (actor in priorityActors) {
+            if (renders >= MAX_LABEL_UPLOADS_PER_FRAME) break
+            if (actor.coverId < 0) continue
+            val req = pendingLabels.remove(actor.coverId) ?: continue
+            if (renderOne(req)) renders++
+        }
+        // 第二优先级：剩余预取标签
+        if (renders < MAX_LABEL_UPLOADS_PER_FRAME && pendingLabels.isNotEmpty()) {
+            val iterator = pendingLabels.entries.iterator()
+            while (renders < MAX_LABEL_UPLOADS_PER_FRAME && iterator.hasNext()) {
+                val entry = iterator.next()
+                val req = pendingLabels.remove(entry.key) ?: continue
+                if (renderOne(req)) renders++
+            }
         }
         if (pendingLabels.isNotEmpty()) requestRedraw()
     }
@@ -1488,20 +1557,21 @@ class OpticalArchiveRenderer(
         activeLabelTex = 0
         labelTexBySong.clear()
         // 保留上下文建好前刚入队的新标签请求，避免冷启动初期的 setActiveLabel / setLabelForId 被清空丢失。
-        val earlyRequests = ArrayList<LabelRequest>()
-        while (true) {
-            earlyRequests.add(pendingLabels.poll() ?: break)
-        }
+        val earlyRequests = HashMap(pendingLabels)
+        pendingLabels.clear()
+        submittedLabelRevisions.clear()
         // 旧 GL 上下文里的封条曲名纹理句柄与缓存全部作废，由后续标签/封面请求重新生成。
         spineTexBySong.clear()
         spineKeyBySong.clear()
         labelContentBySong.values.forEach { content ->
-            pendingLabels.add(LabelRequest(content.coverId, content.title, content.artist, content.kind, content.id))
+            pendingLabels[content.coverId] =
+                LabelRequest(content.coverId, content.title, content.artist, content.kind, content.id)
         }
         activeLabelContent?.let { content ->
-            pendingLabels.add(LabelRequest(ACTIVE_LABEL_ID, content.title, content.artist, content.kind, content.id))
+            pendingLabels[ACTIVE_LABEL_ID] =
+                LabelRequest(ACTIVE_LABEL_ID, content.title, content.artist, content.kind, content.id)
         }
-        earlyRequests.forEach { pendingLabels.add(it) }
+        earlyRequests.forEach { (id, req) -> pendingLabels[id] = req }
     }
 
     private fun ensureOverview3dResources(): Boolean {
@@ -2115,11 +2185,15 @@ class OpticalArchiveRenderer(
      * 为当前视野前景卡片按需生成封条曲名纹理（每帧最多 2 张，避免切栏时卡顿）。
      * 标题来自已登记的曲目标签内容，纸底色取封面平均色（与封条底色保持一致）。
      */
-    private fun ensureSpineTextures(snap: SceneFrameSnapshot, useGlass: Boolean) {
+    private fun ensureSpineTextures(
+        snap: SceneFrameSnapshot,
+        priorityActors: List<CardActorState>,
+        useGlass: Boolean,
+    ) {
         val isDark = snap.theme >= 0.5f
         var generated = 0
         var pending = false
-        for (actor in snap.heroActors) {
+        for (actor in priorityActors) {
             if (actor.coverId < 0) continue
             val title = labelContentBySong[actor.coverId]?.title
                 ?: (if (actor.isSelected) activeLabelContent?.title else null)

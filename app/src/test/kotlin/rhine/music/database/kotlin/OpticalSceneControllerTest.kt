@@ -34,20 +34,53 @@ class OpticalSceneControllerTest {
     }
 
     @Test
-    fun heroWindowKeepsLeft4Right10Neighbours() {
+    fun heroWindowKeepsLeft7Right14Neighbours() {
         val controller = controllerWith("a" to 30)
         controller.settleEntry()
         controller.selectTrack(10)
+        controller.snapCameraToSelection()
         controller.detailScope = CdDetailScope.EXTENDED
         val frame = controller.stepAndBuildFrame(1440, 2560)
         val neighbours = frame.heroActors.filter { it.isNeighborDetail }
         assertTrue(neighbours.isNotEmpty())
-        neighbours.forEach { actor ->
+        val wrappedOffsets = neighbours.map { actor ->
             val delta = ((actor.trackIndex - 10) % 30 + 30) % 30
-            val wrapped = if (delta > 15) delta - 30 else delta
-            assertTrue("邻卡偏移 $wrapped 应落在 -4..10 内", wrapped in -4..10)
+            if (delta > 15) delta - 30 else delta
         }
+        wrappedOffsets.forEach { wrapped ->
+            assertTrue(
+                "邻卡偏移 $wrapped 应落在 ${OpticalSceneController.HERO_MIN}..${OpticalSceneController.HERO_MAX} 内",
+                wrapped in OpticalSceneController.HERO_MIN..OpticalSceneController.HERO_MAX,
+            )
+        }
+        assertTrue("应包含左侧扩展邻卡（偏移 <= -5），实际=$wrappedOffsets", wrappedOffsets.any { it <= -5 })
+        assertTrue("应包含右侧扩展邻卡（偏移 >= 11），实际=$wrappedOffsets", wrappedOffsets.any { it >= 11 })
         assertEquals(10, frame.heroActors.first { it.isSelected }.trackIndex)
+    }
+
+    @Test
+    fun heroWindowFollowsCameraRowDuringFastHorizontalDrag() {
+        val controller = controllerWith("a" to 40)
+        controller.settleEntry()
+        controller.selectTrack(10)
+        controller.snapCameraToSelection()
+        controller.detailScope = CdDetailScope.EXTENDED
+        controller.stepAndBuildFrame(1440, 2560)
+
+        val basis = controller.dragBasisForTest()
+        val startX = 720f
+        val startY = 1280f
+        controller.onPointerDown(startX, startY)
+        // 快速沿曲目轨道拖动约 6 格并继续滑动
+        controller.onPointerMove(startX + basis[2] * 6f, startY + basis[3] * 6f)
+        controller.advanceForTest(0.016, 0.016)
+        val midFrame = controller.stepAndBuildFrame(1440, 2560)
+        controller.onPointerUp(startX + basis[2] * 6f, startY + basis[3] * 6f, cancelled = false)
+
+        val heroRows = midFrame.heroActors.filter { it.isNeighborDetail || it.isSelected }.map { it.cell.row }
+        val minRow = heroRows.minOrNull() ?: 0
+        val maxRow = heroRows.maxOrNull() ?: 0
+        assertTrue("拖动中精模窗口应覆盖镜头前方的更大行号区间（实际 $minRow..$maxRow）", maxRow - minRow >= 10)
     }
 
     @Test
@@ -601,6 +634,49 @@ class OpticalSceneControllerTest {
         }
         assertFalse("暂停状态下等待 2.5s 呼吸冷却期时不应提前停帧死锁", stoppedEarly)
         assertTrue("暂停静止 3s~6s 后 CD 应自动恢复呼吸跃动（span=${maxY - minY}）", maxY - minY > 0.05f)
+    }
+
+    @Test
+    fun cdBreathingAmplitudeScalesMotionAndZeroDisablesIdleFrames() {
+        fun measureSpan(amplitude: Float): Float {
+            val controller = controllerWith("a" to 30)
+            controller.isPlaying = false
+            controller.reducedMotion = false
+            controller.breathingAmplitude = amplitude
+            controller.settleEntry()
+            controller.fastForwardForTest(3.0)
+            var minY = Float.POSITIVE_INFINITY
+            var maxY = Float.NEGATIVE_INFINITY
+            for (frameIdx in 0 until 160) {
+                controller.advanceForTest(0.05, 0.05)
+                val snap = controller.stepAndBuildFrame(1080, 1920)
+                if (frameIdx >= 20) {
+                    val y = snap.heroActors.first { it.isSelected }.model.m[13]
+                    if (y < minY) minY = y
+                    if (y > maxY) maxY = y
+                }
+            }
+            return maxY - minY
+        }
+
+        val span1x = measureSpan(1.0f)
+        val span2x = measureSpan(2.0f)
+        assertTrue("默认 100% 呼吸跃动幅度应明显增强（span1x=$span1x）", span1x > 0.20f)
+        assertTrue("200% 幅度应显著大于 100%（span1x=$span1x, span2x=$span2x）", span2x > span1x * 1.6f)
+
+        val zeroController = controllerWith("a" to 30)
+        zeroController.isPlaying = false
+        zeroController.reducedMotion = false
+        zeroController.breathingAmplitude = 0f
+        zeroController.settleEntry()
+        zeroController.fastForwardForTest(6.0)
+        zeroController.stepAndBuildFrame(1080, 1920)
+        zeroController.renderUntilStill()
+        assertFalse("呼吸跃动幅度设为 0% 后静止不应继续请求帧", zeroController.needsFrame())
+        val y1 = zeroController.stepAndBuildFrame(1080, 1920).heroActors.first { it.isSelected }.model.m[13]
+        zeroController.advanceForTest(0.5, 0.5)
+        val y2 = zeroController.stepAndBuildFrame(1080, 1920).heroActors.first { it.isSelected }.model.m[13]
+        assertEquals(y1.toDouble(), y2.toDouble(), 1e-6)
     }
 
     @Test

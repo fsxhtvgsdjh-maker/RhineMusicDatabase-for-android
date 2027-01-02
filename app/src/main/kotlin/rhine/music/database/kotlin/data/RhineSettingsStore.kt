@@ -105,6 +105,8 @@ data class RhineAppSettings(
     val motionMode: MotionMode = MotionMode.FULL,
     val animationSpeed: Float = AnimationSpeed.DEFAULT_ANIMATION_SPEED,
     val cdRotationSpeed: Float = AnimationSpeed.DEFAULT_CD_ROTATION_SPEED,
+    /** 3D CD 呼吸跃动幅度（百分比：0 = 关闭，100 = 默认增强幅度，最高 300）。 */
+    val cdBreathingAmplitudePercent: Int = DEFAULT_CD_BREATHING_AMPLITUDE_PERCENT,
     val discRotation: Boolean = true,
     val showPerformanceHud: Boolean = false,
     /** 渲染剖析：每段绘制后 glFinish 计时并输出到 logcat（会拖慢帧率，仅测量用）。 */
@@ -140,6 +142,32 @@ data class RhineAppSettings(
         const val DEFAULT_ARCHIVE_TRACK_LIST_HEIGHT_DP = 176
         const val MIN_ARCHIVE_TRACK_LIST_HEIGHT_DP = 88
         const val MAX_ARCHIVE_TRACK_LIST_HEIGHT_DP = 460
+        const val DEFAULT_CD_BREATHING_AMPLITUDE_PERCENT = 100
+        const val MIN_CD_BREATHING_AMPLITUDE_PERCENT = 0
+        const val MAX_CD_BREATHING_AMPLITUDE_PERCENT = 300
+        private const val CD_BREATHING_AMPLITUDE_STEP = 5
+
+        fun normalizeCdBreathingAmplitudePercent(percent: Int): Int {
+            val clamped = percent.coerceIn(MIN_CD_BREATHING_AMPLITUDE_PERCENT, MAX_CD_BREATHING_AMPLITUDE_PERCENT)
+            return ((clamped + CD_BREATHING_AMPLITUDE_STEP / 2) / CD_BREATHING_AMPLITUDE_STEP * CD_BREATHING_AMPLITUDE_STEP)
+                .coerceIn(MIN_CD_BREATHING_AMPLITUDE_PERCENT, MAX_CD_BREATHING_AMPLITUDE_PERCENT)
+        }
+
+        fun cdBreathingAmplitudeFromFraction(fraction: Float): Int =
+            normalizeCdBreathingAmplitudePercent(
+                (fraction.coerceIn(0f, 1f) * MAX_CD_BREATHING_AMPLITUDE_PERCENT).roundToInt(),
+            )
+
+        fun cdBreathingAmplitudeToFraction(percent: Int): Float =
+            (percent.coerceIn(MIN_CD_BREATHING_AMPLITUDE_PERCENT, MAX_CD_BREATHING_AMPLITUDE_PERCENT).toFloat() /
+                MAX_CD_BREATHING_AMPLITUDE_PERCENT).coerceIn(0f, 1f)
+
+        fun formatCdBreathingAmplitudeLabel(percent: Int): String =
+            when (val v = normalizeCdBreathingAmplitudePercent(percent)) {
+                0 -> "0% · 关闭"
+                DEFAULT_CD_BREATHING_AMPLITUDE_PERCENT -> "$v% · 默认"
+                else -> "$v%"
+            }
 
         /** 根据屏幕可用高度裁剪资料库播放队列高度（保留顶部标题与 3D 展示区）。 */
         fun clampArchiveTrackListHeightDp(
@@ -300,6 +328,9 @@ class RhineSettingsStore(context: Context) {
                 )
             },
             discRotation = prefs.getBoolean(KEY_DISC_ROTATION, true),
+            cdBreathingAmplitudePercent = RhineAppSettings.normalizeCdBreathingAmplitudePercent(
+                prefs.getInt(KEY_CD_BREATHING_AMPLITUDE, RhineAppSettings.DEFAULT_CD_BREATHING_AMPLITUDE_PERCENT),
+            ),
             showPerformanceHud = prefs.getBoolean(KEY_PERFORMANCE_HUD, false),
             renderProfiling = prefs.getBoolean(KEY_RENDER_PROFILING, false),
             checkUpdateOnStartup = prefs.getBoolean(KEY_CHECK_UPDATE, true),
@@ -405,6 +436,10 @@ class RhineSettingsStore(context: Context) {
             .putFloat(KEY_ANIMATION_SPEED_SCALE, AnimationSpeed.normalize(settings.animationSpeed))
             .putFloat(KEY_CD_ROTATION_SPEED_SCALE, AnimationSpeed.normalize(settings.cdRotationSpeed))
             .putBoolean(KEY_DISC_ROTATION, settings.discRotation)
+            .putInt(
+                KEY_CD_BREATHING_AMPLITUDE,
+                RhineAppSettings.normalizeCdBreathingAmplitudePercent(settings.cdBreathingAmplitudePercent),
+            )
             .putBoolean(KEY_PERFORMANCE_HUD, settings.showPerformanceHud)
             .putBoolean(KEY_RENDER_PROFILING, settings.renderProfiling)
             .putBoolean(KEY_CHECK_UPDATE, settings.checkUpdateOnStartup)
@@ -509,6 +544,7 @@ class RhineSettingsStore(context: Context) {
         private const val KEY_CD_ROTATION_SPEED = "cd_rotation_speed"
         private const val KEY_CD_ROTATION_SPEED_SCALE = "cd_rotation_speed_scale"
         private const val KEY_DISC_ROTATION = "disc_rotation"
+        private const val KEY_CD_BREATHING_AMPLITUDE = "cd_breathing_amplitude_percent"
         private const val KEY_PERFORMANCE_HUD = "performance_hud"
         private const val KEY_RENDER_PROFILING = "render_profiling"
         private const val KEY_CHECK_UPDATE = "check_update_on_startup"

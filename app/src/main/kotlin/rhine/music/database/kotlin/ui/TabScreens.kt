@@ -1025,6 +1025,7 @@ data class SettingsCallbacks(
     val onSelectMotionMode: (MotionMode) -> Unit,
     val onChangeAnimationSpeed: (Float) -> Unit,
     val onChangeCdRotationSpeed: (Float) -> Unit,
+    val onChangeCdBreathingAmplitude: (Int) -> Unit = {},
     val onSelectDiscRotation: (Boolean) -> Unit,
     val onSelectAudioCacheLimit: (Int) -> Unit,
     val onClearAudioCache: () -> Unit,
@@ -3172,7 +3173,7 @@ fun SettingsScreen(
                         colors = colors,
                         fonts = fonts,
                         title = "CD 细节视野",
-                        subtitle = "切换保留左侧 4 张/右侧 10 张精模，或仅显示当前选中 CD",
+                        subtitle = "切换保留左侧 7 张/右侧 14 张精模，或仅显示当前选中 CD",
                         valueLabel = settings.cdDetailScope.label,
                         options = CdDetailScope.entries.map { it.label },
                         selectedIndex = settings.cdDetailScope.ordinal,
@@ -3204,6 +3205,15 @@ fun SettingsScreen(
                         valueLabel = AnimationSpeed.formatLabel(settings.cdRotationSpeed),
                         fraction = AnimationSpeed.toFraction(settings.cdRotationSpeed),
                         onFraction = { callbacks.onChangeCdRotationSpeed(AnimationSpeed.fromFraction(it)) },
+                    )
+                    SettingSliderRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "CD 呼吸跃动幅度",
+                        subtitle = "0% 关闭，100% 为默认（已加大），最高 300% 无级调节",
+                        valueLabel = RhineAppSettings.formatCdBreathingAmplitudeLabel(settings.cdBreathingAmplitudePercent),
+                        fraction = RhineAppSettings.cdBreathingAmplitudeToFraction(settings.cdBreathingAmplitudePercent),
+                        onFraction = { callbacks.onChangeCdBreathingAmplitude(RhineAppSettings.cdBreathingAmplitudeFromFraction(it)) },
                     )
 
                     // 07 实验性功能 / EXPERIMENTAL FEATURES

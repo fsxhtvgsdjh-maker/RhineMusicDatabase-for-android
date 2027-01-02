@@ -110,7 +110,7 @@ class AutoQualityTest {
         val renderer = File("src/main/kotlin/rhine/music/database/kotlin/scene3d/OpticalArchiveRenderer.kt")
         if (!renderer.isFile) return
         val text = renderer.readText()
-        assertTrue("需按设置开关生成封条曲名纹理", text.contains("if (spineTitlesEnabledState) ensureSpineTextures(snap, useGlass)"))
+        assertTrue("需按设置开关生成封条曲名纹理", text.contains("if (spineTitlesEnabledState) ensureSpineTextures(snap, priorityActors, useGlass)"))
         assertTrue("需在场景内绘制封条曲名覆盖层", text.contains("if (spineTitlesEnabledState) drawSpineTitles(snap)"))
         assertTrue("曲名纹理需由标题、封条纸底色与主题生成", text.contains("LabelGlyphs.renderSpine(title, paper, isGlass = isGlass, isDark = isDark)"))
     }

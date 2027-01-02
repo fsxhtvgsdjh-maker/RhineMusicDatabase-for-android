@@ -20,6 +20,7 @@ class SettingsDefaultsTest {
         assertEquals(0, defaults.archiveMaskPercent)
         assertEquals(1.0f, defaults.animationSpeed, 0.0001f)
         assertEquals(0.5f, defaults.cdRotationSpeed, 0.0001f)
+        assertEquals(100, defaults.cdBreathingAmplitudePercent)
         assertTrue(defaults.archiveTrackLoop)
         assertEquals(176, defaults.archiveTrackListHeightDp)
         assertFalse(defaults.autoCollectionOverview)
@@ -42,6 +43,7 @@ class SettingsDefaultsTest {
             themeMode = ThemeMode.DARK,
             animationSpeed = 3.25f,
             cdRotationSpeed = 2.0f,
+            cdBreathingAmplitudePercent = 240,
             archiveTrackLoop = false,
             archiveTrackListHeightDp = 310,
             autoCollectionOverview = true,
@@ -53,6 +55,7 @@ class SettingsDefaultsTest {
         assertEquals(ThemeMode.SYSTEM, restored.themeMode)
         assertEquals(1.0f, restored.animationSpeed, 0.0001f)
         assertEquals(0.5f, restored.cdRotationSpeed, 0.0001f)
+        assertEquals(100, restored.cdBreathingAmplitudePercent)
         assertTrue(restored.archiveTrackLoop)
         assertEquals(176, restored.archiveTrackListHeightDp)
         assertFalse(restored.autoCollectionOverview)
@@ -67,5 +70,18 @@ class SettingsDefaultsTest {
         assertEquals(460, RhineAppSettings.clampArchiveTrackListHeightDp(600f))
         assertEquals(260, RhineAppSettings.clampArchiveTrackListHeightDp(340f, maxAvailableDp = 260f))
         assertEquals(88, RhineAppSettings.clampArchiveTrackListHeightDp(200f, maxAvailableDp = 60f))
+    }
+
+    @Test
+    fun cdBreathingAmplitudeHelpersClampAndFormat() {
+        assertEquals(0, RhineAppSettings.normalizeCdBreathingAmplitudePercent(0))
+        assertEquals(100, RhineAppSettings.normalizeCdBreathingAmplitudePercent(100))
+        assertEquals(155, RhineAppSettings.normalizeCdBreathingAmplitudePercent(153))
+        assertEquals(300, RhineAppSettings.normalizeCdBreathingAmplitudePercent(350))
+        assertEquals("0% · 关闭", RhineAppSettings.formatCdBreathingAmplitudeLabel(0))
+        assertEquals("100% · 默认", RhineAppSettings.formatCdBreathingAmplitudeLabel(100))
+        assertEquals("200%", RhineAppSettings.formatCdBreathingAmplitudeLabel(200))
+        assertEquals(150, RhineAppSettings.cdBreathingAmplitudeFromFraction(0.5f))
+        assertEquals(0.5f, RhineAppSettings.cdBreathingAmplitudeToFraction(150), 0.0001f)
     }
 }
