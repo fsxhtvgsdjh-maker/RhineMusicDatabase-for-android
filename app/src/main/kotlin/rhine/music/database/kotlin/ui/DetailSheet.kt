@@ -333,14 +333,23 @@ fun DetailSheet(
         }
         val panelShape = RoundedCornerShape(topStart = (28f * unit).dp, topEnd = (28f * unit).dp)
         val glass = colors.isGlass
+        val hasLiveGlass = glass && LocalGlassPanelHost.current != null
         Box(
             modifier = Modifier
                 .offset(0.dp, (top * unit).dp)
                 .fillMaxWidth()
                 .height(((screenH - top) * unit).dp)
                 .detailSwipeUpToLyrics(swipeUpEnabled, swipeUpThresholdPx, openLyricsBySwipe)
+                .liquidGlassBackdrop("glass_detail_sheet", (28f * unit).dp, enabled = hasLiveGlass, extendBottom = true)
                 .background(
-                    if (glass) {
+                    if (hasLiveGlass) {
+                        Brush.verticalGradient(
+                            0.00f to Color.Transparent,
+                            0.08f to colors.paper.copy(alpha = 0.14f),
+                            0.30f to colors.paper.copy(alpha = 0.28f),
+                            1.00f to colors.paper.copy(alpha = 0.44f),
+                        )
+                    } else if (glass) {
                         Brush.verticalGradient(
                             0.00f to Color.Transparent,
                             0.08f to colors.paper.copy(alpha = 0.44f),

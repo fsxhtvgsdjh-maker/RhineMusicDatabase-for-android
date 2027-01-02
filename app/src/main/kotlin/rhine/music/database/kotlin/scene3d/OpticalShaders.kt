@@ -562,19 +562,22 @@ vec4 glassSurface(Surface material, sampler2D atlas, sampler2D coverTex, vec2 uv
     vec3 color;
     float alpha = 1.0;
     if (glass) {
-        float roughness = rim ? 0.90 : mix(0.20, 0.88, frost);
-        float fresnel = 0.043 + 0.957 * pow(1.0 - ndv, 5.0);
-        float windowReflection = pow(window, mix(18.0, 6.0, roughness)) * (rim ? 0.05 : 0.037);
-        float broadLight = rim ? 0.032 + 0.019 * n.y : 0.0;
-        vec3 sky = vec3(0.47, 0.58, 0.76);
-        vec3 reflected = sky * (fresnel * 0.082 + windowReflection + broadLight);
-        reflected += sealLight * (rim ? 0.20 : 0.10);
-        float density = rim ? 0.54 : mix(0.13, 0.30, roughness);
+        float window2 = max(dot(reflection, normalize(vec3(0.62, 0.46, 0.64))), 0.0);
+        float roughness = rim ? 0.86 : mix(0.14, 0.82, frost);
+        float fresnel = 0.048 + 0.952 * pow(1.0 - ndv, 4.5);
+        float windowReflection = pow(window, mix(28.0, 7.0, roughness)) * (rim ? 0.085 : 0.095);
+        float window2Reflection = pow(window2, mix(22.0, 6.0, roughness)) * (rim ? 0.045 : 0.042);
+        float broadLight = rim ? 0.042 + 0.028 * n.y : 0.0;
+        vec3 sky = vec3(0.56, 0.72, 0.96);
+        vec3 reflected = sky * (fresnel * 0.14 + windowReflection + window2Reflection + broadLight);
+        reflected += vec3(0.75, 0.88, 1.0) * pow(1.0 - ndv, 5.0) * (rim ? 0.18 : 0.10);
+        reflected += sealLight * (rim ? 0.22 : 0.10);
+        float density = rim ? 0.46 : mix(0.09, 0.24, roughness);
         float attenuation = exp(-density / max(ndv, 0.45));
-        vec3 tint = rim ? vec3(0.032, 0.042, 0.061) : vec3(0.025, 0.034, 0.056);
-        vec3 scatter = tint + sealLight * 0.19;
+        vec3 tint = rim ? vec3(0.036, 0.048, 0.072) : vec3(0.024, 0.036, 0.062);
+        vec3 scatter = tint + sealLight * 0.17;
         // 用已有背景颜色做透射混合。覆膜权重独立于透射率，保留原有薄面和倒角的明度。
-        float coverage = rim ? 0.86 : mix(0.52, 0.93, roughness);
+        float coverage = rim ? 0.84 : mix(0.42, 0.86, roughness);
         float absorption = 1.0 - attenuation;
         color = scatter + reflected / max(absorption, 0.001);
         // emission.y：宿主「CD 盒透明度」换算出的外盖不透明度系数（1 = 默认观感）。
@@ -667,16 +670,22 @@ vec4 glassSurface(Surface material, sampler2D atlas, sampler2D coverTex, vec2 uv
 // 刻度标沿用上游透明主题的图块坐标：贴图像素 x ∈ [5, 19)、y ∈ [246, 248)，
 // 浅底用莱茵建筑橙 #DF7106，深底用太阳金 #F2AC29。
 vec4 glassSealColor(vec2 uv, vec3 normal, vec3 world, float viewDepth, float sealGlow) {
-    vec2 tile = vec2(uv.x * 23.0 + 0.5, (1.0 - uv.y) * 255.0 + 0.5);
-    vec2 fw = max(fwidth(tile), vec2(1e-4));
-    float barX = smoothstep(5.0 - fw.x, 5.0 + fw.x, tile.x) *
-                 (1.0 - smoothstep(19.0 - fw.x, 19.0 + fw.x, tile.x));
-    float barY = smoothstep(246.0 - fw.y, 246.0 + fw.y, tile.y) *
-                 (1.0 - smoothstep(248.0 - fw.y, 248.0 + fw.y, tile.y));
-    vec3 paper = m.color.rgb;
-    float gray = dot(paper, vec3(0.299, 0.587, 0.114)) * 255.0;
-    vec3 mark = gray > 145.0 ? vec3(0.8745, 0.4431, 0.0235) : vec3(0.9490, 0.6745, 0.1608);
-    vec3 ink = linearColor(mix(paper, mark, barX * barY));
+    vec3 ink;
+    if (m.flags.y > 0.5) {
+        // 脊背标题模式：直接采样 label 绑定的混合竖排曲名纹理，并与程序化封条共享同一套光照。
+        ink = linearColor(texture(label, vec2(uv.x, 1.0 - uv.y)).rgb);
+    } else {
+        vec2 tile = vec2(uv.x * 23.0 + 0.5, (1.0 - uv.y) * 255.0 + 0.5);
+        vec2 fw = max(fwidth(tile), vec2(1e-4));
+        float barX = smoothstep(5.0 - fw.x, 5.0 + fw.x, tile.x) *
+                     (1.0 - smoothstep(19.0 - fw.x, 19.0 + fw.x, tile.x));
+        float barY = smoothstep(246.0 - fw.y, 246.0 + fw.y, tile.y) *
+                     (1.0 - smoothstep(248.0 - fw.y, 248.0 + fw.y, tile.y));
+        vec3 paper = m.color.rgb;
+        float gray = dot(paper, vec3(0.299, 0.587, 0.114)) * 255.0;
+        vec3 mark = gray > 145.0 ? vec3(0.8745, 0.4431, 0.0235) : vec3(0.9490, 0.6745, 0.1608);
+        ink = linearColor(mix(paper, mark, barX * barY));
+    }
     vec3 n = normalize(normal);
     vec3 eye = normalize(g.eye.xyz - world);
     if (dot(n, eye) < 0.0) {
@@ -873,7 +882,7 @@ void main() {
 }
 """
 
-    /** CD 盒侧面曲名覆盖层：实例化平面 + 曲名纹理（纸底与墨色均在 CPU 端生成）。 */
+    /** CD 盒侧面曲名覆盖层：莱茵主题专用，带边缘柔化、菲涅尔高光与雾效融合。 */
     const val SPINE_VERT = """#version 300 es
 precision highp float;
 $COMMON_BLOCK
@@ -886,6 +895,8 @@ layout(location = 5) in vec4 model2;
 layout(location = 6) in vec4 model3;
 out vec2 v_uv;
 out float v_viewZ;
+out vec3 v_world;
+out vec3 v_normal;
 void main() {
     mat4 model = mat4(model0, model1, model2, model3);
     vec4 world = model * vec4(position, 1.0);
@@ -893,6 +904,8 @@ void main() {
     gl_Position = correction * g.projection * eye;
     v_uv = uv;
     v_viewZ = -eye.z;
+    v_world = world.xyz;
+    v_normal = normalize((model * vec4(normal, 0.0)).xyz);
 }
 """
 
@@ -902,15 +915,27 @@ $COMMON_BLOCK
 uniform sampler2D spineTex;
 in vec2 v_uv;
 in float v_viewZ;
+in vec3 v_world;
+in vec3 v_normal;
 out vec4 fragColor;
 void main() {
     vec3 paper = linearColor(texture(spineTex, vec2(v_uv.x, 1.0 - v_uv.y)).rgb);
-    // 简洁受光：与封条纸张观感一致，沿高度带轻微明暗渐变。
-    float shade = mix(0.80, 1.04, saturate(v_uv.y));
+    float rimX = smoothstep(0.36, 0.50, abs(v_uv.x - 0.5));
+    float rimY = smoothstep(0.45, 0.50, abs(v_uv.y - 0.5));
+    float caseEdge = max(rimX, rimY);
+    vec3 n = normalize(v_normal);
+    vec3 v = normalize(g.eye.xyz - v_world);
+    if (dot(n, v) < 0.0) {
+        n = -n;
+    }
+    float fresnel = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 3.0);
+    float shade = mix(0.84, 1.06, saturate(v_uv.y));
     vec3 rgb = paper * shade;
-    // 轻雾与场景统一，避免远处封条过亮。
+    rgb += mix(vec3(0.08, 0.09, 0.10), vec3(0.24, 0.30, 0.38), g.viewport.z) * fresnel * 0.45;
+    rgb = archiveHoverGlow(rgb, v_world);
     rgb = mix(rgb, g.fogColor.rgb, smoothstep(g.fog.x, g.fog.y, v_viewZ));
-    fragColor = vec4(rgb, 1.0);
+    float alpha = mix(1.0, 0.36, caseEdge);
+    fragColor = vec4(rgb, alpha);
 }
 """
 
@@ -1117,26 +1142,99 @@ void main() {
 }
 """
 
+    /** 四分之一分辨率 9-tap Kawase 模糊通道（供透明主题液态玻璃面板实时折射背景使用）。 */
+    const val BLUR_FRAG = """#version 300 es
+precision highp float;
+precision highp sampler2D;
+uniform sampler2D srcTex;
+uniform float uOffset;
+in vec2 v_uv;
+out vec4 fragColor;
+
+vec2 flipY(vec2 uv) {
+    return vec2(uv.x, 1.0 - uv.y);
+}
+
+void main() {
+    vec2 texel = 1.0 / vec2(textureSize(srcTex, 0));
+    vec2 uv = flipY(v_uv);
+    vec2 d = texel * uOffset;
+    vec3 sum = texture(srcTex, clamp(uv, texel, 1.0 - texel)).rgb * 4.0;
+    sum += texture(srcTex, clamp(uv + vec2(-d.x, -d.y), texel, 1.0 - texel)).rgb * 2.0;
+    sum += texture(srcTex, clamp(uv + vec2( d.x, -d.y), texel, 1.0 - texel)).rgb * 2.0;
+    sum += texture(srcTex, clamp(uv + vec2(-d.x,  d.y), texel, 1.0 - texel)).rgb * 2.0;
+    sum += texture(srcTex, clamp(uv + vec2( d.x,  d.y), texel, 1.0 - texel)).rgb * 2.0;
+    sum += texture(srcTex, clamp(uv + vec2(-d.x * 1.5, 0.0), texel, 1.0 - texel)).rgb;
+    sum += texture(srcTex, clamp(uv + vec2( d.x * 1.5, 0.0), texel, 1.0 - texel)).rgb;
+    sum += texture(srcTex, clamp(uv + vec2(0.0, -d.y * 1.5), texel, 1.0 - texel)).rgb;
+    sum += texture(srcTex, clamp(uv + vec2(0.0,  d.y * 1.5), texel, 1.0 - texel)).rgb;
+    fragColor = vec4(sum / 16.0, 1.0);
+}
+"""
+
     const val FINAL_FRAG = """#version 300 es
 precision highp float;
 $COMMON_BLOCK
 uniform sampler2D sceneColor;
 /** TAA 历史或 FSR 输出：已经是色调映射后的 sRGB 颜色。 */
 uniform sampler2D aaColor;
+/** 四分之一分辨率模糊场景，供液态玻璃面板实时折射采样。 */
+uniform sampler2D glassBlurTex;
 /** 1 = 主色取 aaColor（TAA / FSR 的呈现阶段），0 = 走 HDR 采样 + ACES。 */
 uniform float useAa;
 /** 1 = 只输出色调映射结果、不做底部亚克力合成（TAA / FSR 的输入阶段）。 */
 uniform float skipAcrylic;
 /** 可变分辨率低档：场景有效光栅区占场景纹理的比例（1,1 = 全幅，低档按输出 60% 缩放）。 */
 uniform vec2 sceneExtent;
+/** 实时液态玻璃面板数量与归一化矩形（left, top, right, bottom）及参数（radiusUvY, accent, alpha, _）。 */
+uniform int uGlassPanelCount;
+uniform vec4 uGlassRects[12];
+uniform vec4 uGlassMeta[12];
+/** 底部拆分导航融球：主胶囊归一化矩形（l, t, r, b）与搜索圆键（cx, cy, radiusUvY, mergeKUvY）。 */
+uniform vec4 uGlassDockPill;
+uniform vec4 uGlassDockCircle;
 in vec2 v_uv;
 out vec4 fragColor;
 
-// backend.x 在 uploadGlobals 里恒为 1.0（FBO 为 Y-up），所以 rtUV 恒等于「只翻转 y」。
-// 这里写死成无分支版本：算式与 rtUV 的 backend.x > 0.5 分支逐位一致，
-// 但每次调用省掉一次 uniform 读取 + 比较 + 选择，最终合成每像素要调 4~9 次。
 vec2 flipY(vec2 uv) {
     return vec2(uv.x, 1.0 - uv.y);
+}
+
+float sdRoundedBox(vec2 p, vec2 b, float r) {
+    vec2 q = abs(p) - b + vec2(r);
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+float sminGlass(float a, float b, float k) {
+    if (k <= 0.0001) {
+        return min(a, b);
+    }
+    float h = max(k - abs(a - b), 0.0) / k;
+    return min(a, b) - h * h * k * 0.25;
+}
+
+float sdDockGlass(vec2 pScreen, float aspect) {
+    vec2 center = vec2((uGlassDockPill.x + uGlassDockPill.z) * 0.5 * aspect, (uGlassDockPill.y + uGlassDockPill.w) * 0.5);
+    vec2 halfSize = vec2(max((uGlassDockPill.z - uGlassDockPill.x) * 0.5 * aspect, 0.001), max((uGlassDockPill.w - uGlassDockPill.y) * 0.5, 0.001));
+    float radius = min(halfSize.x, halfSize.y);
+    float dPill = sdRoundedBox(pScreen - center, halfSize, radius);
+    if (uGlassDockCircle.z > 0.001) {
+        vec2 cPos = vec2(uGlassDockCircle.x * aspect, uGlassDockCircle.y);
+        float dCirc = length(pScreen - cPos) - uGlassDockCircle.z;
+        return sminGlass(dPill, dCirc, max(uGlassDockCircle.w, 0.0));
+    }
+    return dPill;
+}
+
+vec2 sdRoundedBoxNormal(vec2 p, vec2 b, float r) {
+    vec2 q = abs(p) - b + vec2(r);
+    vec2 s = vec2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
+    if (q.x > 0.0 || q.y > 0.0) {
+        vec2 g = max(q, 0.0);
+        float len = max(length(g), 1e-5);
+        return (g / len) * s;
+    }
+    return (q.x > q.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0)) * s;
 }
 
 // 低档场景只栅格化在纹理左下角 origin 锚定的有效区里：按 extent 缩放采样，
@@ -1191,6 +1289,103 @@ void main() {
             float acrylicBlend = mix(mix(0.38, 0.80, body), mix(0.22, 0.56, body), glassMode);
             vec3 acrylic = mix(frosted, tint, acrylicBlend) + grain * 0.004;
             rgb = mix(rgb, acrylic, clamp(fade * maskFactor, 0.0, 1.0));
+        }
+    }
+
+    if (skipAcrylic < 0.5 && (uGlassPanelCount > 0 || uGlassDockPill.z > uGlassDockPill.x)) {
+        float aspect = g.viewport.x / max(g.viewport.y, 1.0);
+        vec2 pScreen = v_uv * vec2(aspect, 1.0);
+        float aa = max(1.25 / max(g.viewport.y, 1.0), 0.0008);
+        for (int i = 0; i < 12; ++i) {
+            if (i >= uGlassPanelCount) {
+                break;
+            }
+            vec4 rect = uGlassRects[i];
+            vec4 meta = uGlassMeta[i];
+            vec2 center = vec2((rect.x + rect.z) * 0.5 * aspect, (rect.y + rect.w) * 0.5);
+            vec2 halfSize = vec2(max((rect.z - rect.x) * 0.5 * aspect, 0.001), max((rect.w - rect.y) * 0.5, 0.001));
+            float radius = clamp(meta.x, 0.0, min(halfSize.x, halfSize.y));
+            vec2 p = pScreen - center;
+            float d = sdRoundedBox(p, halfSize, radius);
+            float alpha = clamp(meta.z, 0.0, 1.0);
+            if (d > 0.025 || alpha <= 0.001) {
+                continue;
+            }
+            float dShadow = sdRoundedBox(p - vec2(0.0, 0.004), halfSize, radius);
+            if (dShadow > 0.0) {
+                float shadow = exp(-dShadow * 88.0) * 0.24 * alpha;
+                rgb *= (1.0 - shadow);
+            }
+            if (d < aa) {
+                float bevelBand = min(0.015, min(halfSize.x, halfSize.y) * 0.65);
+                float edge = 1.0 - smoothstep(-bevelBand, 0.0, d);
+                float bevel = pow(edge, 2.6);
+                vec2 n = sdRoundedBoxNormal(p, halfSize, radius);
+                float invAspect = 1.0 / max(aspect, 0.25);
+                vec2 refractOff = -n * bevel * vec2(0.011 * invAspect, 0.011);
+                vec2 disp = -n * bevel * vec2(0.0018 * invAspect, 0.0018);
+                vec2 uvR = clamp(v_uv + refractOff + disp, vec2(0.002), vec2(0.998));
+                vec2 uvG = clamp(v_uv + refractOff, vec2(0.002), vec2(0.998));
+                vec2 uvB = clamp(v_uv + refractOff - disp, vec2(0.002), vec2(0.998));
+                vec3 refracted = vec3(
+                    texture(glassBlurTex, flipY(uvR)).r,
+                    texture(glassBlurTex, flipY(uvG)).g,
+                    texture(glassBlurTex, flipY(uvB)).b
+                );
+                float luma = dot(refracted, vec3(0.2126, 0.7152, 0.0722));
+                refracted = mix(vec3(luma), refracted, 1.32);
+                vec3 baseTint = mix(vec3(0.048, 0.080, 0.142), vec3(0.10, 0.25, 0.48), meta.y * 0.60);
+                vec3 glassCol = mix(refracted, baseTint, mix(0.36, 0.24, edge));
+                float localTop = saturate((v_uv.y - rect.y) / max(rect.w - rect.y, 1e-4));
+                glassCol += vec3(0.88, 0.94, 1.0) * (1.0 - localTop) * 0.052;
+                float rim = exp(-abs(d) * 520.0);
+                float innerCaustic = smoothstep(-0.007, -0.0009, d) * smoothstep(0.0, -0.0012, d);
+                float keyLight = pow(max(dot(n, normalize(vec2(-0.68, -0.73))), 0.0), 1.8);
+                float fillLight = pow(max(dot(n, normalize(vec2(0.68, 0.73))), 0.0), 2.2);
+                vec3 rimCol = mix(vec3(0.90, 0.95, 1.0), vec3(0.44, 0.74, 1.0), meta.y * 0.65);
+                glassCol += rimCol * (rim * (0.14 + 0.56 * keyLight + 0.28 * fillLight) + innerCaustic * 0.18);
+                float cov = smoothstep(aa, -aa, d) * alpha;
+                rgb = mix(rgb, glassCol, cov);
+            }
+        }
+        if (uGlassDockPill.z > uGlassDockPill.x) {
+            float d = sdDockGlass(pScreen, aspect);
+            if (d <= 0.025) {
+                float dShadow = sdDockGlass(pScreen - vec2(0.0, 0.004), aspect);
+                if (dShadow > 0.0) {
+                    rgb *= (1.0 - exp(-dShadow * 88.0) * 0.26);
+                }
+                if (d < aa) {
+                    float eps = 0.0012;
+                    vec2 grad = vec2(
+                        sdDockGlass(pScreen + vec2(eps, 0.0), aspect) - sdDockGlass(pScreen - vec2(eps, 0.0), aspect),
+                        sdDockGlass(pScreen + vec2(0.0, eps), aspect) - sdDockGlass(pScreen - vec2(0.0, eps), aspect)
+                    );
+                    vec2 n = grad / max(length(grad), 1e-5);
+                    float edge = 1.0 - smoothstep(-0.016, 0.0, d);
+                    float bevel = pow(edge, 2.5);
+                    float invAspect = 1.0 / max(aspect, 0.25);
+                    vec2 refractOff = -n * bevel * vec2(0.012 * invAspect, 0.012);
+                    vec2 disp = -n * bevel * vec2(0.0020 * invAspect, 0.0020);
+                    vec3 refracted = vec3(
+                        texture(glassBlurTex, flipY(clamp(v_uv + refractOff + disp, vec2(0.002), vec2(0.998)))).r,
+                        texture(glassBlurTex, flipY(clamp(v_uv + refractOff, vec2(0.002), vec2(0.998)))).g,
+                        texture(glassBlurTex, flipY(clamp(v_uv + refractOff - disp, vec2(0.002), vec2(0.998)))).b
+                    );
+                    float luma = dot(refracted, vec3(0.2126, 0.7152, 0.0722));
+                    refracted = mix(vec3(luma), refracted, 1.32);
+                    vec3 baseTint = vec3(0.052, 0.086, 0.152);
+                    vec3 glassCol = mix(refracted, baseTint, mix(0.38, 0.26, edge));
+                    float localTop = saturate((v_uv.y - uGlassDockPill.y) / max(uGlassDockPill.w - uGlassDockPill.y, 1e-4));
+                    glassCol += vec3(0.90, 0.95, 1.0) * (1.0 - localTop) * 0.058;
+                    float rim = exp(-abs(d) * 520.0);
+                    float innerCaustic = smoothstep(-0.007, -0.0009, d) * smoothstep(0.0, -0.0012, d);
+                    float keyLight = pow(max(dot(n, normalize(vec2(-0.68, -0.73))), 0.0), 1.8);
+                    float fillLight = pow(max(dot(n, normalize(vec2(0.68, 0.73))), 0.0), 2.2);
+                    glassCol += vec3(0.90, 0.95, 1.0) * (rim * (0.16 + 0.56 * keyLight + 0.28 * fillLight) + innerCaustic * 0.20);
+                    rgb = mix(rgb, glassCol, smoothstep(aa, -aa, d));
+                }
+            }
         }
     }
     fragColor = vec4(rgb, 1.0);

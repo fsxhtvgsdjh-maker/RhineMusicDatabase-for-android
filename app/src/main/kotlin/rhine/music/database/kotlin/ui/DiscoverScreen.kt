@@ -227,7 +227,12 @@ fun DiscoverScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
+                    contentPadding = PaddingValues(
+                        start = 20.dp,
+                        end = 20.dp,
+                        top = 14.dp,
+                        bottom = 14.dp + LocalGlassBottomInset.current,
+                    ),
                 ) {
                     when {
                         categoryPicker -> item {

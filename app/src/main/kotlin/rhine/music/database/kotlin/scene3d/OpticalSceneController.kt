@@ -368,6 +368,20 @@ class OpticalSceneController {
         }
 
     @Volatile
+    private var archivePanelTopRatioState: Float = 0.58f
+
+    /** 竖屏资料库底部播放队列顶边占屏幕高度的比例（随拖动边界实时同步到 3D 底部亚克力衬底）。 */
+    var archivePanelTopRatio: Float
+        get() = archivePanelTopRatioState
+        set(value) {
+            val clamped = value.coerceIn(0.25f, 0.92f)
+            if (kotlin.math.abs(archivePanelTopRatioState - clamped) > 0.001f) {
+                archivePanelTopRatioState = clamped
+                requestInvalidate()
+            }
+        }
+
+    @Volatile
     private var detailScopeState: CdDetailScope = CdDetailScope.EXTENDED
 
     /** 详情态取景范围：EXTENDED 保留邻卡精细盒体。 */
@@ -2584,8 +2598,8 @@ class OpticalSceneController {
             fogFar = fogFar.toFloat(),
             theme = bgTheme.toFloat(),
             detail = detailF,
-            // 底部纸色衬底：资料库态从 58% 屏高开始，详情态收敛到面板顶边；俯瞰态关闭（对齐上游 1.0 - overview）。
-            songPanelTop = lerp(lerp(0.58, panelTopRatio.toDouble(), detail), 1.2, overview).toFloat(),
+            // 底部纸色衬底：资料库态跟随播放队列顶边，详情态收敛到面板顶边；俯瞰态关闭（对齐上游 1.0 - overview）。
+            songPanelTop = lerp(lerp(archivePanelTopRatio.toDouble(), panelTopRatio.toDouble(), detail), 1.2, overview).toFloat(),
             emitterWorld = actorModel,
             emitterInverse = actorModel.inverse(),
             lightPower = 1f,

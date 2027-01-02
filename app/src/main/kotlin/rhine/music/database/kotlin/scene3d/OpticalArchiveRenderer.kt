@@ -15,6 +15,7 @@ import rhine.music.database.kotlin.protocol.AaMode
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
@@ -43,6 +44,7 @@ class OpticalArchiveRenderer(
         private const val MAX_COVER_UPLOADS_PER_FRAME = 2
         private const val MAX_LABEL_UPLOADS_PER_FRAME = 2
         private const val MAX_SPINE_UPLOADS_PER_FRAME = 2
+        private const val MAX_GLASS_PANELS = 12
         private const val FLOATS_PER_VERTEX = 8
         private const val VERTEX_STRIDE_BYTES = FLOATS_PER_VERTEX * 4
         private const val FLOATS_PER_INSTANCE = 20
@@ -333,8 +335,143 @@ class OpticalArchiveRenderer(
         }
     }
 
-    /** 封面键 → 生成该封条纹理时使用的 标题|纸底色 键，用于判断是否需要重绘。 */
+    /** 封面键 → 生成该封条纹理时使用的 标题|纸底色|主题 键，用于判断是否需要重绘。 */
     private val spineKeyBySong = HashMap<Int, String>()
+
+    // ---- 实时液态玻璃面板（GPU Kawase 模糊 + SDF 折射 / 色散 / 高光边缘）----
+
+    data class GlassPanel(
+        val left: Float,
+        val top: Float,
+        val right: Float,
+        val bottom: Float,
+        val cornerRadiusUvY: Float,
+        val accent: Float,
+        val alpha: Float,
+    )
+
+    data class GlassDockMetaball(
+        val pillLeft: Float,
+        val pillTop: Float,
+        val pillRight: Float,
+        val pillBottom: Float,
+        val circleCx: Float,
+        val circleCy: Float,
+        val circleRadiusUvY: Float,
+        val mergeKUvY: Float,
+    )
+
+    private val glassPanels = ConcurrentHashMap<String, GlassPanel>()
+    @Volatile
+    private var glassDockMetaball: GlassDockMetaball? = null
+    private val glassRectsFloats = FloatArray(MAX_GLASS_PANELS * 4)
+    private val glassMetaFloats = FloatArray(MAX_GLASS_PANELS * 4)
+    private val glassBlurTargets = arrayOf(ColorTarget(), ColorTarget())
+    private var blurProgram = 0
+    private var blurProgramFailed = false
+    private var blurOffsetLoc = -1
+    private var finalGlassPanelCountLoc = -1
+    private var finalGlassRectsLoc = -1
+    private var finalGlassMetaLoc = -1
+    private var finalGlassDockPillLoc = -1
+    private var finalGlassDockCircleLoc = -1
+
+    fun updateGlassPanel(
+        id: String,
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+        cornerRadiusUvY: Float,
+        accent: Float = 0f,
+        alpha: Float = 1f,
+    ) {
+        if (right - left <= 0.002f || bottom - top <= 0.002f || alpha <= 0.001f) {
+            removeGlassPanel(id)
+            return
+        }
+        val next = GlassPanel(
+            left = left.coerceIn(-0.15f, 1.15f),
+            top = top.coerceIn(-0.15f, 1.15f),
+            right = right.coerceIn(-0.15f, 1.15f),
+            bottom = bottom.coerceIn(-0.15f, 1.15f),
+            cornerRadiusUvY = cornerRadiusUvY.coerceAtLeast(0f),
+            accent = accent.coerceIn(0f, 1f),
+            alpha = alpha.coerceIn(0f, 1f),
+        )
+        val prev = glassPanels.put(id, next)
+        val changed = prev == null ||
+            kotlin.math.abs(prev.left - next.left) > 0.0015f ||
+            kotlin.math.abs(prev.top - next.top) > 0.0015f ||
+            kotlin.math.abs(prev.right - next.right) > 0.0015f ||
+            kotlin.math.abs(prev.bottom - next.bottom) > 0.0015f ||
+            kotlin.math.abs(prev.cornerRadiusUvY - next.cornerRadiusUvY) > 0.0015f ||
+            kotlin.math.abs(prev.accent - next.accent) > 0.01f ||
+            kotlin.math.abs(prev.alpha - next.alpha) > 0.01f
+        if (changed) requestRedraw()
+    }
+
+    fun removeGlassPanel(id: String) {
+        if (glassPanels.remove(id) != null) requestRedraw()
+    }
+
+    fun updateGlassDockMetaball(
+        pillLeft: Float,
+        pillTop: Float,
+        pillRight: Float,
+        pillBottom: Float,
+        circleCx: Float,
+        circleCy: Float,
+        circleRadiusUvY: Float,
+        mergeKUvY: Float,
+    ) {
+        if (pillRight - pillLeft <= 0.002f || pillBottom - pillTop <= 0.002f) {
+            clearGlassDockMetaball()
+            return
+        }
+        val next = GlassDockMetaball(
+            pillLeft = pillLeft.coerceIn(-0.15f, 1.15f),
+            pillTop = pillTop.coerceIn(-0.15f, 1.15f),
+            pillRight = pillRight.coerceIn(-0.15f, 1.15f),
+            pillBottom = pillBottom.coerceIn(-0.15f, 1.15f),
+            circleCx = circleCx.coerceIn(-0.15f, 1.15f),
+            circleCy = circleCy.coerceIn(-0.15f, 1.15f),
+            circleRadiusUvY = circleRadiusUvY.coerceAtLeast(0f),
+            mergeKUvY = mergeKUvY.coerceAtLeast(0f),
+        )
+        val prev = glassDockMetaball
+        glassDockMetaball = next
+        val changed = prev == null ||
+            kotlin.math.abs(prev.pillLeft - next.pillLeft) > 0.001f ||
+            kotlin.math.abs(prev.pillTop - next.pillTop) > 0.001f ||
+            kotlin.math.abs(prev.pillRight - next.pillRight) > 0.001f ||
+            kotlin.math.abs(prev.pillBottom - next.pillBottom) > 0.001f ||
+            kotlin.math.abs(prev.circleCx - next.circleCx) > 0.001f ||
+            kotlin.math.abs(prev.circleCy - next.circleCy) > 0.001f ||
+            kotlin.math.abs(prev.circleRadiusUvY - next.circleRadiusUvY) > 0.001f ||
+            kotlin.math.abs(prev.mergeKUvY - next.mergeKUvY) > 0.001f
+        if (changed) requestRedraw()
+    }
+
+    fun clearGlassDockMetaball() {
+        if (glassDockMetaball != null) {
+            glassDockMetaball = null
+            requestRedraw()
+        }
+    }
+
+    fun clearGlassPanels() {
+        var changed = false
+        if (glassPanels.isNotEmpty()) {
+            glassPanels.clear()
+            changed = true
+        }
+        if (glassDockMetaball != null) {
+            glassDockMetaball = null
+            changed = true
+        }
+        if (changed) requestRedraw()
+    }
 
     @Volatile
     var lastHeroCount: Int = 0
@@ -805,6 +942,14 @@ class OpticalArchiveRenderer(
         finalUseAaLoc = -1
         finalSkipAcrylicLoc = -1
         finalSceneExtentLoc = -1
+        finalGlassPanelCountLoc = -1
+        finalGlassRectsLoc = -1
+        finalGlassMetaLoc = -1
+        finalGlassDockPillLoc = -1
+        finalGlassDockCircleLoc = -1
+        blurProgram = 0
+        blurProgramFailed = false
+        blurOffsetLoc = -1
         taaCurInvViewProjLoc = -1
         taaCurViewProjLoc = -1
         taaPrevViewProjLoc = -1
@@ -818,7 +963,7 @@ class OpticalArchiveRenderer(
         // 上下文重建后所有离屏目标都要重新分配：fbo 与 tex 必须一起清零。
         // 只清 fbo 不清 tex 的话，重建时 deleteColorTarget 会按旧编号去删，
         // 而旧编号在新上下文里可能已经属于别的纹理。
-        for (target in arrayOf(ldrTarget, *taaHistory, *fsrTargets, fxaaTarget)) {
+        for (target in arrayOf(ldrTarget, *taaHistory, *fsrTargets, fxaaTarget, *glassBlurTargets)) {
             target.fbo = 0
             target.tex = 0
             target.width = 0
@@ -940,7 +1085,9 @@ class OpticalArchiveRenderer(
         val snap = controller.stepAndBuildFrame(viewWidth, viewHeight)
         lastHeroCount = snap.heroActors.size
         lastRackCount = snap.rackInstances.instanceCount
-        if (spineTitlesEnabledState) ensureSpineTextures(snap)
+        val glass = glassAssets
+        val useGlass = glassTheme && glass != null && glassProgram != 0
+        if (spineTitlesEnabledState) ensureSpineTextures(snap, useGlass)
         val mode = aaMode
         // 可变分辨率低档：场景视口按输出尺寸的 60% 等比缩小并锚定在场景纹理左下角原点。
         val (sceneW, sceneH) = motionRenderViewport(
@@ -971,8 +1118,6 @@ class OpticalArchiveRenderer(
             jitterPhase = 0
             snap.projection
         }
-        val glass = glassAssets
-        val useGlass = glassTheme && glass != null && glassProgram != 0
         uploadGlobals(snap, projection, useGlass)
         val unjitteredViewProj = snap.projection * snap.view
         // 深度缓冲由抖动投影渲染：TAA 重建世界坐标必须用抖动后的逆矩阵。
@@ -996,12 +1141,8 @@ class OpticalArchiveRenderer(
         GLES30.glClearColor(clear.x, clear.y, clear.z, 1f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
 
-        // CD 盒侧面曲名覆盖层先写入深度缓冲，再画地板 / 架体 / 焦点卡：
-        // 这样不透明盒体能正确遮挡后方封条，半透明外盖也会自然叠在曲名之上。
-        if (spineTitlesEnabledState) drawSpineTitles(snap)
-
         if (useGlass) {
-            // 透明主题：独立的一套模型 / 着色器 / 图集，与莱茵主题互不干扰。
+            // 透明主题：独立的一套模型 / 着色器 / 图集，脊背曲名在 Glass_Spine 分支内直接着色。
             drawGlassScene(glass!!, snap)
         } else {
             GLES30.glUseProgram(surfaceProgram)
@@ -1028,6 +1169,9 @@ class OpticalArchiveRenderer(
 
             // 1c. 前景焦点列 CD 盒（保留完整细节 + 半透明磨砂玻璃 + 旋转封面圆盘）
             drawHeroActors(loaded, snap)
+
+            // 1c+. 莱茵主题脊背曲名贴纸：画在焦点卡之后并做边缘渐隐 + 多边形偏移防 z-fighting。
+            if (spineTitlesEnabledState) drawSpineTitles(snap)
         }
         // 1d. 俯瞰态贴列 3D 歌单文字（Archive_HUD）与 3D 全息索引标尺（Archive_Index）
         snap.overview3d?.let { drawOverview3d(it, useGlass) }
@@ -1037,6 +1181,11 @@ class OpticalArchiveRenderer(
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
         GLES30.glDisable(GLES30.GL_CULL_FACE)
         GLES30.glDisable(GLES30.GL_BLEND)
+        val dockMeta = if (useGlass) glassDockMetaball else null
+        val blurReady = useGlass && (glassPanels.isNotEmpty() || dockMeta != null) && ensureBlurProgram()
+        val activePanels = if (blurReady) glassPanels.values.take(MAX_GLASS_PANELS) else emptyList()
+        val activeDock = if (blurReady) dockMeta else null
+        val hasLivePanels = activePanels.isNotEmpty() || activeDock != null
         if (useTaa || useFsr || useFxaa) {
             // 2a. HDR 场景 → 色调映射后的 LDR 中间结果。
             // SSAA 在这一步直接降采样到显示分辨率（场景 FBO 里存的是高分辨率画面）。
@@ -1049,8 +1198,10 @@ class OpticalArchiveRenderer(
             GLES30.glBindBufferBase(GLES30.GL_UNIFORM_BUFFER, 0, globalUbo)
             bindTexture(GLES30.GL_TEXTURE2, GLES30.GL_TEXTURE_2D, fboColorTex)
             bindTexture(GLES30.GL_TEXTURE7, GLES30.GL_TEXTURE_2D, whiteTex)
+            bindTexture(GLES30.GL_TEXTURE8, GLES30.GL_TEXTURE_2D, whiteTex)
             if (finalUseAaLoc >= 0) GLES30.glUniform1f(finalUseAaLoc, 0f)
             if (finalSkipAcrylicLoc >= 0) GLES30.glUniform1f(finalSkipAcrylicLoc, 1f)
+            uploadGlassPanels(emptyList(), null)
             setSceneExtent(extentX, extentY)
             drawFullscreenQuad()
 
@@ -1061,33 +1212,69 @@ class OpticalArchiveRenderer(
                 useFsr -> resolveFsr(resolveFxaa(fxaaTarget, fboWidth, fboHeight, ldrTarget.tex))
                 else -> resolveFxaa(fxaaTarget, viewWidth, viewHeight, ldrTarget.tex)
             }
+            val glassBlurTex = if (hasLivePanels) renderGlassBlur(aaTex) else whiteTex
 
-            // 2c. 呈现：主色取 AA 结果，底部亚克力过渡仍然采 HDR 场景。
+            // 2c. 呈现：主色取 AA 结果，底部亚克力过渡仍然采 HDR 场景，并叠加实时液态玻璃面板与融球折射。
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
             GLES30.glViewport(0, 0, viewWidth, viewHeight)
             GLES30.glUseProgram(finalProgram)
             GLES30.glBindBufferBase(GLES30.GL_UNIFORM_BUFFER, 0, globalUbo)
             bindTexture(GLES30.GL_TEXTURE2, GLES30.GL_TEXTURE_2D, fboColorTex)
             bindTexture(GLES30.GL_TEXTURE7, GLES30.GL_TEXTURE_2D, aaTex)
+            bindTexture(GLES30.GL_TEXTURE8, GLES30.GL_TEXTURE_2D, glassBlurTex)
             if (finalUseAaLoc >= 0) GLES30.glUniform1f(finalUseAaLoc, 1f)
             if (finalSkipAcrylicLoc >= 0) GLES30.glUniform1f(finalSkipAcrylicLoc, 0f)
+            uploadGlassPanels(activePanels, activeDock)
             setSceneExtent(extentX, extentY)
             drawFullscreenQuad()
             // 只有 TAA 维护历史：其他模式清掉有效标记，之后切回 TAA 时从当前帧重新积累。
             prevViewProj = if (useTaa) unjitteredViewProj else null
             taaHistoryValid = useTaa
         } else {
-            // 关闭（或后处理着色器创建失败时的降级）：单次全屏 pass 直接合成到屏幕。
-            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-            GLES30.glViewport(0, 0, viewWidth, viewHeight)
-            GLES30.glUseProgram(finalProgram)
-            GLES30.glBindBufferBase(GLES30.GL_UNIFORM_BUFFER, 0, globalUbo)
-            bindTexture(GLES30.GL_TEXTURE2, GLES30.GL_TEXTURE_2D, fboColorTex)
-            bindTexture(GLES30.GL_TEXTURE7, GLES30.GL_TEXTURE_2D, whiteTex)
-            if (finalUseAaLoc >= 0) GLES30.glUniform1f(finalUseAaLoc, 0f)
-            if (finalSkipAcrylicLoc >= 0) GLES30.glUniform1f(finalSkipAcrylicLoc, 0f)
-            setSceneExtent(extentX, extentY)
-            drawFullscreenQuad()
+            if (hasLivePanels) {
+                // 无 AA 路径下若存在实时玻璃面板或融球：先将 HDR 色调映射写入 ldrTarget，再做 4 遍 Kawase 模糊供折射采样。
+                ensureColorTarget(ldrTarget, fboWidth, fboHeight)
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, ldrTarget.fbo)
+                GLES30.glViewport(0, 0, fboWidth, fboHeight)
+                GLES30.glUseProgram(finalProgram)
+                GLES30.glBindBufferBase(GLES30.GL_UNIFORM_BUFFER, 0, globalUbo)
+                bindTexture(GLES30.GL_TEXTURE2, GLES30.GL_TEXTURE_2D, fboColorTex)
+                bindTexture(GLES30.GL_TEXTURE7, GLES30.GL_TEXTURE_2D, whiteTex)
+                bindTexture(GLES30.GL_TEXTURE8, GLES30.GL_TEXTURE_2D, whiteTex)
+                if (finalUseAaLoc >= 0) GLES30.glUniform1f(finalUseAaLoc, 0f)
+                if (finalSkipAcrylicLoc >= 0) GLES30.glUniform1f(finalSkipAcrylicLoc, 1f)
+                uploadGlassPanels(emptyList(), null)
+                setSceneExtent(extentX, extentY)
+                drawFullscreenQuad()
+
+                val glassBlurTex = renderGlassBlur(ldrTarget.tex)
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+                GLES30.glViewport(0, 0, viewWidth, viewHeight)
+                GLES30.glUseProgram(finalProgram)
+                GLES30.glBindBufferBase(GLES30.GL_UNIFORM_BUFFER, 0, globalUbo)
+                bindTexture(GLES30.GL_TEXTURE2, GLES30.GL_TEXTURE_2D, fboColorTex)
+                bindTexture(GLES30.GL_TEXTURE7, GLES30.GL_TEXTURE_2D, ldrTarget.tex)
+                bindTexture(GLES30.GL_TEXTURE8, GLES30.GL_TEXTURE_2D, glassBlurTex)
+                if (finalUseAaLoc >= 0) GLES30.glUniform1f(finalUseAaLoc, 1f)
+                if (finalSkipAcrylicLoc >= 0) GLES30.glUniform1f(finalSkipAcrylicLoc, 0f)
+                uploadGlassPanels(activePanels, activeDock)
+                setSceneExtent(extentX, extentY)
+                drawFullscreenQuad()
+            } else {
+                // 关闭（或后处理着色器创建失败时的降级）：单次全屏 pass 直接合成到屏幕。
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+                GLES30.glViewport(0, 0, viewWidth, viewHeight)
+                GLES30.glUseProgram(finalProgram)
+                GLES30.glBindBufferBase(GLES30.GL_UNIFORM_BUFFER, 0, globalUbo)
+                bindTexture(GLES30.GL_TEXTURE2, GLES30.GL_TEXTURE_2D, fboColorTex)
+                bindTexture(GLES30.GL_TEXTURE7, GLES30.GL_TEXTURE_2D, whiteTex)
+                bindTexture(GLES30.GL_TEXTURE8, GLES30.GL_TEXTURE_2D, whiteTex)
+                if (finalUseAaLoc >= 0) GLES30.glUniform1f(finalUseAaLoc, 0f)
+                if (finalSkipAcrylicLoc >= 0) GLES30.glUniform1f(finalSkipAcrylicLoc, 0f)
+                uploadGlassPanels(emptyList(), null)
+                setSceneExtent(extentX, extentY)
+                drawFullscreenQuad()
+            }
             prevViewProj = null
             taaHistoryValid = false
         }
@@ -1569,11 +1756,23 @@ class OpticalArchiveRenderer(
      * 把背景架实例按「到相机由近到远」排序后写进实例缓冲并上传，返回实例数。
      * 莱茵主题与透明主题共用这一份排序结果。
      */
+    private fun packSealRgb(rgb: FloatArray): Int {
+        val r = (rgb.getOrElse(0) { defaultSealColor[0] }.coerceIn(0f, 1f) * 31f).toInt()
+        val g = (rgb.getOrElse(1) { defaultSealColor[1] }.coerceIn(0f, 1f) * 63f).toInt()
+        val b = (rgb.getOrElse(2) { defaultSealColor[2] }.coerceIn(0f, 1f) * 31f).toInt()
+        return (r shl 11) or (g shl 5) or b
+    }
+
     /**
      * 上传背景架实例。[modeOverride] 非空时把实例 mode 通道整批改写——透明主题的封条
-     * 需要上游那套「mode 传递封条明灭」的取值，而同一批实例还要喂给不读 mode 的盘片与外盖。
+     * 需要上游那套「mode 传递封条明灭」的取值；[glassActive] 为真时写入打包封条色与盒顶高度，
+     * 供玻璃着色器计算邻盒遮挡与封条漫射补光。
      */
-    private fun uploadRackInstances(snap: SceneFrameSnapshot, modeOverride: Float? = null): Int {
+    private fun uploadRackInstances(
+        snap: SceneFrameSnapshot,
+        modeOverride: Float? = null,
+        glassActive: Boolean = false,
+    ): Int {
         val count = snap.rackInstances.instanceCount
         if (count <= 0) return 0
 
@@ -1585,12 +1784,26 @@ class OpticalArchiveRenderer(
                     .asFloatBuffer()
         }
         rackInstanceBuffer.clear()
+        val packedSeal = if (glassActive) packSealRgb(defaultSealColor).toFloat() else 0f
         // 按到相机的距离从近到远提交实例：片元着色器很贵（3D 光场 + 法线图集），
         // 不排序时远处的卡片先画、近处的再把它整片盖掉，等于白算一遍。
         // 排序后靠深度测试的 early-z 直接丢弃被遮挡的片元。
         // 距离平方非负，直接用 float 位模式当高位键、实例序号当低位键，排序无需装箱。
         val matrices = snap.rackInstances.matrices
         val states = snap.rackInstances.states
+        fun writeState(i: Int) {
+            if (glassActive) {
+                rackInstanceBuffer.put(packedSeal)
+                rackInstanceBuffer.put(matrices[i * 16 + 13] + 3.69f * matrices[i * 16 + 5])
+                rackInstanceBuffer.put(states[i * 4 + 2])
+                rackInstanceBuffer.put(modeOverride ?: states[i * 4 + 3])
+            } else if (modeOverride == null) {
+                rackInstanceBuffer.put(states, i * 4, 4)
+            } else {
+                rackInstanceBuffer.put(states, i * 4, 3)
+                rackInstanceBuffer.put(modeOverride)
+            }
+        }
         if (count > 1) {
             if (rackSortKeys.size < count) rackSortKeys = LongArray(max(count, rackSortKeys.size * 2))
             for (i in 0 until count) {
@@ -1604,22 +1817,12 @@ class OpticalArchiveRenderer(
             for (k in 0 until count) {
                 val i = (rackSortKeys[k] and 0xFFFFFFFFL).toInt()
                 rackInstanceBuffer.put(matrices, i * 16, 16)
-                if (modeOverride == null) {
-                    rackInstanceBuffer.put(states, i * 4, 4)
-                } else {
-                    rackInstanceBuffer.put(states, i * 4, 3)
-                    rackInstanceBuffer.put(modeOverride)
-                }
+                writeState(i)
             }
         } else {
             for (i in 0 until count) {
                 rackInstanceBuffer.put(matrices, i * 16, 16)
-                if (modeOverride == null) {
-                    rackInstanceBuffer.put(states, i * 4, 4)
-                } else {
-                    rackInstanceBuffer.put(states, i * 4, 3)
-                    rackInstanceBuffer.put(modeOverride)
-                }
+                writeState(i)
             }
         }
         rackInstanceBuffer.flip()
@@ -1912,7 +2115,8 @@ class OpticalArchiveRenderer(
      * 为当前视野前景卡片按需生成封条曲名纹理（每帧最多 2 张，避免切栏时卡顿）。
      * 标题来自已登记的曲目标签内容，纸底色取封面平均色（与封条底色保持一致）。
      */
-    private fun ensureSpineTextures(snap: SceneFrameSnapshot) {
+    private fun ensureSpineTextures(snap: SceneFrameSnapshot, useGlass: Boolean) {
+        val isDark = snap.theme >= 0.5f
         var generated = 0
         var pending = false
         for (actor in snap.heroActors) {
@@ -1921,14 +2125,14 @@ class OpticalArchiveRenderer(
                 ?: (if (actor.isSelected) activeLabelContent?.title else null)
                 ?: continue
             val paper = sealColorFor(actor)
-            val key = "$title|${(paper[0] * 255f).toInt()}|${(paper[1] * 255f).toInt()}|${(paper[2] * 255f).toInt()}"
+            val key = "$title|$useGlass|$isDark|${(paper[0] * 255f).toInt()}|${(paper[1] * 255f).toInt()}|${(paper[2] * 255f).toInt()}"
             val existing = spineTexBySong[actor.coverId]
             if (existing != null && spineKeyBySong[actor.coverId] == key) continue
             if (generated >= MAX_SPINE_UPLOADS_PER_FRAME) {
                 pending = true
                 continue
             }
-            val tex = renderSpineTexture(existing ?: 0, title, paper)
+            val tex = renderSpineTexture(existing ?: 0, title, paper, useGlass, isDark)
             if (tex != 0) {
                 spineTexBySong[actor.coverId] = tex
                 spineKeyBySong[actor.coverId] = key
@@ -1938,9 +2142,9 @@ class OpticalArchiveRenderer(
         if (generated > 0 || pending) requestRedraw()
     }
 
-    private fun renderSpineTexture(existingTex: Int, title: String, paper: FloatArray): Int {
+    private fun renderSpineTexture(existingTex: Int, title: String, paper: FloatArray, isGlass: Boolean, isDark: Boolean): Int {
         return runCatching {
-            val bitmap = LabelGlyphs.renderSpine(title, paper)
+            val bitmap = LabelGlyphs.renderSpine(title, paper, isGlass = isGlass, isDark = isDark)
             val texId = uploadBitmapToGlTexture(existingTex, bitmap)
             bitmap.recycle()
             texId
@@ -1950,7 +2154,7 @@ class OpticalArchiveRenderer(
         }
     }
 
-    /** 在当前场景深度缓冲之上绘制 CD 盒侧面曲名覆盖层（两种主题共用）。 */
+    /** 在莱茵主题前景盒体之上绘制柔和边缘混合的 CD 盒侧面曲名覆盖层。 */
     private fun drawSpineTitles(snap: SceneFrameSnapshot) {
         if (spineProgram == 0 || spineVertCount <= 0) return
         var began = false
@@ -1962,8 +2166,11 @@ class OpticalArchiveRenderer(
                 GLES30.glBindBufferBase(GLES30.GL_UNIFORM_BUFFER, 0, globalUbo)
                 GLES30.glEnable(GLES30.GL_DEPTH_TEST)
                 GLES30.glDepthFunc(GLES30.GL_LEQUAL)
-                GLES30.glDepthMask(true)
-                GLES30.glDisable(GLES30.GL_BLEND)
+                GLES30.glDepthMask(false)
+                GLES30.glEnable(GLES30.GL_BLEND)
+                GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+                GLES30.glEnable(GLES30.GL_POLYGON_OFFSET_FILL)
+                GLES30.glPolygonOffset(-1f, -1f)
                 GLES30.glDisable(GLES30.GL_CULL_FACE)
                 GLES30.glBindVertexArray(spineVao)
                 began = true
@@ -1971,6 +2178,11 @@ class OpticalArchiveRenderer(
             uploadSingleInstance(actor.model, 0f, 0f, actor.theme, 0f)
             bindTexture(GLES30.GL_TEXTURE4, GLES30.GL_TEXTURE_2D, tex)
             GLES30.glDrawArraysInstanced(GLES30.GL_TRIANGLES, 0, spineVertCount, 1)
+        }
+        if (began) {
+            GLES30.glDisable(GLES30.GL_POLYGON_OFFSET_FILL)
+            GLES30.glDisable(GLES30.GL_BLEND)
+            GLES30.glDepthMask(true)
         }
     }
 
@@ -2013,6 +2225,7 @@ class OpticalArchiveRenderer(
         heroFlag: Float = 0f,
         sealColor: FloatArray? = null,
         boxOpacity: Float = 1f,
+        useSpineTex: Float = 0f,
     ) {
         surfaceFloats[0] = sealColor?.get(0) ?: part.colorR
         surfaceFloats[1] = sealColor?.get(1) ?: part.colorG
@@ -2042,7 +2255,7 @@ class OpticalArchiveRenderer(
         surfaceFloats[18] = cosDisc
         surfaceFloats[19] = sinDisc
         surfaceFloats[20] = type
-        surfaceFloats[21] = 0f
+        surfaceFloats[21] = useSpineTex
         surfaceFloats[22] = 0f
         surfaceFloats[23] = 0f
         surfaceFloats[24] = part.colorR
@@ -2092,7 +2305,7 @@ class OpticalArchiveRenderer(
         // 上游把封条的明灭放在实例 mode 通道：详情页恒为 1，资料库取主题混合值（透明主题固定暗色，≈1）。
         // 只有封条（flags.x == 10）读 mode，盘片 / 外盖都不读，所以整批实例共用这一个值即可。
         val spineMode = if (snap.detail > 0.25f) 1f else snap.theme.coerceIn(0f, 1f)
-        val rackCount = uploadRackInstances(snap, spineMode)
+        val rackCount = uploadRackInstances(snap, spineMode, glassActive = true)
 
         // 1b. 背景架不透明部件：低多边形盘片 + 封条。
         GLES30.glDepthMask(true)
@@ -2118,12 +2331,23 @@ class OpticalArchiveRenderer(
             }
         }
 
-        // 1c. 焦点列不透明部件：盘面 / 轴心 / 螺钉 / 封条。
+        fun heroCoverFade(actor: CardActorState): Float {
+            val hasOwnCover = (actor.coverId >= 0 && coverTexBySong.containsKey(actor.coverId)) ||
+                (actor.isSelected && activeCoverTex != 0)
+            if (!hasOwnCover) return 0f
+            return if (actor.isSelected) {
+                max(actor.quality, detailCoverFade(snap.detail)).coerceIn(0f, 1f)
+            } else {
+                (actor.quality * 0.85f).coerceIn(0f, 1f)
+            }
+        }
+
+        // 1c. 焦点列不透明部件：银盘/封面印花（14/16）、轴心、螺钉、封条（可选混合竖排曲名纹理）。
         for (actor in snap.heroActors) {
             uploadSingleInstance(actor.model, actor.quality, actor.clarity, actor.theme, spineMode)
             val heroFlag = if (actor.isSelected) 1f else 0f
-            // 透明主题资料库盘片保持纯色颜料；详情页当前 CD 随 detail 进度淡入封面印花。
-            val coverFade = if (actor.isSelected) detailCoverFade(snap.detail) else 0f
+            val coverFade = heroCoverFade(actor)
+            val discType = if (coverFade > 0.001f) 16f else 14f
             bindGlassVaoWithInstance(heroSingleInstanceVbo)
             for (part in glass.parts) {
                 when (part.name) {
@@ -2135,7 +2359,7 @@ class OpticalArchiveRenderer(
                         }
                         uploadGlassSurface(
                             part,
-                            type = 17f,
+                            type = discType,
                             coverWeight = coverFade,
                             sealColor = sealColorFor(actor),
                             cosDisc = cos(actor.discAngle),
@@ -2149,15 +2373,27 @@ class OpticalArchiveRenderer(
                         drawGlassPart(part, 1)
                     }
                     "Glass_Spine" -> {
+                        val spineTex = if (spineTitlesEnabledState && actor.coverId >= 0) {
+                            spineTexBySong[actor.coverId] ?: 0
+                        } else {
+                            0
+                        }
+                        if (spineTex != 0) {
+                            bindTexture(GLES30.GL_TEXTURE4, GLES30.GL_TEXTURE_2D, spineTex)
+                        }
                         GLES30.glDisable(GLES30.GL_CULL_FACE)
                         uploadGlassSurface(
                             part,
                             type = 10f,
                             heroFlag = heroFlag,
                             sealColor = sealColorFor(actor),
+                            useSpineTex = if (spineTex != 0) 1f else 0f,
                         )
                         drawGlassPart(part, 1)
                         GLES30.glEnable(GLES30.GL_CULL_FACE)
+                        if (spineTex != 0) {
+                            bindTexture(GLES30.GL_TEXTURE4, GLES30.GL_TEXTURE_2D, glassAtlasTex)
+                        }
                     }
                 }
             }
@@ -2192,8 +2428,8 @@ class OpticalArchiveRenderer(
         for (actor in snap.heroActors) {
             uploadSingleInstance(actor.model, actor.quality, actor.clarity, actor.theme, spineMode)
             val heroFlag = if (actor.isSelected) 1f else 0f
-            // 详情态当前 CD 的玻璃外盖在盘面圆环内平滑镂空，让封面印花清晰透出。
-            val coverCutout = if (actor.isSelected) detailCoverFade(snap.detail) else 0f
+            // 盘面显示封面印花时，外盖在圆环内平滑镂空，让封面清晰透出。
+            val coverCutout = heroCoverFade(actor)
             bindGlassVaoWithInstance(heroSingleInstanceVbo)
             glass.parts.firstOrNull { it.name == "Glass_Glass" }?.let { part ->
                 uploadGlassSurface(
@@ -2368,9 +2604,15 @@ class OpticalArchiveRenderer(
         if (fgIdx >= 0) GLES30.glUniformBlockBinding(finalProgram, fgIdx, 0)
         GLES30.glUniform1i(GLES30.glGetUniformLocation(finalProgram, "sceneColor"), 2)
         GLES30.glUniform1i(GLES30.glGetUniformLocation(finalProgram, "aaColor"), 7)
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(finalProgram, "glassBlurTex"), 8)
         finalUseAaLoc = GLES30.glGetUniformLocation(finalProgram, "useAa")
         finalSkipAcrylicLoc = GLES30.glGetUniformLocation(finalProgram, "skipAcrylic")
         finalSceneExtentLoc = GLES30.glGetUniformLocation(finalProgram, "sceneExtent")
+        finalGlassPanelCountLoc = GLES30.glGetUniformLocation(finalProgram, "uGlassPanelCount")
+        finalGlassRectsLoc = GLES30.glGetUniformLocation(finalProgram, "uGlassRects[0]")
+        finalGlassMetaLoc = GLES30.glGetUniformLocation(finalProgram, "uGlassMeta[0]")
+        finalGlassDockPillLoc = GLES30.glGetUniformLocation(finalProgram, "uGlassDockPill")
+        finalGlassDockCircleLoc = GLES30.glGetUniformLocation(finalProgram, "uGlassDockCircle")
 
         if (glassProgram != 0) {
             GLES30.glUseProgram(glassProgram)
@@ -2631,6 +2873,93 @@ class OpticalArchiveRenderer(
 
     private fun setSceneExtent(x: Float, y: Float) {
         if (finalSceneExtentLoc >= 0) GLES30.glUniform2f(finalSceneExtentLoc, x, y)
+    }
+
+    private fun ensureBlurProgram(): Boolean {
+        if (blurProgram != 0) return true
+        if (blurProgramFailed) return false
+        val ok = runCatching {
+            val prog = createProgram(OpticalShaders.QUAD_VERT, OpticalShaders.BLUR_FRAG)
+            GLES30.glUseProgram(prog)
+            val bgIdx = GLES30.glGetUniformBlockIndex(prog, "GlobalBlock")
+            if (bgIdx >= 0) GLES30.glUniformBlockBinding(prog, bgIdx, 0)
+            GLES30.glUniform1i(GLES30.glGetUniformLocation(prog, "srcTex"), 2)
+            blurOffsetLoc = GLES30.glGetUniformLocation(prog, "uOffset")
+            blurProgram = prog
+        }.onFailure { error ->
+            Log.e(TAG, "液态玻璃模糊着色器创建失败，退回纯合成模式", error)
+        }.isSuccess
+        if (!ok) {
+            blurProgramFailed = true
+            blurProgram = 0
+            blurOffsetLoc = -1
+        }
+        return ok
+    }
+
+    private fun renderGlassBlur(sourceLdrTex: Int): Int {
+        val bw = max(1, viewWidth / 4)
+        val bh = max(1, viewHeight / 4)
+        ensureColorTarget(glassBlurTargets[0], bw, bh)
+        ensureColorTarget(glassBlurTargets[1], bw, bh)
+        GLES30.glUseProgram(blurProgram)
+        GLES30.glViewport(0, 0, bw, bh)
+
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, glassBlurTargets[0].fbo)
+        bindTexture(GLES30.GL_TEXTURE2, GLES30.GL_TEXTURE_2D, sourceLdrTex)
+        if (blurOffsetLoc >= 0) GLES30.glUniform1f(blurOffsetLoc, 1.5f)
+        drawFullscreenQuad()
+
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, glassBlurTargets[1].fbo)
+        bindTexture(GLES30.GL_TEXTURE2, GLES30.GL_TEXTURE_2D, glassBlurTargets[0].tex)
+        if (blurOffsetLoc >= 0) GLES30.glUniform1f(blurOffsetLoc, 2.5f)
+        drawFullscreenQuad()
+
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, glassBlurTargets[0].fbo)
+        bindTexture(GLES30.GL_TEXTURE2, GLES30.GL_TEXTURE_2D, glassBlurTargets[1].tex)
+        if (blurOffsetLoc >= 0) GLES30.glUniform1f(blurOffsetLoc, 3.75f)
+        drawFullscreenQuad()
+
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, glassBlurTargets[1].fbo)
+        bindTexture(GLES30.GL_TEXTURE2, GLES30.GL_TEXTURE_2D, glassBlurTargets[0].tex)
+        if (blurOffsetLoc >= 0) GLES30.glUniform1f(blurOffsetLoc, 5.0f)
+        drawFullscreenQuad()
+
+        return glassBlurTargets[1].tex
+    }
+
+    private fun uploadGlassPanels(panels: List<GlassPanel>, dock: GlassDockMetaball?) {
+        if (finalGlassDockPillLoc >= 0 && finalGlassDockCircleLoc >= 0) {
+            if (dock != null) {
+                GLES30.glUniform4f(finalGlassDockPillLoc, dock.pillLeft, dock.pillTop, dock.pillRight, dock.pillBottom)
+                GLES30.glUniform4f(finalGlassDockCircleLoc, dock.circleCx, dock.circleCy, dock.circleRadiusUvY, dock.mergeKUvY)
+            } else {
+                GLES30.glUniform4f(finalGlassDockPillLoc, 0f, 0f, 0f, 0f)
+                GLES30.glUniform4f(finalGlassDockCircleLoc, 0f, 0f, 0f, 0f)
+            }
+        }
+        if (finalGlassPanelCountLoc < 0) return
+        val count = panels.size.coerceAtMost(MAX_GLASS_PANELS)
+        GLES30.glUniform1i(finalGlassPanelCountLoc, count)
+        if (count == 0) return
+        for (i in 0 until count) {
+            val p = panels[i]
+            val o = i * 4
+            glassRectsFloats[o] = p.left
+            glassRectsFloats[o + 1] = p.top
+            glassRectsFloats[o + 2] = p.right
+            glassRectsFloats[o + 3] = p.bottom
+            glassMetaFloats[o] = p.cornerRadiusUvY
+            glassMetaFloats[o + 1] = p.accent
+            glassMetaFloats[o + 2] = p.alpha
+            glassMetaFloats[o + 3] = 0f
+        }
+        if (finalGlassRectsLoc >= 0) {
+            GLES30.glUniform4fv(finalGlassRectsLoc, count, glassRectsFloats, 0)
+        }
+        if (finalGlassMetaLoc >= 0) {
+            GLES30.glUniform4fv(finalGlassMetaLoc, count, glassMetaFloats, 0)
+        }
     }
 
     private fun drawFullscreenQuad() {

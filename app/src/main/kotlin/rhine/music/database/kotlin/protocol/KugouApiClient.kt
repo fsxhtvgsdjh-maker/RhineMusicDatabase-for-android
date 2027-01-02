@@ -1282,108 +1282,10 @@ class KugouApiClient(
         return out
     }
 
-    private fun parseCloudTrackRow(item: JSONObject): MusicTrack? {
-        val audio = item.optJSONObject("audio_info")
-        val base = item.optJSONObject("base")
-        val album = item.optJSONObject("album_info") ?: item.optJSONObject("albuminfo")
-        val hash = firstNonBlank(
-            item.optString("hash"),
-            item.optString("FileHash"),
-            audio?.optString("hash").orEmpty(),
-            audio?.optString("hash_128").orEmpty(),
-        )
-        if (hash.isBlank()) return null
-        val title = firstNonBlank(
-            item.optString("songname"),
-            item.optString("audio_name"),
-            base?.optString("audio_name").orEmpty(),
-            item.optString("remark"),
-            item.optString("SongName"),
-            item.optString("filename"),
-            item.optString("FileName"),
-            item.optString("name"),
-        )
-        val artist = firstNonBlank(
-            joinAuthors(item.optJSONArray("authors") ?: item.optJSONArray("singerinfo")),
-            item.optString("author_name"),
-            item.optString("singername"),
-            item.optString("SingerName"),
-            item.optString("singer"),
-            item.optString("nickname"),
-        )
-        val durationMs = firstPositiveLong(
-            item.optLong("timelen", 0L),
-            item.optLong("timelength", 0L),
-            audio?.optLong("duration", 0L) ?: 0L,
-            audio?.optLong("duration_128", 0L) ?: 0L,
-            audio?.optLong("timelength", 0L) ?: 0L,
-            audio?.optLong("timelength_128", 0L) ?: 0L,
-        ).takeIf { it > 0L }
-            ?: firstPositiveLong(item.optLong("Duration", 0L), item.optLong("time_length", 0L)) * 1000L
-        return MusicTrack(
-            id = hash,
-            title = title.ifBlank { "未命名曲目" },
-            artist = artist.ifBlank { "酷狗音乐" },
-            album = firstNonBlank(
-                album?.optString("album_name").orEmpty(),
-                album?.optString("name").orEmpty(),
-                item.optString("album_name"),
-                item.optString("albumname"),
-                item.optString("AlbumName"),
-            ),
-            albumId = firstNonBlank(
-                item.optString("album_id"),
-                item.optString("albumid"),
-                base?.optString("album_id").orEmpty(),
-                item.optString("AlbumID"),
-                album?.optString("id").orEmpty(),
-            ),
-            coverUrl = normalizeCover(
-                firstNonBlank(
-                    item.optString("sizable_cover"),
-                    item.optString("cover"),
-                    item.optString("imgurl"),
-                    item.optString("img_cover"),
-                    item.optString("flexible_cover"),
-                    item.optString("pic"),
-                    item.optString("img"),
-                    item.optString("Image"),
-                    item.optJSONObject("trans_param")?.optString("union_cover").orEmpty(),
-                    album?.optString("sizable_cover").orEmpty(),
-                    album?.optString("cover").orEmpty(),
-                ),
-            ),
-            durationMs = durationMs,
-            platform = MusicPlatform.KUGOU,
-            albumAudioId = firstNonBlank(
-                item.optString("album_audio_id"),
-                base?.optString("album_audio_id").orEmpty(),
-                item.optString("mixsongid"),
-                item.optString("MixSongID"),
-                item.optString("add_mixsongid"),
-            ),
-            fileId = firstNonBlank(item.optString("fileid"), item.optString("file_id")),
-        )
-    }
-
-    private fun joinAuthors(arr: JSONArray?): String {
-        if (arr == null) return ""
-        val names = ArrayList<String>(arr.length())
-        for (i in 0 until arr.length()) {
-            val entry = arr.optJSONObject(i) ?: continue
-            val author = entry.optJSONObject("base") ?: entry
-            val name = firstNonBlank(author.optString("author_name"), author.optString("name"), author.optString("AuthorName"))
-            if (name.isNotBlank()) names += name
-        }
-        return names.joinToString(" / ")
-    }
-
-    private fun firstNonBlank(vararg values: String): String =
-        values.firstOrNull { it.isNotBlank() }.orEmpty()
+    private fun parseCloudTrackRow(item: JSONObject): MusicTrack? =
+        parseCloudTrackRowStatic(item)
 
     private fun firstPositive(vararg values: Int): Int = values.firstOrNull { it > 0 } ?: 0
-
-    private fun firstPositiveLong(vararg values: Long): Long = values.firstOrNull { it > 0L } ?: 0L
 
     /**
      * 歌单（special）内的曲目。
@@ -2316,8 +2218,11 @@ class KugouApiClient(
             val r = arr.optJSONObject(i) ?: continue
             val hash = r.optString("FileHash")
             if (hash.isBlank()) continue
-            val artist = r.optString("SingerName").replace("、", " / ").ifBlank { "酷狗音乐" }
-            val rawName = r.optString("SongName").ifBlank { r.optString("FileName") }
+            val rawArtist = r.optString("SingerName").replace("、", " / ")
+            val pureTitle = r.optString("SongName")
+            val (splitArtist, splitTitle) = splitCombinedTrackName(r.optString("FileName"))
+            val artist = rawArtist.ifBlank { splitArtist }.ifBlank { "酷狗音乐" }
+            val rawName = pureTitle.ifBlank { splitTitle }
             val cover = normalizeCover(
                 r.optString("Image")
                     .ifBlank { r.optJSONObject("trans_param")?.optString("union_cover").orEmpty() },
@@ -2344,10 +2249,12 @@ class KugouApiClient(
             val r = arr.optJSONObject(i) ?: continue
             val hash = r.optString("hash")
             if (hash.isBlank()) continue
+            val pureTitle = r.optString("songname")
+            val (splitArtist, splitTitle) = splitCombinedTrackName(r.optString("filename"))
             out += MusicTrack(
                 id = hash,
-                title = r.optString("songname").ifBlank { r.optString("filename") },
-                artist = r.optString("singername").replace("、", " / ").ifBlank { "酷狗音乐" },
+                title = pureTitle.ifBlank { splitTitle }.ifBlank { "未命名曲目" },
+                artist = r.optString("singername").replace("、", " / ").ifBlank { splitArtist }.ifBlank { "酷狗音乐" },
                 album = r.optString("album_name"),
                 albumId = r.optString("album_id"),
                 coverUrl = normalizeCover(r.optJSONObject("trans_param")?.optString("union_cover").orEmpty()),
@@ -2361,6 +2268,135 @@ class KugouApiClient(
     }
 
     companion object {
+
+        /** 拆分「歌手 - 歌名」组合标题；若不含分隔符则返回 (空, 原串)。 */
+        internal fun splitCombinedTrackName(raw: String): Pair<String, String> {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return "" to ""
+            val sep = trimmed.indexOf(" - ")
+            return if (sep > 0) {
+                trimmed.substring(0, sep).trim() to trimmed.substring(sep + 3).trim()
+            } else {
+                "" to trimmed
+            }
+        }
+
+        private fun firstNonBlank(vararg values: String): String =
+            values.firstOrNull { it.isNotBlank() }.orEmpty()
+
+        private fun firstPositiveLong(vararg values: Long): Long = values.firstOrNull { it > 0L } ?: 0L
+
+        private fun joinAuthors(arr: JSONArray?): String {
+            if (arr == null) return ""
+            val names = ArrayList<String>(arr.length())
+            for (i in 0 until arr.length()) {
+                val entry = arr.optJSONObject(i) ?: continue
+                val author = entry.optJSONObject("base") ?: entry
+                val name = firstNonBlank(author.optString("author_name"), author.optString("name"), author.optString("AuthorName"))
+                if (name.isNotBlank()) names += name
+            }
+            return names.joinToString(" / ")
+        }
+
+        /**
+         * 解析酷狗云歌单 / pubsongs / 每日推荐 / 我喜欢 曲目行。
+         * 注意：酷狗接口的 `remark` 字段存的是专辑名（不是歌名），绝不能用于 title 兜底。
+         */
+        internal fun parseCloudTrackRowStatic(item: JSONObject): MusicTrack? {
+            val audio = item.optJSONObject("audio_info")
+            val base = item.optJSONObject("base")
+            val album = item.optJSONObject("album_info") ?: item.optJSONObject("albuminfo")
+            val hash = firstNonBlank(
+                item.optString("hash"),
+                item.optString("FileHash"),
+                audio?.optString("hash").orEmpty(),
+                audio?.optString("hash_128").orEmpty(),
+            )
+            if (hash.isBlank()) return null
+            val pureTitle = firstNonBlank(
+                item.optString("songname"),
+                base?.optString("songname").orEmpty(),
+                item.optString("SongName"),
+                item.optString("song_name"),
+            )
+            val combined = if (pureTitle.isBlank()) {
+                splitCombinedTrackName(
+                    firstNonBlank(
+                        item.optString("audio_name"),
+                        base?.optString("audio_name").orEmpty(),
+                        item.optString("filename"),
+                        item.optString("FileName"),
+                        item.optString("name"),
+                    ),
+                )
+            } else {
+                "" to ""
+            }
+            val title = pureTitle.ifBlank { combined.second }
+            val artist = firstNonBlank(
+                joinAuthors(item.optJSONArray("authors") ?: item.optJSONArray("singerinfo")),
+                item.optString("author_name"),
+                item.optString("singername"),
+                item.optString("SingerName"),
+                item.optString("singer"),
+                item.optString("nickname"),
+                combined.first,
+            )
+            val durationMs = firstPositiveLong(
+                item.optLong("timelen", 0L),
+                item.optLong("timelength", 0L),
+                audio?.optLong("duration", 0L) ?: 0L,
+                audio?.optLong("duration_128", 0L) ?: 0L,
+                audio?.optLong("timelength", 0L) ?: 0L,
+                audio?.optLong("timelength_128", 0L) ?: 0L,
+            ).takeIf { it > 0L }
+                ?: firstPositiveLong(item.optLong("Duration", 0L), item.optLong("time_length", 0L)) * 1000L
+            return MusicTrack(
+                id = hash,
+                title = title.ifBlank { "未命名曲目" },
+                artist = artist.ifBlank { "酷狗音乐" },
+                album = firstNonBlank(
+                    album?.optString("album_name").orEmpty(),
+                    album?.optString("name").orEmpty(),
+                    item.optString("album_name"),
+                    item.optString("albumname"),
+                    item.optString("AlbumName"),
+                    item.optString("remark"),
+                ),
+                albumId = firstNonBlank(
+                    item.optString("album_id"),
+                    item.optString("albumid"),
+                    base?.optString("album_id").orEmpty(),
+                    item.optString("AlbumID"),
+                    album?.optString("id").orEmpty(),
+                ),
+                coverUrl = normalizeCover(
+                    firstNonBlank(
+                        item.optString("sizable_cover"),
+                        item.optString("cover"),
+                        item.optString("imgurl"),
+                        item.optString("img_cover"),
+                        item.optString("flexible_cover"),
+                        item.optString("pic"),
+                        item.optString("img"),
+                        item.optString("Image"),
+                        item.optJSONObject("trans_param")?.optString("union_cover").orEmpty(),
+                        album?.optString("sizable_cover").orEmpty(),
+                        album?.optString("cover").orEmpty(),
+                    ),
+                ),
+                durationMs = durationMs,
+                platform = MusicPlatform.KUGOU,
+                albumAudioId = firstNonBlank(
+                    item.optString("album_audio_id"),
+                    base?.optString("album_audio_id").orEmpty(),
+                    item.optString("mixsongid"),
+                    item.optString("MixSongID"),
+                    item.optString("add_mixsongid"),
+                ),
+                fileId = firstNonBlank(item.optString("fileid"), item.optString("file_id")),
+            )
+        }
 
         /** 账号里没有官方「我喜欢」列表时，合成歌单用的名字。 */
         internal const val FAVORITE_LIST_NAME = "我喜欢"

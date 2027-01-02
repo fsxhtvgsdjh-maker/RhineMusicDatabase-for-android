@@ -10,6 +10,23 @@ import android.graphics.RectF
 import android.graphics.Typeface
 
 /**
+ * 判断字符是否应在 CD 脊背上直立竖排（汉字、假名、谚文）；
+ * 其余字符（拉丁字母、数字、常用符号）按连续片段顺时针旋转 90° 排版。
+ */
+internal fun isUprightSpineCodePoint(codePoint: Int): Boolean =
+    codePoint in 0x4E00..0x9FFF ||
+        codePoint in 0x3400..0x4DBF ||
+        codePoint in 0x20000..0x2CEAF ||
+        codePoint in 0xF900..0xFAFF ||
+        codePoint in 0x3040..0x309F ||
+        codePoint in 0x30A0..0x30FF ||
+        codePoint in 0x31F0..0x31FF ||
+        codePoint in 0xFF66..0xFF9F ||
+        codePoint in 0xAC00..0xD7AF ||
+        codePoint in 0x1100..0x11FF ||
+        codePoint in 0x3130..0x318F
+
+/**
  * CD 盒正面的曲目标签（贴纸）位图。
  *
  * 与 Qt/src/Glyphs.cpp 的 `Glyphs::label()` 一一对应：1024×440 的纸面，
@@ -34,9 +51,9 @@ object LabelGlyphs {
     /** 单行允许占用的最大宽度（Qt 的 954）。 */
     private const val MAX_TEXT_WIDTH = 954f
 
-    /** 透明主题 / 普通主题共用的封条（CD 盒侧面）标题纹理尺寸：窄长条，长边沿唱片盒高度方向。 */
-    const val SPINE_TEXTURE_WIDTH = 64
-    const val SPINE_TEXTURE_HEIGHT = 512
+    /** CD 盒侧面（封条）标题纹理尺寸：接近真实脊背 1:10.7 比例，避免文字纵向拉伸。 */
+    const val SPINE_TEXTURE_WIDTH = 96
+    const val SPINE_TEXTURE_HEIGHT = 1024
 
     /** 缩排时的最小字号（Qt 的 34）。 */
     private const val MIN_TEXT_SIZE = 34f
@@ -162,60 +179,188 @@ object LabelGlyphs {
         return paint.measureText(text)
     }
 
+    internal fun isUprightSpineCodePoint(codePoint: Int): Boolean =
+        rhine.music.database.kotlin.scene3d.isUprightSpineCodePoint(codePoint)
+
+    private data class SpineRun(val text: String, val upright: Boolean)
+
+    private fun splitSpineRuns(text: String): List<SpineRun> {
+        if (text.isEmpty()) return emptyList()
+        val out = ArrayList<SpineRun>()
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            val charLen = Character.charCount(cp)
+            if (isUprightSpineCodePoint(cp)) {
+                out += SpineRun(String(Character.toChars(cp)), true)
+                i += charLen
+            } else {
+                val start = i
+                i += charLen
+                while (i < text.length) {
+                    val nextCp = text.codePointAt(i)
+                    if (isUprightSpineCodePoint(nextCp)) break
+                    i += Character.charCount(nextCp)
+                }
+                out += SpineRun(text.substring(start, i), false)
+            }
+        }
+        return out
+    }
+
+    private fun measureSpineRuns(runs: List<SpineRun>, paint: Paint, fontSize: Float, gap: Float): Float {
+        if (runs.isEmpty()) return 0f
+        paint.textSize = fontSize
+        var total = 0f
+        for (idx in runs.indices) {
+            val run = runs[idx]
+            val advance = if (run.upright) fontSize * 1.06f else paint.measureText(run.text)
+            total += advance
+            if (idx < runs.lastIndex) {
+                val next = runs[idx + 1]
+                total += if (run.upright && next.upright) gap * 0.35f else gap
+            }
+        }
+        return total
+    }
+
+    private fun trimToCodePoints(text: String, dropLastCount: Int): String {
+        val count = text.codePointCount(0, text.length)
+        val keep = (count - dropLastCount).coerceAtLeast(0)
+        val endIdx = text.offsetByCodePoints(0, keep)
+        return text.substring(0, endIdx)
+    }
+
     /**
-     * CD 盒侧面（封条）曲名纹理：纸底取封面平均色，曲名从底向上竖排（旋转 -90°），
-     * 底端保留与玻璃封条一致的刻度标。文字颜色按纸底明度自动取深墨或浅墨。
+     * CD 盒侧面（封条）曲名纹理：对齐上游 RhiScene 混合竖排规格。
+     * - 左右各保留 12% 纯净纸底边距，避免 Glass_Spine 折叠边沿出现文字串色；
+     * - 汉字/假名/谚文直立自上而下排布，拉丁片段顺时针旋转 90°；
+     * - 底端保留与透明封条一致的刻度标（莱茵橙 / 太阳金），莱茵主题补充印刷细线与微弱压暗阴影。
      */
     @Synchronized
-    fun renderSpine(title: String, paper: FloatArray): Bitmap {
+    fun renderSpine(title: String, paper: FloatArray, isGlass: Boolean = false, isDark: Boolean = true): Bitmap {
         val width = SPINE_TEXTURE_WIDTH
         val height = SPINE_TEXTURE_HEIGHT
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        val pr = (paper.getOrElse(0) { 0.82f } * 255f).toInt().coerceIn(0, 255)
-        val pg = (paper.getOrElse(1) { 0.78f } * 255f).toInt().coerceIn(0, 255)
-        val pb = (paper.getOrElse(2) { 0.72f } * 255f).toInt().coerceIn(0, 255)
-        canvas.drawColor(Color.rgb(pr, pg, pb))
+        val pr = (paper.getOrElse(0) { 0.86f } * 255f).toInt().coerceIn(0, 255)
+        val pg = (paper.getOrElse(1) { 0.83f } * 255f).toInt().coerceIn(0, 255)
+        val pb = (paper.getOrElse(2) { 0.78f } * 255f).toInt().coerceIn(0, 255)
+        val basePaper = Color.rgb(pr, pg, pb)
+        canvas.drawColor(basePaper)
 
         val luminance = 0.299f * pr + 0.587f * pg + 0.114f * pb
-        val ink = if (luminance > 135f) Color.rgb(18, 15, 12) else Color.rgb(250, 246, 238)
+        val ink = if (luminance > 135f) Color.rgb(18, 16, 13) else Color.rgb(250, 246, 238)
         val mark = if (luminance > 145f) Color.rgb(223, 113, 6) else Color.rgb(242, 172, 41)
 
-        // 底端刻度标（沿宽度 22%..78%，距底约 14px）。
+        // 左右 12% 纯净留白，确保折叠面（u≈0.025）只采样到干净底色。
+        val marginX = width * 0.12f
         val markPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = mark
             style = Paint.Style.FILL
         }
-        canvas.drawRect(width * 0.22f, height - 15f, width * 0.78f, height - 10f, markPaint)
 
-        // 曲名：自底向上竖排；字号尽量撑满封条宽度，过长时先缩字号再截断补省略号。
+        if (!isGlass) {
+            // 莱茵档案印刷风：极细纸张侧边线与顶部锚点（仍严格落在 12% 留白内侧）。
+            val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (luminance > 135f) Color.argb(46, 24, 22, 18) else Color.argb(56, 245, 242, 235)
+                style = Paint.Style.STROKE
+                strokeWidth = 1.5f
+            }
+            canvas.drawLine(marginX + 2f, 20f, marginX + 2f, height - 20f, edgePaint)
+            canvas.drawLine(width - marginX - 2f, 20f, width - marginX - 2f, height - 20f, edgePaint)
+            val topTickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(if (isDark) 130 else 110, Color.red(ink), Color.green(ink), Color.blue(ink))
+                style = Paint.Style.FILL
+            }
+            canvas.drawRect(width * 0.24f, 18f, width * 0.76f, 22f, topTickPaint)
+            canvas.drawRect(width * 0.22f, height - 42f, width * 0.78f, height - 33f, markPaint)
+        } else {
+            // 透明封条刻度标与 glassSealColor 坐标一致（x∈[5/23, 19/23], y∈[246/255, 248/255]）。
+            canvas.drawRect(
+                width * (5f / 23f),
+                height * (245.5f / 255f),
+                width * (19f / 23f),
+                height * (249f / 255f),
+                markPaint,
+            )
+        }
+
+        val raw = title.trim().ifEmpty { "未命名曲目" }
+        val insetTop = 44f
+        val insetBottom = 72f
+        val maxHeight = height - insetTop - insetBottom
+        val gap = 10f
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = ink
             style = Paint.Style.FILL
             typeface = typefaceFor(Weight.BOLD)
+            textAlign = Paint.Align.CENTER
         }
-        val raw = title.trim().ifEmpty { "未命名曲目" }
-        val maxLength = height - 52f - 30f
-        var size = 42f
-        textPaint.textSize = size
-        while (textPaint.measureText(raw) > maxLength && size > 22f) {
-            size -= 1f
-            textPaint.textSize = size
-        }
+
+        var fontSize = 46f
         var shown = raw
-        while (textPaint.measureText(shown) > maxLength && shown.length > 1) {
-            shown = shown.dropLast(1)
+        var runs = splitSpineRuns(shown)
+        while (fontSize > 26f && measureSpineRuns(runs, textPaint, fontSize, gap) > maxHeight) {
+            fontSize -= 2f
         }
-        if (shown != raw) {
-            shown = shown.dropLast(1) + "…"
+        if (measureSpineRuns(runs, textPaint, fontSize, gap) > maxHeight) {
+            val totalCp = raw.codePointCount(0, raw.length)
+            var keep = totalCp - 1
+            while (keep > 1) {
+                val candidate = trimToCodePoints(raw, totalCp - keep).trimEnd() + "…"
+                val candRuns = splitSpineRuns(candidate)
+                if (measureSpineRuns(candRuns, textPaint, fontSize, gap) <= maxHeight) {
+                    shown = candidate
+                    runs = candRuns
+                    break
+                }
+                keep--
+            }
+            if (shown == raw) {
+                shown = trimToCodePoints(raw, totalCp - 1) + "…"
+                runs = splitSpineRuns(shown)
+            }
         }
-        canvas.save()
-        canvas.translate(width / 2f, height - 46f)
-        canvas.rotate(-90f)
+
+        textPaint.textSize = fontSize
+        val totalSpan = measureSpineRuns(runs, textPaint, fontSize, gap)
+        // 短标题略偏上居中，视觉重心更稳；长标题从 insetTop 向下展开。
+        var yCursor = insetTop + ((maxHeight - totalSpan).coerceAtLeast(0f) * 0.16f)
+        val cx = width / 2f
         val metrics = textPaint.fontMetrics
-        val baseline = -(metrics.ascent + metrics.descent) / 2f
-        canvas.drawText(shown, 0f, baseline, textPaint)
-        canvas.restore()
+        val baselineShift = -(metrics.ascent + metrics.descent) / 2f
+        val shadowColor = if (luminance > 135f) Color.argb(38, 255, 255, 255) else Color.argb(95, 0, 0, 0)
+        val shadowPaint = Paint(textPaint).apply { color = shadowColor }
+
+        for (idx in runs.indices) {
+            val run = runs[idx]
+            if (run.upright) {
+                val cellH = fontSize * 1.06f
+                val centerY = yCursor + cellH * 0.5f
+                if (!isGlass) {
+                    canvas.drawText(run.text, cx + 1f, centerY + baselineShift + 1.5f, shadowPaint)
+                }
+                canvas.drawText(run.text, cx, centerY + baselineShift, textPaint)
+                yCursor += cellH
+            } else {
+                val runLen = textPaint.measureText(run.text)
+                val centerY = yCursor + runLen * 0.5f
+                canvas.save()
+                canvas.translate(cx, centerY)
+                canvas.rotate(90f)
+                if (!isGlass) {
+                    canvas.drawText(run.text, 1.5f, baselineShift - 1f, shadowPaint)
+                }
+                canvas.drawText(run.text, 0f, baselineShift, textPaint)
+                canvas.restore()
+                yCursor += runLen
+            }
+            if (idx < runs.lastIndex) {
+                val next = runs[idx + 1]
+                yCursor += if (run.upright && next.upright) gap * 0.35f else gap
+            }
+        }
         return bitmap
     }
 }

@@ -1244,17 +1244,21 @@ fun WideDetailSheet(
     }
     Box(modifier = Modifier.fillMaxSize()) {
         // 右侧面板（半透明纸面，挡住背后的 3D 场景并消费触摸；透明主题改为圆角液态玻璃面板）
+        val hasLiveWideGlass = colors.isGlass && LocalGlassPanelHost.current != null
         val panelModifier = Modifier
             .offset(((x - 24f) * u).dp, (260f * u).dp)
             .size(((W - (x - 24f) - 35f) * u).dp, (696f * u).dp)
             .then(
                 if (colors.isGlass) {
-                    Modifier.liquidGlass(
-                        RoundedCornerShape((22f * u).dp),
-                        base = colors.paper,
-                        opacity = 0.76f,
-                        borderWidth = (1.2f * u).dp,
-                    )
+                    Modifier
+                        .liquidGlassBackdrop("glass_wide_panel", (22f * u).dp, enabled = hasLiveWideGlass)
+                        .liquidGlass(
+                            RoundedCornerShape((22f * u).dp),
+                            base = colors.paper,
+                            opacity = 0.72f,
+                            borderWidth = (1.2f * u).dp,
+                            liveBackdrop = hasLiveWideGlass,
+                        )
                 } else {
                     Modifier.background(colors.paper.copy(alpha = 0.95f))
                 },
@@ -1811,15 +1815,18 @@ fun WidePlayerBar(
     val timelineTop = if (glass) 990f else 984f
     Box(modifier = Modifier.fillMaxSize()) {
         // 播放条底：透明主题为一枚悬浮圆角液态玻璃条（参考上游 GlassPlayerBar）
+        val hasLiveWideGlass = glass && LocalGlassPanelHost.current != null
         val barModifier = if (glass) {
             Modifier
                 .offset((12f * u).dp, (982f * u).dp)
                 .size(((W - 24f) * u).dp, (94f * u).dp)
+                .liquidGlassBackdrop("glass_wide_bar", (28f * u).dp, enabled = hasLiveWideGlass)
                 .liquidGlass(
                     RoundedCornerShape((28f * u).dp),
                     base = colors.paper,
-                    opacity = 0.78f,
+                    opacity = 0.72f,
                     borderWidth = (1.2f * u).dp,
+                    liveBackdrop = hasLiveWideGlass,
                 )
         } else {
             Modifier

@@ -1,9 +1,13 @@
 package rhine.music.database.kotlin
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import rhine.music.database.kotlin.scene3d.LabelGlyphs
 import rhine.music.database.kotlin.scene3d.OpticalShaders
+import rhine.music.database.kotlin.scene3d.isUprightSpineCodePoint
+import rhine.music.database.kotlin.ui.LiquidGlassShaders
 import java.io.File
 
 /**
@@ -72,13 +76,58 @@ class FinalShaderTest {
         assertTrue("纯色盘片分支必须支持封面权重淡入", glass.contains("float coverFade = saturate(material.optics.w);"))
         assertTrue("盘面需混合银盘印花与封条底色", glass.contains("vec3 printed = mix(discColor, mix(printColor, edgeColor, foil), coverFade);"))
         assertTrue("盘面印花需随封面权重淡入", glass.contains("baseColor = mix(baseColor, printed, coverFade);"))
+        assertTrue("透明主题脊背需支持纹理曲名采样", glass.contains("if (m.flags.y > 0.5)"))
         val src = File("src/main/kotlin/rhine/music/database/kotlin/scene3d/OpticalArchiveRenderer.kt")
         if (!src.isFile) return
         val text = src.readText()
-        assertTrue("透明主题详情态盘片封面权重必须随 detail 进度淡入", text.contains("val coverFade = if (actor.isSelected) detailCoverFade(snap.detail) else 0f"))
+        assertTrue("透明主题盘片需按银盘(14)/封面印花(16)切换", text.contains("val discType = if (coverFade > 0.001f) 16f else 14f"))
         assertTrue("详情态盘片需绑定当前卡片封面纹理", text.contains("coverTextureFor(actor)"))
-        assertTrue("详情态玻璃外盖需在盘面圆环内平滑镂空", text.contains("val coverCutout = if (actor.isSelected) detailCoverFade(snap.detail) else 0f"))
+        assertTrue("外盖镂空权重需与盘面封面淡入权重一致", text.contains("val coverCutout = heroCoverFade(actor)"))
         assertTrue("外盖镂空权重需传给玻璃材质", text.contains("coverWeight = coverCutout"))
+    }
+
+    @Test
+    fun `liquid glass blur and refraction uniforms are wired`() {
+        val blur = OpticalShaders.BLUR_FRAG
+        assertTrue("BLUR_FRAG 必须保留 Kawase 偏移 uniform", blur.contains("uniform float uOffset;"))
+        assertTrue("FINAL_FRAG 必须声明 glassBlurTex", frag.contains("uniform sampler2D glassBlurTex;"))
+        assertTrue("FINAL_FRAG 必须声明 uGlassPanelCount", frag.contains("uniform int uGlassPanelCount;"))
+        assertTrue("FINAL_FRAG 必须实现 sdRoundedBox", frag.contains("float sdRoundedBox("))
+        assertTrue("FINAL_FRAG 必须声明 uGlassDockPill", frag.contains("uniform vec4 uGlassDockPill;"))
+        assertTrue("FINAL_FRAG 必须声明 uGlassDockCircle", frag.contains("uniform vec4 uGlassDockCircle;"))
+        assertTrue("FINAL_FRAG 必须实现 sminGlass", frag.contains("float sminGlass("))
+    }
+
+    @Test
+    fun `agsl metaball shaders and physics helpers stay valid`() {
+        val dock = LiquidGlassShaders.DOCK_BACKDROP_AGSL
+        val lens = LiquidGlassShaders.DROPLET_LENS_AGSL
+        assertTrue(dock.contains("uniform shader content;"))
+        assertTrue(dock.contains("float smin("))
+        assertTrue(dock.contains("float sdRoundBox("))
+        assertTrue(dock.contains("uniform float uMergeK;"))
+        assertTrue(lens.contains("uniform shader content;"))
+        assertTrue(lens.contains("uniform float4 uLensRect;"))
+
+        assertEquals(0f, LiquidGlassShaders.computeMetaballMergePx(100f, 300f, 60f, 1f), 1e-4f)
+        assertEquals(0f, LiquidGlassShaders.computeMetaballMergePx(250f, 250f, 60f, 0f), 1e-4f)
+        val peak = LiquidGlassShaders.computeMetaballMergePx(250f, 250f, 60f, 1f)
+        assertTrue("靠近间隙时融球强度应平滑升高，实际=$peak", peak > 30f && peak <= 60f * 0.72f + 1e-3f)
+        assertEquals(0f, LiquidGlassShaders.computeDropletVelocityStretch(0f, 1f), 1e-4f)
+        assertEquals(0.24f, LiquidGlassShaders.computeDropletVelocityStretch(9999f, 1f), 1e-4f)
+        assertTrue(LiquidGlassShaders.computeDropletVelocityStretch(-1400f, 1f) in 0.05f..0.20f)
+    }
+
+    @Test
+    fun `spine typography uses upright cjk and realistic aspect`() {
+        assertEquals(96, LabelGlyphs.SPINE_TEXTURE_WIDTH)
+        assertEquals(1024, LabelGlyphs.SPINE_TEXTURE_HEIGHT)
+        assertTrue(isUprightSpineCodePoint('晴'.code))
+        assertTrue(isUprightSpineCodePoint('あ'.code))
+        assertTrue(isUprightSpineCodePoint('ア'.code))
+        assertTrue(isUprightSpineCodePoint('가'.code))
+        assertFalse(isUprightSpineCodePoint('A'.code))
+        assertFalse(isUprightSpineCodePoint('7'.code))
     }
 
     @Test

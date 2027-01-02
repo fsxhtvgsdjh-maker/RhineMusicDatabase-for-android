@@ -21,6 +21,7 @@ class SettingsDefaultsTest {
         assertEquals(1.0f, defaults.animationSpeed, 0.0001f)
         assertEquals(0.5f, defaults.cdRotationSpeed, 0.0001f)
         assertTrue(defaults.archiveTrackLoop)
+        assertEquals(176, defaults.archiveTrackListHeightDp)
         assertFalse(defaults.autoCollectionOverview)
         // 用户锁定的默认项保持不变
         assertFalse(defaults.alternateSource)
@@ -42,6 +43,7 @@ class SettingsDefaultsTest {
             animationSpeed = 3.25f,
             cdRotationSpeed = 2.0f,
             archiveTrackLoop = false,
+            archiveTrackListHeightDp = 310,
             autoCollectionOverview = true,
             hiddenArchiveCollections = setOf("netease:pl:123"),
         )
@@ -52,8 +54,18 @@ class SettingsDefaultsTest {
         assertEquals(1.0f, restored.animationSpeed, 0.0001f)
         assertEquals(0.5f, restored.cdRotationSpeed, 0.0001f)
         assertTrue(restored.archiveTrackLoop)
+        assertEquals(176, restored.archiveTrackListHeightDp)
         assertFalse(restored.autoCollectionOverview)
         assertEquals(setOf("netease:pl:123"), restored.hiddenArchiveCollections)
         assertTrue(restored.autoPerformanceTuned)
+    }
+
+    @Test
+    fun archiveTrackListHeightClampsToScreenAndBounds() {
+        assertEquals(88, RhineAppSettings.clampArchiveTrackListHeightDp(20f))
+        assertEquals(176, RhineAppSettings.clampArchiveTrackListHeightDp(176f))
+        assertEquals(460, RhineAppSettings.clampArchiveTrackListHeightDp(600f))
+        assertEquals(260, RhineAppSettings.clampArchiveTrackListHeightDp(340f, maxAvailableDp = 260f))
+        assertEquals(88, RhineAppSettings.clampArchiveTrackListHeightDp(200f, maxAvailableDp = 60f))
     }
 }

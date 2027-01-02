@@ -3,12 +3,21 @@ package rhine.music.database.kotlin.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -21,8 +30,151 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+
+/** 透明主题实时 GPU 液态玻璃宿主：由主界面在 3D 场景可见时提供，负责把 Compose 面板矩形回传给渲染器。 */
+interface GlassPanelHost {
+    fun update(
+        id: String,
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+        cornerRadiusUvY: Float,
+        accent: Float,
+        alpha: Float,
+    )
+
+    fun remove(id: String)
+
+    fun updateDockMetaball(
+        pillLeft: Float,
+        pillTop: Float,
+        pillRight: Float,
+        pillBottom: Float,
+        circleCx: Float,
+        circleCy: Float,
+        circleRadiusUvY: Float,
+        mergeKUvY: Float,
+    ) {}
+
+    fun clearDockMetaball() {}
+}
+
+val LocalGlassPanelHost = compositionLocalOf<GlassPanelHost?> { null }
+
+/** 透明主题 2D 页面（我的 / 发现 / 搜索 / 设置）的实时背景图层，供底部液态玻璃底栏采样折射。 */
+val LocalGlass2dBackdrop = compositionLocalOf<GraphicsLayer?> { null }
+
+/** 悬浮液态玻璃底栏高度，供各 2D 页面与资料库底部留出安全滚动留白。 */
+val LocalGlassBottomInset = compositionLocalOf { 0.dp }
+
+/**
+ * 主界面容器切换：
+ * - [floating] 为真（透明主题竖屏）时用 Box 叠加，让 2D 页面滚入悬浮液态玻璃底栏下方并实时录制至 [backdrop]；
+ * - [floating] 为假时保留原有的 Column 垂直排版，零额外开销。
+ */
+@Composable
+fun FloatingGlassDockLayout(
+    floating: Boolean,
+    record2d: Boolean,
+    backdrop: GraphicsLayer,
+    showBottomBar: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+    bottomBar: @Composable () -> Unit,
+) {
+    if (floating) {
+        Box(modifier = modifier) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithContent {
+                        if (record2d) {
+                            backdrop.record { this@drawWithContent.drawContent() }
+                            drawLayer(backdrop)
+                        } else {
+                            drawContent()
+                        }
+                    },
+            ) {
+                content()
+            }
+            if (showBottomBar) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth(),
+                ) {
+                    bottomBar()
+                }
+            }
+        }
+    } else {
+        Column(modifier = modifier) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
+                content()
+            }
+            if (showBottomBar) {
+                bottomBar()
+            }
+        }
+    }
+}
+
+/**
+ * 上报当前组件的根窗口归一化矩形，由 OpenGL FINAL_FRAG 在其下方渲染 Kawase 模糊 + 折射 / 色散 / 边缘焦散。
+ */
+fun Modifier.liquidGlassBackdrop(
+    id: String,
+    cornerRadius: Dp,
+    accent: Float = 0f,
+    alpha: Float = 1f,
+    enabled: Boolean = true,
+    extendBottom: Boolean = false,
+): Modifier = composed {
+    val host = LocalGlassPanelHost.current
+    val density = LocalDensity.current
+    val radiusPx = with(density) { cornerRadius.toPx() }
+    DisposableEffect(host, id, enabled) {
+        if (!enabled) host?.remove(id)
+        onDispose { host?.remove(id) }
+    }
+    if (host == null || !enabled || alpha <= 0.001f) {
+        this
+    } else {
+        this.onGloballyPositioned { coords ->
+            if (!coords.isAttached) return@onGloballyPositioned
+            val root = coords.findRootCoordinates()
+            val rw = root.size.width.toFloat()
+            val rh = root.size.height.toFloat()
+            if (rw <= 1f || rh <= 1f) return@onGloballyPositioned
+            val b = coords.boundsInRoot()
+            val clampedR = minOf(radiusPx, minOf(b.width, b.height) * 0.5f).coerceAtLeast(0f)
+            host.update(
+                id = id,
+                left = b.left / rw,
+                top = b.top / rh,
+                right = b.right / rw,
+                bottom = if (extendBottom) 1.08f else b.bottom / rh,
+                cornerRadiusUvY = clampedR / rh,
+                accent = accent,
+                alpha = alpha,
+            )
+        }
+    }
+}
 
 /** 透明主题的玻璃基色（与上游调色板 paper 一致）。 */
 val GlassBaseColor = Color(0xFF0E1420)
@@ -32,8 +184,9 @@ val GlassAccentColor = Color(0xFF6EB4FF)
 val GlassHighlightColor = Color(0xFFECF1F8)
 
 /**
- * 液态玻璃表面：半透明深蓝渐变 + 顶部斜向高光 + 冷白 / 冰蓝三段描边。
- * 近似 iOS 26 UIGlassEffect 与上游 Frosted 面板的观感（Android 无系统级液态玻璃 API）。
+ * 液态玻璃表面：
+ * - [liveBackdrop] 为真时：底层已有真实 GPU Kawase 模糊与折射，这里只叠一层通透高光膜与细描边；
+ * - [liveBackdrop] 为假时（如遮挡态 2D 页面）：使用深蓝渐变 + 斜向光泽 + 三段高光描边保持精致质感。
  */
 fun Modifier.liquidGlass(
     shape: Shape,
@@ -42,37 +195,69 @@ fun Modifier.liquidGlass(
     borderAlpha: Float = 0.34f,
     borderWidth: Dp = 1.dp,
     accentBorder: Boolean = false,
-): Modifier = this
-    .clip(shape)
-    .background(
-        Brush.verticalGradient(
-            0f to base.copy(alpha = (opacity * 0.74f).coerceIn(0f, 1f)),
-            0.46f to base.copy(alpha = (opacity * 0.88f).coerceIn(0f, 1f)),
-            1f to base.copy(alpha = opacity.coerceIn(0f, 1f)),
-        ),
-        shape,
-    )
-    .background(
-        Brush.linearGradient(
-            0f to Color.White.copy(alpha = if (accentBorder) 0.22f else 0.18f),
-            0.30f to Color.White.copy(alpha = 0.04f),
-            0.66f to Color.Transparent,
-            1f to GlassAccentColor.copy(alpha = if (accentBorder) 0.10f else 0.04f),
-        ),
-        shape,
-    )
-    .border(
-        borderWidth,
-        Brush.verticalGradient(
-            0f to if (accentBorder) GlassAccentColor.copy(alpha = (borderAlpha * 1.25f).coerceIn(0f, 1f)) else Color.White.copy(alpha = borderAlpha),
-            0.48f to GlassAccentColor.copy(alpha = if (accentBorder) borderAlpha * 0.78f else borderAlpha * 0.42f),
-            1f to Color.White.copy(alpha = borderAlpha * 0.40f),
-        ),
-        shape,
-    )
+    liveBackdrop: Boolean = false,
+): Modifier = if (liveBackdrop) {
+    this
+        .clip(shape)
+        .background(
+            Brush.verticalGradient(
+                0f to Color.White.copy(alpha = if (accentBorder) 0.17f else 0.13f),
+                0.38f to base.copy(alpha = if (accentBorder) 0.24f else 0.19f),
+                1f to base.copy(alpha = if (accentBorder) 0.22f else 0.22f),
+            ),
+            shape,
+        )
+        .background(
+            Brush.linearGradient(
+                0f to Color.White.copy(alpha = if (accentBorder) 0.14f else 0.11f),
+                0.28f to Color.Transparent,
+                0.76f to Color.Transparent,
+                1f to GlassAccentColor.copy(alpha = if (accentBorder) 0.12f else 0.06f),
+            ),
+            shape,
+        )
+        .border(
+            (borderWidth.value * 0.8f).dp,
+            Brush.verticalGradient(
+                0f to if (accentBorder) GlassAccentColor.copy(alpha = 0.58f) else Color.White.copy(alpha = borderAlpha * 0.85f),
+                0.45f to GlassAccentColor.copy(alpha = borderAlpha * 0.32f),
+                1f to Color.White.copy(alpha = borderAlpha * 0.42f),
+            ),
+            shape,
+        )
+} else {
+    this
+        .clip(shape)
+        .background(
+            Brush.verticalGradient(
+                0f to base.copy(alpha = (opacity * 0.66f).coerceIn(0f, 1f)),
+                0.44f to base.copy(alpha = (opacity * 0.84f).coerceIn(0f, 1f)),
+                1f to base.copy(alpha = (opacity * 0.96f).coerceIn(0f, 1f)),
+            ),
+            shape,
+        )
+        .background(
+            Brush.linearGradient(
+                0f to Color.White.copy(alpha = if (accentBorder) 0.24f else 0.20f),
+                0.26f to Color.White.copy(alpha = 0.05f),
+                0.62f to Color.Transparent,
+                1f to GlassAccentColor.copy(alpha = if (accentBorder) 0.13f else 0.06f),
+            ),
+            shape,
+        )
+        .border(
+            borderWidth,
+            Brush.verticalGradient(
+                0f to if (accentBorder) GlassAccentColor.copy(alpha = (borderAlpha * 1.30f).coerceIn(0f, 1f)) else Color.White.copy(alpha = borderAlpha * 1.05f),
+                0.46f to GlassAccentColor.copy(alpha = if (accentBorder) borderAlpha * 0.82f else borderAlpha * 0.48f),
+                1f to Color.White.copy(alpha = borderAlpha * 0.46f),
+            ),
+            shape,
+        )
+}
 
 /**
- * 全屏页面的轻量玻璃底幕：非 Glass 主题直接铺纸色；Glass 主题使用深海蓝纵向渐变 + 双径向柔和光晕，
+ * 全屏页面的轻量玻璃底幕：非 Glass 主题直接铺纸色；Glass 主题使用深海蓝纵向渐变 + 三径向柔和光晕，
  * 纯 2D 绘制、零 3D 开销（不破坏遮挡态 0 FPS 暂停策略）。
  */
 fun Modifier.glassBackdrop(colors: RhineColors): Modifier =
@@ -92,7 +277,7 @@ fun Modifier.glassBackdrop(colors: RhineColors): Modifier =
                 drawRect(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            GlassAccentColor.copy(alpha = 0.14f),
+                            GlassAccentColor.copy(alpha = 0.18f),
                             Color.Transparent,
                         ),
                         center = Offset(size.width * 0.16f, size.height * 0.12f),
@@ -102,11 +287,21 @@ fun Modifier.glassBackdrop(colors: RhineColors): Modifier =
                 drawRect(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            Color(0xFF335B99).copy(alpha = 0.10f),
+                            Color(0xFF4282C8).copy(alpha = 0.09f),
+                            Color.Transparent,
+                        ),
+                        center = Offset(size.width * 0.56f, size.height * 0.46f),
+                        radius = maxDim * 0.52f,
+                    ),
+                )
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xFF335B99).copy(alpha = 0.14f),
                             Color.Transparent,
                         ),
                         center = Offset(size.width * 0.88f, size.height * 0.82f),
-                        radius = maxDim * 0.56f,
+                        radius = maxDim * 0.58f,
                     ),
                 )
             }

@@ -331,15 +331,16 @@ fun LyricsPage(
             }
         }
 
+        val hasLiveGlass = colors.isGlass && LocalGlassPanelHost.current != null
         val rootModifier = if (colors.isGlass) {
-            // 透明主题：半透明深蓝渐变让 3D 场景透出，底部播放区与操作面板再叠液态玻璃。
+            // 透明主题：更轻的深蓝渐变让 3D 场景与折射 CD 透出，底部播放坞叠实时液态玻璃。
             Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        0f to colors.paper.copy(alpha = 0.68f),
-                        0.42f to colors.paper.copy(alpha = 0.84f),
-                        1f to colors.paper.copy(alpha = 0.93f),
+                        0f to colors.paper.copy(alpha = if (hasLiveGlass) 0.42f else 0.62f),
+                        0.42f to colors.paper.copy(alpha = if (hasLiveGlass) 0.58f else 0.78f),
+                        1f to colors.paper.copy(alpha = if (hasLiveGlass) 0.74f else 0.90f),
                     ),
                 )
         } else {
@@ -398,11 +399,13 @@ fun LyricsPage(
                         modifier = Modifier
                             .offset((14f * unit).dp, ((contentBottom + 14f) * unit).dp)
                             .size((365f * unit).dp, (192f * unit).dp)
+                            .liquidGlassBackdrop("glass_lyrics_dock", (30f * unit).dp, enabled = hasLiveGlass)
                             .liquidGlass(
                                 RoundedCornerShape((30f * unit).dp),
                                 base = colors.paper,
                                 opacity = 0.66f,
                                 borderWidth = (1f * unit).dp,
+                                liveBackdrop = hasLiveGlass,
                             ),
                     )
                 }
@@ -565,17 +568,21 @@ private fun WideLyricsPage(
     }
     Box(modifier = Modifier.fillMaxSize()) {
         // 右侧歌词面板
+        val hasLiveWideGlass = colors.isGlass && LocalGlassPanelHost.current != null
         val panelModifier = Modifier
             .offset(((x - 24f) * u).dp, (260f * u).dp)
             .size(((W - (x - 24f) - 35f) * u).dp, (696f * u).dp)
             .then(
                 if (colors.isGlass) {
-                    Modifier.liquidGlass(
-                        RoundedCornerShape((22f * u).dp),
-                        base = colors.paper,
-                        opacity = 0.76f,
-                        borderWidth = (1.2f * u).dp,
-                    )
+                    Modifier
+                        .liquidGlassBackdrop("glass_wide_panel", (22f * u).dp, enabled = hasLiveWideGlass)
+                        .liquidGlass(
+                            RoundedCornerShape((22f * u).dp),
+                            base = colors.paper,
+                            opacity = 0.72f,
+                            borderWidth = (1.2f * u).dp,
+                            liveBackdrop = hasLiveWideGlass,
+                        )
                 } else {
                     Modifier.background(colors.paper.copy(alpha = 0.95f))
                 },

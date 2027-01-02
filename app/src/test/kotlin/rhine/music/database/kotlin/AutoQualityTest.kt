@@ -94,7 +94,7 @@ class AutoQualityTest {
             offset += 8
         }
         assertTrue("封条平面必须贴在盒体左侧外表面", minX == maxX && minX < -2.5f)
-        assertTrue("封条高度需覆盖盒体侧面", minY <= 0.05f && maxY >= 3.6f)
+        assertTrue("封条高度需收在盒体上下倒角之内（对齐上游 RhiScene）", minY in 0.15f..0.25f && maxY in 3.45f..3.60f)
         assertTrue("封条深度需覆盖盒体侧面", minZ < -0.1f && maxZ > 0.15f)
         assertEquals(0f, minU, 1e-6f)
         assertEquals(1f, maxU, 1e-6f)
@@ -110,8 +110,8 @@ class AutoQualityTest {
         val renderer = File("src/main/kotlin/rhine/music/database/kotlin/scene3d/OpticalArchiveRenderer.kt")
         if (!renderer.isFile) return
         val text = renderer.readText()
-        assertTrue("需按设置开关生成封条曲名纹理", text.contains("if (spineTitlesEnabledState) ensureSpineTextures(snap)"))
+        assertTrue("需按设置开关生成封条曲名纹理", text.contains("if (spineTitlesEnabledState) ensureSpineTextures(snap, useGlass)"))
         assertTrue("需在场景内绘制封条曲名覆盖层", text.contains("if (spineTitlesEnabledState) drawSpineTitles(snap)"))
-        assertTrue("曲名纹理需由标题与封条纸底色生成", text.contains("LabelGlyphs.renderSpine(title, paper)"))
+        assertTrue("曲名纹理需由标题、封条纸底色与主题生成", text.contains("LabelGlyphs.renderSpine(title, paper, isGlass = isGlass, isDark = isDark)"))
     }
 }

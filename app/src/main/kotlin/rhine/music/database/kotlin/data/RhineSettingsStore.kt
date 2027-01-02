@@ -29,6 +29,7 @@ import rhine.music.database.kotlin.protocol.SinglePlayMode
 import rhine.music.database.kotlin.protocol.SoundQuality
 import rhine.music.database.kotlin.protocol.ThemeMode
 import rhine.music.database.kotlin.ui.PlaybackMode
+import kotlin.math.roundToInt
 
 data class RhineAppSettings(
     val platform: MusicPlatform = MusicPlatform.NETEASE,
@@ -76,6 +77,8 @@ data class RhineAppSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     /** 资料库歌曲滑动边界：true = 首尾循环，false = 滑到底停住。 */
     val archiveTrackLoop: Boolean = true,
+    /** 竖屏资料库底部播放队列高度（dp，默认 176，可通过拖动边界实时调节）。 */
+    val archiveTrackListHeightDp: Int = DEFAULT_ARCHIVE_TRACK_LIST_HEIGHT_DP,
     /** 归档 3D 场景主题（莱茵 / 透明）；与 themeMode 相互独立。 */
     val archiveTheme: ArchiveTheme = ArchiveTheme.RHINE,
     /** 透明主题 CD 盒透明度（百分比）：数值越高盒体越通透，60 为默认观感。 */
@@ -134,6 +137,20 @@ data class RhineAppSettings(
     fun resolveRequestedOrientation(): Int = requestedOrientationFor(autoRotate)
 
     companion object {
+        const val DEFAULT_ARCHIVE_TRACK_LIST_HEIGHT_DP = 176
+        const val MIN_ARCHIVE_TRACK_LIST_HEIGHT_DP = 88
+        const val MAX_ARCHIVE_TRACK_LIST_HEIGHT_DP = 460
+
+        /** 根据屏幕可用高度裁剪资料库播放队列高度（保留顶部标题与 3D 展示区）。 */
+        fun clampArchiveTrackListHeightDp(
+            rawDp: Float,
+            maxAvailableDp: Float = MAX_ARCHIVE_TRACK_LIST_HEIGHT_DP.toFloat(),
+        ): Int {
+            val upper = maxAvailableDp.roundToInt()
+                .coerceIn(MIN_ARCHIVE_TRACK_LIST_HEIGHT_DP, MAX_ARCHIVE_TRACK_LIST_HEIGHT_DP)
+            return rawDp.roundToInt().coerceIn(MIN_ARCHIVE_TRACK_LIST_HEIGHT_DP, upper)
+        }
+
         /**
          * 开启时使用 SCREEN_ORIENTATION_USER（跟随系统自动旋转设置：系统开则横竖屏自动旋转，系统关则保持不自动旋转）；
          * 关闭时使用 SCREEN_ORIENTATION_PORTRAIT 锁定竖屏。
@@ -233,6 +250,13 @@ class RhineSettingsStore(context: Context) {
             showAlbumsTab = prefs.getBoolean(KEY_SHOW_ALBUMS, true),
             autoCollectionOverview = prefs.getBoolean(KEY_AUTO_COLLECTION_OVERVIEW, false),
             archiveTrackLoop = prefs.getBoolean(KEY_ARCHIVE_TRACK_LOOP, true),
+            archiveTrackListHeightDp = prefs.getInt(
+                KEY_ARCHIVE_TRACK_LIST_HEIGHT,
+                RhineAppSettings.DEFAULT_ARCHIVE_TRACK_LIST_HEIGHT_DP,
+            ).coerceIn(
+                RhineAppSettings.MIN_ARCHIVE_TRACK_LIST_HEIGHT_DP,
+                RhineAppSettings.MAX_ARCHIVE_TRACK_LIST_HEIGHT_DP,
+            ),
             // 旧版只存了「显示 / 隐藏」布尔值，首次读取时迁移到三态。
             searchSlotMode = prefs.getString(KEY_SEARCH_SLOT_MODE, null)?.let { ArchiveSearchSlotMode.fromId(it) }
                 ?: if (prefs.getBoolean(KEY_SHOW_SEARCH, true)) {
@@ -359,6 +383,7 @@ class RhineSettingsStore(context: Context) {
             .putBoolean(KEY_SHOW_ALBUMS, settings.showAlbumsTab)
             .putBoolean(KEY_AUTO_COLLECTION_OVERVIEW, settings.autoCollectionOverview)
             .putBoolean(KEY_ARCHIVE_TRACK_LOOP, settings.archiveTrackLoop)
+            .putInt(KEY_ARCHIVE_TRACK_LIST_HEIGHT, settings.archiveTrackListHeightDp)
             .putString(KEY_SEARCH_SLOT_MODE, settings.searchSlotMode.id)
             .putString(KEY_THEME_MODE, settings.themeMode.id)
             .putString(KEY_ARCHIVE_THEME, settings.archiveTheme.id)
@@ -473,6 +498,7 @@ class RhineSettingsStore(context: Context) {
         private const val KEY_DYNAMIC_RESOLUTION_PERCENT = "dynamic_resolution_percent"
         private const val KEY_AUTO_COLLECTION_OVERVIEW = "auto_collection_overview"
         private const val KEY_ARCHIVE_TRACK_LOOP = "archive_track_loop"
+        private const val KEY_ARCHIVE_TRACK_LIST_HEIGHT = "archive_track_list_height_dp"
         private const val KEY_AA_MODE = "aa_mode"
         private const val KEY_AA_SCALE = "aa_scale_percent"
         private const val KEY_FSR_SHARPNESS = "fsr_sharpness_percent"

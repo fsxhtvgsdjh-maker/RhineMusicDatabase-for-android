@@ -1,5 +1,6 @@
 package rhine.music.database.kotlin
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -54,5 +55,40 @@ class KugouFavoriteListTest {
     @Test
     fun favoriteListNameIsStable() {
         assertEquals("我喜欢", KugouApiClient.FAVORITE_LIST_NAME)
+    }
+
+    @Test
+    fun parseCloudTrackRowPrefersSongTitleOverRemarkAlbumName() {
+        val withCombined = JSONObject(
+            """
+            {
+                "hash": "abc123",
+                "remark": "某专辑名称",
+                "filename": "周杰伦 - 晴天",
+                "singername": ""
+            }
+            """.trimIndent(),
+        )
+        val track1 = KugouApiClient.parseCloudTrackRowStatic(withCombined)!!
+        assertEquals("晴天", track1.title)
+        assertEquals("周杰伦", track1.artist)
+        assertEquals("某专辑名称", track1.album)
+
+        val withPureSongName = JSONObject(
+            """
+            {
+                "hash": "def456",
+                "remark": "另一个专辑",
+                "SongName": "稻香",
+                "audio_name": "周杰伦 - 稻香",
+                "album_name": "魔杰座",
+                "author_name": "周杰伦"
+            }
+            """.trimIndent(),
+        )
+        val track2 = KugouApiClient.parseCloudTrackRowStatic(withPureSongName)!!
+        assertEquals("稻香", track2.title)
+        assertEquals("周杰伦", track2.artist)
+        assertEquals("魔杰座", track2.album)
     }
 }

@@ -383,188 +383,22 @@ private fun GlassBottomPlayerAndNav(
     onSelectNavTab: (MainNavTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val capsule = RoundedCornerShape(50)
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(60.dp)
-                .liquidGlass(capsule, base = colors.paper, opacity = 0.58f, borderAlpha = 0.34f)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onOpenDetail,
-                ),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(start = 11.dp, end = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color.White.copy(alpha = 0.10f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (currentCover != null && !currentCover.isRecycled) {
-                        Image(
-                            bitmap = currentCover.asImageBitmap(),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else {
-                        Text(text = "♪", color = colors.muted, fontSize = 16.sp)
-                    }
-                }
-                Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    if (currentSubtitle.isBlank()) {
-                        Text(
-                            text = currentTitle.ifBlank { "未在播放" },
-                            color = colors.ink.copy(alpha = 0.88f),
-                            fontFamily = fonts.demibold,
-                            fontSize = 13.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    } else {
-                        Text(
-                            text = currentTitle.ifBlank { "未在播放" },
-                            color = colors.ink,
-                            fontFamily = fonts.demibold,
-                            fontSize = 13.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(1.dp))
-                        Text(
-                            text = currentSubtitle,
-                            color = colors.ink.copy(alpha = 0.68f),
-                            fontFamily = fonts.regular,
-                            fontSize = 10.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = onTogglePlay,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (isPlaying) {
-                        RhinePauseIcon(color = GlassHighlightColor, size = 16.dp, barWidth = 2.2.dp)
-                    } else {
-                        RhineTriangleIcon(color = GlassHighlightColor, filled = true, size = 16.dp)
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = onNext,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    RhineSkipIcon(color = GlassHighlightColor, isNext = true, size = 17.dp, strokeWidth = 1.6.dp)
-                }
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = onOpenQueue,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    RhineQueueIcon(color = GlassHighlightColor.copy(alpha = 0.85f), size = 16.dp, strokeWidth = 1.5.dp)
-                }
-            }
-            if (progress > 0f) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(horizontal = 24.dp, vertical = 2.dp)
-                        .fillMaxWidth()
-                        .height(2.dp)
-                        .clip(capsule)
-                        .background(Color.White.copy(alpha = 0.14f)),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(progress)
-                            .fillMaxHeight()
-                            .background(colors.amber),
-                    )
-                }
-            }
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(62.dp)
-                .liquidGlass(capsule, base = colors.paper, opacity = 0.62f, borderAlpha = 0.34f)
-                .padding(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            MainNavTab.entries.forEach { tab ->
-                val selected = tab == activeNavTab
-                val fg = if (selected) colors.amber else GlassHighlightColor.copy(alpha = 0.84f)
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(capsule)
-                        .then(
-                            if (selected) {
-                                Modifier
-                                    .background(colors.amber.copy(alpha = 0.16f))
-                                    .border(0.8.dp, colors.amber.copy(alpha = 0.42f), capsule)
-                            } else {
-                                Modifier
-                            },
-                        )
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = { onSelectNavTab(tab) },
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        GlassTabIcon(tab = tab, color = fg, iconSize = 19.dp)
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = tab.zh,
-                            color = fg,
-                            fontFamily = if (selected) fonts.demibold else fonts.regular,
-                            fontSize = 9.8.sp,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-        }
-    }
+    InteractiveGlassBottomDock(
+        colors = colors,
+        fonts = fonts,
+        currentTitle = currentTitle,
+        currentSubtitle = currentSubtitle,
+        currentCover = currentCover,
+        isPlaying = isPlaying,
+        activeNavTab = activeNavTab,
+        progress = progress,
+        onOpenDetail = onOpenDetail,
+        onTogglePlay = onTogglePlay,
+        onNext = onNext,
+        onOpenQueue = onOpenQueue,
+        onSelectNavTab = onSelectNavTab,
+        modifier = modifier,
+    )
 }
 
 
@@ -1169,6 +1003,7 @@ data class SettingsCallbacks(
     val onSelectShowAlbums: (Boolean) -> Unit,
     val onSelectSearchSlot: (ArchiveSearchSlotMode) -> Unit,
     val onSelectArchiveTrackLoop: (Boolean) -> Unit,
+    val onStartArchiveHeightAdjust: () -> Unit = {},
     val onSelectAutoCollectionOverview: (Boolean) -> Unit,
     val onSelectThemeMode: (ThemeMode) -> Unit,
     val onSelectArchiveTheme: (ArchiveTheme) -> Unit,
@@ -1426,7 +1261,8 @@ fun SearchScreen(
         }
     }
 
-        LazyColumn(
+    val searchBottomInset = LocalGlassBottomInset.current
+    LazyColumn(
             state = searchListState,
             modifier = Modifier
                 .weight(1f)
@@ -1920,6 +1756,9 @@ fun SearchScreen(
                     }
                 }
             }
+            if (searchBottomInset > 0.dp) {
+                item { Spacer(Modifier.height(searchBottomInset)) }
+            }
         }
     }
     }
@@ -2219,7 +2058,7 @@ fun SettingsScreen(
                     SettingsCategoryRow(colors, fonts, "03", "播放", "PLAYBACK",
                         settings.singlePlayMode.label + " · 歌单" + settings.playlistTrackOrder.label) { settingsSection = "playback" }
                     SettingsCategoryRow(colors, fonts, "04", "资料库显示", "ARCHIVE",
-                        "栏目与搜索栏内容") { settingsSection = "archive" }
+                        "栏目、搜索栏与播放队列高度") { settingsSection = "archive" }
                     SettingsCategoryRow(colors, fonts, "05", "终端偏好", "TERMINAL",
                         settings.themeMode.label + " · 界面 " + settings.uiScalePercent + "% · " + if (settings.autoRotate) "自动旋转" else "锁定竖屏") { settingsSection = "terminal" }
                     SettingsCategoryRow(colors, fonts, "06", "渲染设置", "RENDERING",
@@ -3102,6 +2941,15 @@ fun SettingsScreen(
                         selectedIndex = if (settings.archiveTrackLoop) 0 else 1,
                         onSelect = { callbacks.onSelectArchiveTrackLoop(it == 0) },
                     )
+                    SettingActionRow(
+                        colors = colors,
+                        fonts = fonts,
+                        title = "播放队列高度",
+                        subtitle = "跳回资料库并直接上下拖动队列上边界调节，确定后停在资料库",
+                        actionLabel = "${settings.archiveTrackListHeightDp} dp · 拖动调节",
+                        highlight = true,
+                        onClick = callbacks.onStartArchiveHeightAdjust,
+                    )
 
                     // 05 终端偏好 / TERMINAL PREFERENCES
                 }
@@ -3592,7 +3440,7 @@ fun SettingsScreen(
                         openExternalUrl("https://github.com/lyrimuse")
                     }
                 }
-                Spacer(Modifier.height(28.dp))
+                Spacer(Modifier.height(28.dp + LocalGlassBottomInset.current))
             }
         }
     }

@@ -81,6 +81,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -194,6 +195,11 @@ import rhine.music.database.kotlin.ui.CollectionDetailTarget
 import rhine.music.database.kotlin.ui.CommentsOverlay
 import rhine.music.database.kotlin.ui.DetailSheet
 import rhine.music.database.kotlin.ui.DetailSubPanel
+import rhine.music.database.kotlin.ui.FloatingGlassDockLayout
+import rhine.music.database.kotlin.ui.GlassPanelHost
+import rhine.music.database.kotlin.ui.LocalGlass2dBackdrop
+import rhine.music.database.kotlin.ui.LocalGlassBottomInset
+import rhine.music.database.kotlin.ui.LocalGlassPanelHost
 import rhine.music.database.kotlin.ui.LyricsPage
 import rhine.music.database.kotlin.ui.MineScreen
 import rhine.music.database.kotlin.ui.PlaylistNameEditMode
@@ -593,6 +599,8 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
     var activeNavTab by remember { mutableStateOf(MainNavTab.ARCHIVE) }
     var selectedIdx by remember { mutableIntStateOf(0) }
     var archiveOverviewActive by remember { mutableStateOf(false) }
+    var archiveHeightAdjusting by remember { mutableStateOf(false) }
+    var archiveHeightDraftDp by remember { mutableIntStateOf(settings.archiveTrackListHeightDp) }
     var collectionOverview by remember { mutableStateOf<CollectionOverviewState?>(null) }
     var discoverStartTab by remember { mutableStateOf<String?>(null) }
     var archiveDirectoryRequest by remember { mutableIntStateOf(0) }
@@ -3796,12 +3804,18 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         }
     }
 
+    LaunchedEffect(wideNow, activeNavTab) {
+        if (archiveHeightAdjusting && (wideNow || activeNavTab != MainNavTab.ARCHIVE)) {
+            archiveHeightAdjusting = false
+        }
+    }
+
     BackHandler(
         enabled = playlistNameEditor != null || collectionDetailTarget != null || showCachedPage || showLoginOverlay ||
             showPlatformPicker || showQueue || showComments || playlistPickerTrack != null || showPlaylistManager ||
             artistOverlay != null || albumOverlay != null || showInitOverlay || showLyricsPage ||
-            (isDetail && detailSubPanel != DetailSubPanel.COVER) || isDetail || archiveOverviewActive ||
-            collectionOverview != null || activeNavTab != MainNavTab.ARCHIVE,
+            (isDetail && detailSubPanel != DetailSubPanel.COVER) || isDetail || archiveHeightAdjusting ||
+            archiveOverviewActive || collectionOverview != null || activeNavTab != MainNavTab.ARCHIVE,
     ) {
         when {
             // 启动动画重播层是最顶层的整屏浮层，先于其它状态处理。
@@ -3823,6 +3837,10 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
             }
             collectionOverview != null -> {
                 cancelCollectionOverview()
+                uiSounds.playSurfaceClose()
+            }
+            archiveHeightAdjusting -> {
+                archiveHeightAdjusting = false
                 uiSounds.playSurfaceClose()
             }
             archiveOverviewActive -> {
@@ -4070,7 +4088,63 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
         // 详情模式过渡：跟随 3D 控制器的 detail 进度（淡入 + 轻微滑入，退出随 CD 盒收回淡出）。
         val detailSlideX = with(LocalDensity.current) { 34.dp.toPx() }
         val detailSlideY = with(LocalDensity.current) { 24.dp.toPx() }
-        CompositionLocalProvider(LocalWideStage provides wideStage) {
+        val glassPanelHost = remember(glViewRef, colors.isGlass, sceneOccluded) {
+            val view = glViewRef
+            if (colors.isGlass && !sceneOccluded && view != null) {
+                object : GlassPanelHost {
+                    override fun update(
+                        id: String,
+                        left: Float,
+                        top: Float,
+                        right: Float,
+                        bottom: Float,
+                        cornerRadiusUvY: Float,
+                        accent: Float,
+                        alpha: Float,
+                    ) {
+                        view.renderer.updateGlassPanel(id, left, top, right, bottom, cornerRadiusUvY, accent, alpha)
+                    }
+
+                    override fun remove(id: String) {
+                        view.renderer.removeGlassPanel(id)
+                    }
+
+                    override fun updateDockMetaball(
+                        pillLeft: Float,
+                        pillTop: Float,
+                        pillRight: Float,
+                        pillBottom: Float,
+                        circleCx: Float,
+                        circleCy: Float,
+                        circleRadiusUvY: Float,
+                        mergeKUvY: Float,
+                    ) {
+                        view.renderer.updateGlassDockMetaball(
+                            pillLeft, pillTop, pillRight, pillBottom,
+                            circleCx, circleCy, circleRadiusUvY, mergeKUvY,
+                        )
+                    }
+
+                    override fun clearDockMetaball() {
+                        view.renderer.clearGlassDockMetaball()
+                    }
+                }
+            } else {
+                null
+            }
+        }
+        val glass2dBackdrop = rememberGraphicsLayer()
+        val floatingGlassDock = colors.isGlass && !wideNow
+        val active2dBackdrop = if (floatingGlassDock && activeNavTab != MainNavTab.ARCHIVE) glass2dBackdrop else null
+        LaunchedEffect(glassPanelHost, glViewRef) {
+            if (glassPanelHost == null) glViewRef?.renderer?.clearGlassPanels()
+        }
+        CompositionLocalProvider(
+            LocalWideStage provides wideStage,
+            LocalGlassPanelHost provides glassPanelHost,
+            LocalGlass2dBackdrop provides active2dBackdrop,
+            LocalGlassBottomInset provides if (floatingGlassDock) 152.dp else 0.dp,
+        ) {
         AndroidView(
             factory = { ctx ->
                 OpticalArchiveGlView(ctx, controller).also {
@@ -4202,7 +4276,11 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                     .fillMaxSize()
                     .graphicsLayer { alpha = (1f - detailUiProgress).coerceIn(0f, 1f) },
             ) {
-                Column(
+                FloatingGlassDockLayout(
+                    floating = floatingGlassDock,
+                    record2d = active2dBackdrop != null,
+                    backdrop = glass2dBackdrop,
+                    showBottomBar = !wideNow,
                     modifier = Modifier
                         .fillMaxSize()
                         .then(
@@ -4212,12 +4290,7 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                                 Modifier
                             },
                         ),
-                ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                ) {
+                    content = {
                     AnimatedContent(
                         targetState = activeNavTab,
                         transitionSpec = {
@@ -4249,6 +4322,21 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                                     },
                                     onOverviewConfirm = { columnKey, trackIndex ->
                                         confirmArchiveOverview(columnKey, trackIndex)
+                                    },
+                                    archiveTrackListHeightDp = if (archiveHeightAdjusting) archiveHeightDraftDp else settings.archiveTrackListHeightDp,
+                                    isAdjustingArchiveHeight = archiveHeightAdjusting,
+                                    onPreviewArchiveHeight = { dp -> archiveHeightDraftDp = dp },
+                                    onConfirmArchiveHeight = { confirmedDp ->
+                                        updateSettings { it.copy(archiveTrackListHeightDp = confirmedDp) }
+                                        archiveHeightAdjusting = false
+                                        uiSounds.playSurfaceClose()
+                                    },
+                                    onCancelArchiveHeight = {
+                                        archiveHeightAdjusting = false
+                                        uiSounds.playSurfaceClose()
+                                    },
+                                    onResetArchiveHeight = {
+                                        archiveHeightDraftDp = RhineAppSettings.DEFAULT_ARCHIVE_TRACK_LIST_HEIGHT_DP
                                     },
                                 )
                             }
@@ -4477,6 +4565,19 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                                         }
                                     },
                                     onClearSongCache = { clearAllCached() },
+                                    onStartArchiveHeightAdjust = {
+                                        if (wideNow) {
+                                            settingsBanner = "播放队列高度调节仅在竖屏资料库生效，请切换竖屏后调节"
+                                        } else {
+                                            archiveHeightDraftDp = settings.archiveTrackListHeightDp
+                                            archiveHeightAdjusting = true
+                                            isDetail = false
+                                            controller.targetDetailMode = false
+                                            archiveOverviewActive = false
+                                            activeNavTab = MainNavTab.ARCHIVE
+                                            uiSounds.playSurfaceOpen()
+                                        }
+                                    },
                                     // 这些浮层都在根层渲染、由本文件的 BackHandler 关闭；
                                     // 开着时必须先关浮层，而不是把被盖住的二级设置页退掉。
                                     thirdLevelOpen = showCachedPage || showPlaylistManager || showPlatformPicker ||
@@ -4490,23 +4591,24 @@ private fun RhineDatabaseApp(fonts: RhineFonts, uiScale: MutableFloatState) {
                             }
                         }
                     }
-                }
-
-                if (!wideNow) BottomPlayerHost(
-                    colors = colors, fonts = fonts, currentTrackTitle = currentTrackTitle, currentTrackSubtitle = currentTrackSubtitle, currentCoverBmp = currentCoverBmp,
-                    isPlaying = isPlaying, activeNavTab = activeNavTab,
-                    selectedIdx = selectedIdx, controller = controller, audioPlayer = audioPlayer, positionMs = positionMs, durationMs = durationMs,
-                    onDetailTargetPlaying = { value -> detailTargetPlaying = value }, onAlignArchiveToPlaying = { alignArchiveToPlaying() }, onIsDetail = { value -> isDetail = value }, onShowQueue = { alignArchiveToPlaying(); showQueue = true },
-                    onBeforeOpenDetail = {
-                        if (activeNavTab != MainNavTab.ARCHIVE) {
-                            detailSnapToken++
-                            activeNavTab = MainNavTab.ARCHIVE
-                        }
                     },
-                    onActiveNavTab = { tab -> activeNavTab = tab }, onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) },
-                    onStepPlayback = { delta -> stepPlayback(delta) },
+                    bottomBar = {
+                        BottomPlayerHost(
+                            colors = colors, fonts = fonts, currentTrackTitle = currentTrackTitle, currentTrackSubtitle = currentTrackSubtitle, currentCoverBmp = currentCoverBmp,
+                            isPlaying = isPlaying, activeNavTab = activeNavTab,
+                            selectedIdx = selectedIdx, controller = controller, audioPlayer = audioPlayer, positionMs = positionMs, durationMs = durationMs,
+                            onDetailTargetPlaying = { value -> detailTargetPlaying = value }, onAlignArchiveToPlaying = { alignArchiveToPlaying() }, onIsDetail = { value -> isDetail = value }, onShowQueue = { alignArchiveToPlaying(); showQueue = true },
+                            onBeforeOpenDetail = {
+                                if (activeNavTab != MainNavTab.ARCHIVE) {
+                                    detailSnapToken++
+                                    activeNavTab = MainNavTab.ARCHIVE
+                                }
+                            },
+                            onActiveNavTab = { tab -> activeNavTab = tab }, onLoadAndPlayTrack = { idx, autoPlay -> loadAndPlayTrack(idx, autoPlay) },
+                            onStepPlayback = { delta -> stepPlayback(delta) },
+                        )
+                    },
                 )
-                }
             }
         }
 
@@ -5221,6 +5323,12 @@ private fun ArchiveTabHost(
     onOpenOverview: () -> Unit = {},
     onOverviewCancel: () -> Unit = {},
     onOverviewConfirm: (String, Int) -> Unit = { _, _ -> },
+    archiveTrackListHeightDp: Int = RhineAppSettings.DEFAULT_ARCHIVE_TRACK_LIST_HEIGHT_DP,
+    isAdjustingArchiveHeight: Boolean = false,
+    onPreviewArchiveHeight: (Int) -> Unit = {},
+    onConfirmArchiveHeight: (Int) -> Unit = {},
+    onCancelArchiveHeight: () -> Unit = {},
+    onResetArchiveHeight: () -> Unit = {},
 ) {
     if (wideStage != null) {
         if (overviewActive) {
@@ -5307,6 +5415,13 @@ private fun ArchiveTabHost(
         onScrollStep = { delta -> controller.stepTrack(delta) },
         trackLoop = settings.archiveTrackLoop,
         archiveMaskPercent = settings.archiveMaskPercent,
+        trackListHeightDp = archiveTrackListHeightDp,
+        isAdjustingHeight = isAdjustingArchiveHeight,
+        onPreviewHeightChange = onPreviewArchiveHeight,
+        onConfirmHeight = onConfirmArchiveHeight,
+        onCancelHeight = onCancelArchiveHeight,
+        onResetHeight = onResetArchiveHeight,
+        onQueueTopRatio = { ratio -> controller.archivePanelTopRatio = ratio },
     )
 }
 
@@ -6002,6 +6117,7 @@ private fun SettingsTabHost(
     onOpenCachedSongs: () -> Unit,
     onImportLocalAudio: () -> Unit,
     onClearSongCache: () -> Unit,
+    onStartArchiveHeightAdjust: () -> Unit = {},
     thirdLevelOpen: Boolean,
     wideModal: WideModalInfo? = null,
 ) {
@@ -6124,6 +6240,7 @@ private fun SettingsTabHost(
                 onUpdateSettings { it.copy(archiveTrackLoop = enabled) }
                 onSettingsBanner(if (enabled) "资料库歌曲滚动：首尾循环" else "资料库歌曲滚动：滑到底停住")
             },
+            onStartArchiveHeightAdjust = onStartArchiveHeightAdjust,
             onSelectAutoCollectionOverview = { enabled ->
                 onUpdateSettings { it.copy(autoCollectionOverview = enabled) }
                 onSettingsBanner(if (enabled) "进入歌单/专辑目录时自动打开选择专辑" else "选择专辑改为手动切换")

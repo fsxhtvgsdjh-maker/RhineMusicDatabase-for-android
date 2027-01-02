@@ -146,15 +146,15 @@ object DiscGeometry {
     }
 
     /**
-     * CD 盒左侧面（封条）的曲名平面：贴在盒子左侧外表面（x = -2.506，略外于盒体 -2.5 与玻璃封条），
-     * 沿高度 y 0.02..3.68、深度 z -0.145..0.185 展开；u 沿深度、v 沿高度（v=0 在底端）。
+     * CD 盒左侧面（封条）的曲名平面：对齐上游 RhiScene 脊背范围（x = -2.501，
+     * 高度 y 0.20..3.53、深度 z -0.12..0.192），收进盒体倒角之内；u 沿深度、v 沿高度（v=0 在底端）。
      */
     fun spinePlane(): Mesh {
-        val x = -2.506f
-        val y0 = 0.02f
-        val y1 = 3.68f
-        val z0 = -0.145f
-        val z1 = 0.185f
+        val x = -2.501f
+        val y0 = 0.20f
+        val y1 = 3.53f
+        val z0 = -0.12f
+        val z1 = 0.192f
         val pts = arrayOf(
             Triple(y0, z0, floatArrayOf(0f, 0f)),
             Triple(y0, z1, floatArrayOf(1f, 0f)),

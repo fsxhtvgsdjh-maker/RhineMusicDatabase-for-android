@@ -318,7 +318,7 @@ fun MineScreen(
                         }
                     }
                 }
-                item { Spacer(Modifier.height(16.dp)) }
+                item { Spacer(Modifier.height(16.dp + LocalGlassBottomInset.current)) }
             }
         }
     }
